@@ -161,13 +161,23 @@ def test_klip_fm_models_the_same_pixels(frames, kw):
     assert info["masked_fits"] > 0
 
 
-def test_the_card_fits_the_targets_the_nan_reach_as_the_cpu(frames):
+def _has_card() -> bool:
+    try:
+        import cupy
+        return int(cupy.cuda.runtime.getDeviceCount()) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("cupy", marks=pytest.mark.skipif(
+    not _has_card(), reason="no CUDA card"))])
+def test_the_card_fits_the_targets_the_nan_reach_as_the_cpu(frames, backend):
     from klip_tpe.gpu_reducer import GPUKLIPReducer
     ds0 = synthetic_klip_dataset(nframes=24, size=64, pa_span=90, seed=4)
     ds = Dataset(frames[1], ds0.angles, ds0.tags, texp=ds0.texp, name="moving", meta=dict(ds0.meta or {}))
     red = KLIPReducer(ds, PX, LAM, 8.2, injection_model=GaussianPSF(4.0, star_flux=1e4), outrad_cap=30)
     g = GPUKLIPReducer.from_cpu(red)
-    g.backend_name = "numpy"
+    g.backend_name = backend                                   # NumPy stands in for the card where there is none
     params = dict(k_klip=4, bin=2, filter=7, n_ang=2, angsep=0.3, anglemax=360.0, inrad=6, outrad=24, fast=False,
                   n_min_ref=4, corr_thresh=0.0, noise_max=10.0, coronoise_max=10.0)
     for extra in ({}, dict(angsep=0.0), dict(angsep=0.8, anglemax=50.0)):

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the masked fit's card test on CuPy where there is a card)
+
+- `tests/test_masked_klip_fit.py` compares the card's masked fit with the CPU's on CuPy as well as on
+  NumPy where it finds a CUDA card, as `tests/test_gpu_reducer.py`'s card tests do.  No code changes.
+
 ## Unreleased — 2026-11-28 (rereduce, elect and rescore take the NaN rules)
 
 - **`rereduce`, `elect` and `rescore` take `--partition-combine`, `--klip-nan-fit`, `--nw-var`,
