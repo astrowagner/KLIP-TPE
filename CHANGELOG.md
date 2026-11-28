@@ -18,6 +18,15 @@
   the zone's edge does not.  A zone whose residual frames hold no NaN combines as before, to the bit, on
   the CPU and the card, unless it reaches past the frame's inscribed circle, where the corners a turn
   brings in lack data as NaN do.
+- **At the detector's edges these masks are stricter than the rule's first version**, which took each
+  derotated frame's finite pixels.  The derotation fills a pixel the NaN reach in part with zeros, so
+  those pixels reached about a pixel past the data, and their values entered the variance.  On a
+  synthetic cube with moving edges, away from the zones' edges, this moved 41 % of the pixels, 3.5 % by
+  more than 0.3 of the image's scatter and none by more than about 1.  Half of the latter lie below
+  coverage 0.4 and a quarter above 0.6, since each frame's weight at a pixel comes from the variance at
+  its own pupil position, which can lie near a detector edge.  Over 12 such cubes the image's scatter
+  over its expected noise changed by less than 0.4 % below coverage 0.3 and fell by 0.4 to 1.1 % above
+  it.
 - The variance's floor comes from the variance over every frame, as it did before the rule, so pixels
   where every frame holds data keep their weights to the bit.
 - `nw_var = "data"` keeps its name, so a run saved under the rule of earlier on 2026-11-28 resumes under

@@ -1002,6 +1002,14 @@ over the frames that hold data there (`RunConfig.nw_var = "data"`).
   rule takes them out.  Until a user's note of 2026-11-28 the rule took the frames' finite pixels,
   which end at the zone's edge too, so one NaN anywhere in the frames changed the image within a few
   pixels of each zone's edges, by up to 1.2 times the image's scatter on RX J0534.
+- At the detector's edges the masks are stricter than those finite pixels were.  The derotation fills
+  a pixel the NaN reach in part with zeros, so the finite pixels reached about a pixel past the data,
+  and those values entered the variance.  On a synthetic cube with moving edges the change moved 3.5 %
+  of the pixels away from the zones' edges by more than 0.3 of the image's scatter, at most by about 1.
+  Half of those lie below coverage 0.4 and a quarter above 0.6, since each frame's weight at a pixel
+  comes from the variance at its own pupil position, which can lie near a detector edge.  Over 12 such
+  cubes the image's scatter over its expected noise changed by less than 0.4 % below coverage 0.3 and
+  fell by 0.4 to 1.1 % above it.
 - A pixel with fewer than 3 such frames takes the median variance of the others.  Before, a pixel
   outside every frame's data had 0, floored at 1e-6 of the median, and the turned variance near the
   data's edge interpolated toward that floor.  Along the zone's own edge it still does.
