@@ -871,9 +871,11 @@ from the frames to the image:
   itself unless the reducer's defaults name it.  The IDL predecessor's boxcar carried each NaN along
   its row and column, and with an edge on the left or the bottom every frame came out NaN and was
   dropped as empty.
-- **KLIP** takes NaN as 0 in the projection, and a target's NaN pixels come out NaN again
-  (`KLIPParams.keep_nan`, the reducer's `keep_target_nan`, on the GPU path too).  Before, they came
-  out as minus the PSF model and were combined as data.
+- **KLIP** fits each target, zone by zone, on the pixels where it and every one of its references
+  hold data, and leaves the zone's other pixels NaN for it (since 2026-11-28, "The masked KLIP fit"
+  below).  A run made before takes NaN as 0 in the projection, and a target's NaN pixels come out NaN
+  again (`KLIPParams.keep_nan`, the reducer's `keep_target_nan`, on the GPU path too).  Before
+  2026-11-21 they came out as minus the PSF model and were combined as data.
 - **The bins** are NaN only where one of their own frames is.  Since 2026-11-28 the card bins as the
   CPU does (`klip_gpu.bin_cube`).  Before, it averaged with a matrix whose zeros times NaN are NaN, so
   a pixel NaN in any frame was NaN in every bin.  On frames whose edge moves, as NOMIC's does by up to
@@ -944,6 +946,42 @@ Procyon_3 and 4 every partition's edge drew a bright or dark line across the com
   (`EvalImages.weight_maps`).  The reference images without KLIP (`nosub`, `cadi`) keep one weight
   per partition.  A backend that does not count its frames, such as pyKLIP's or VIP's, combines with
   one weight each, and the log says so once.
+
+### The masked KLIP fit (`--klip-nan-fit`)
+
+Since 2026-11-28 (a user's note of 2026-11-27) a new run fits each target, zone by zone, on P, the
+pixels where the target and every one of its references hold data (`RunConfig.klip_nan_fit =
+"masked"`, `KLIPParams.nan_fit`).  The basis comes from the references on P, the target is projected on
+P, and the residuals are written on P.  The rest of the zone is NaN for that target, and a zone with
+fewer than 50 pixels in P (`KLIPParams.nan_min_px`) stays NaN.  Frames without NaN get the same fit as
+before, to the bit.
+
+- **Why.**  Zero-filled, as runs made before do (`--klip-nan-fit zero`), a reference's NaN edge enters
+  the basis as a step to 0, and a target pixel outside some references' data gets a model biased toward
+  0.  On NOMIC's Procyon_3 and 4 (the note's annulus 2, 195-251 px, NaN past the detector in 42 % of
+  each frame, edges that move up to 10 px from frame to frame) the image's noise ran 19 % above the
+  frame-count model below a coverage of 0.25, and false features reached S/N 4.8 to 5.0 at coverages of
+  0.10 to 0.17.  With the masked fit the noise followed the model to 3 % at every coverage and the false
+  features went.
+- **Every path.**  The per-target path fits a target whose zone holds NaN, in it or in a reference, on
+  its own P.  The zone Gram (`--klip-gram zone`) hands such a target to the per-target path, and the
+  others keep the Gram.  On the shared basis (`--fast`, or angsep 0 with every frame in reach) the
+  references are every basis frame, so each target is fit where it and all of them hold data, the
+  targets with the same P on one basis.  For ADI that is the pixels every frame holds, so a zone the
+  edge crosses keeps less of itself than on the per-target path.  A searched reference library takes
+  its selected frames as the references, `k_scan` fits every number of modes on the same P, and
+  KLIP-FM models the planet on the same P.  The card (`klip_gpu.masked_residuals`) forms each such
+  target's Gram matrix over P alone, so a run that reduces its clean draws on the CPU and its injected
+  draws on the card fits both the same way.  On the synthetic tests the two agree to 5e-5 of the noise.
+- **The log.**  Each reduction's notes count the (target, zone) pairs fit on part of the zone
+  (`masked_fits`), those left NaN for too few pixels (`masked_short`) and the target pixels with data
+  the rule left out because a reference lacks data there (`masked_px`).  A run on frames that hold NaN
+  that keeps the zero fill says so once.
+- **Coverage.**  A target loses the pixels its references lack, so fewer residual frames reach the
+  coverage edge than frames hold data there.  The partitions' weights and the expected noise count the
+  residual frames (`klip.residual_counts`), so they follow.  `coverage.fits` still counts the frames.
+- `--klip-nan-fit zero` keeps the zero fill, as runs made before 2026-11-28 and `--from-idl-setup` runs
+  do, and a resume keeps the run's rule.
 
 ## A finished run's winners on other frames (`klip-tpe rereduce`)
 

@@ -65,7 +65,9 @@ def test_the_documented_inputs_and_outputs():
     inside[zone_indices((ny, nx), 8, 25, 0, 360)] = True
     inside = inside.reshape(ny, nx)
     for fast in (False, True):
-        p = KLIPParams(k_klip=5, inrad=8, outrad=25, n_ang=2, fast=fast, angsep=0.5, anglemax=90, n_min_ref=3)
+        # the zero-filled fit and its keep_nan; the masked fit, the default, below
+        p = KLIPParams(k_klip=5, inrad=8, outrad=25, n_ang=2, fast=fast, angsep=0.5, anglemax=90, n_min_ref=3,
+                       nan_fit="zero")
         res, info = klip_annular(cube, ang, p, 4.0)
         assert res.dtype == np.float32 and res.shape == (n, ny, nx)
         kept = ~np.asarray(info["dropped"], bool)
@@ -77,6 +79,11 @@ def test_the_documented_inputs_and_outputs():
         old, _ = klip_annular(cube, ang, KLIPParams(**{**p.__dict__, "keep_nan": False}), 4.0)
         assert np.isfinite(old[kept][:, inside]).all(), "zero-filled, finite where the input was NaN too"
         assert np.isnan(res[~kept]).all()
+        # the masked fit leaves out, besides the target's own NaN, the pixels a reference lacks
+        m, minfo = klip_annular(cube, ang, KLIPParams(**{**p.__dict__, "nan_fit": "masked"}), 4.0)
+        assert not np.isfinite(m[kept][:, inside][~fin]).any()
+        assert np.isfinite(m[kept][:, inside]).sum() < fin.sum()
+        assert minfo["nan_fit"] == "masked" and minfo["masked_fits"] > 0 and minfo["masked_px"] > 0
         assert DOCUMENTED <= set(info), DOCUMENTED - set(info)
         assert info["n_frames"] == n and np.asarray(info["nref"]).shape == (n,)
         if not fast:

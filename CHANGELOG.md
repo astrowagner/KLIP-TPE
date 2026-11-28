@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the masked KLIP fit)
+
+After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.
+
+- **A new run fits each target, zone by zone, on the pixels where it and every one of its references
+  hold data** (`RunConfig.klip_nan_fit = "masked"`, `KLIPParams.nan_fit`, the request's `klip_nan_fit`).
+  The rest of the zone is NaN for that target, and a zone with fewer than 50 such pixels
+  (`KLIPParams.nan_min_px`) stays NaN.  Zero-filled, a reference's NaN edge entered the basis as a step
+  to 0 and a target pixel outside some references' data got a model biased toward 0.  On the note's
+  Procyon annulus the noise ran 19 % above the frame-count model below a coverage of 0.25 and false
+  features reached S/N 5.  Frames without NaN get the same fit, to the bit.
+- Every path follows: the per-target path, the zone Gram (a target whose zone holds NaN goes to the
+  per-target path), the shared basis (each target where it and every basis frame hold data, the targets
+  with the same pixels on one basis), a searched reference library, `k_scan` and KLIP-FM.  The card
+  forms each such target's Gram matrix over its pixels alone (`klip_gpu.masked_residuals`), so the CPU's
+  clean draws and the card's injected draws take the same fit.  The notes count the targets fit on part
+  of a zone (`masked_fits`), those left NaN (`masked_short`) and the pixels left out (`masked_px`).
+- `"zero"` keeps the zero fill, as runs saved before 2026-11-28 and `--from-idl-setup` runs do, and a
+  resume keeps the run's rule (`reducer.set_nan_fit`, `Runner._install_nan_fit`).  A run on frames with
+  NaN that keeps it says so in its log.  `--klip-nan-fit` on the run commands.  The synthetic reducers
+  leave the new request key out of their seeds.
+- Docs: RUNNING.md ("The masked KLIP fit"), CLI.md.  Tests: `tests/test_masked_klip_fit.py`, and
+  `tests/test_coverage.py` pins the zero fill where it tests it.
+
 ## Unreleased — 2026-11-28 (the card's bins of frames that hold NaN, as the CPU's)
 
 Found while testing the masked KLIP fit of a user's note of 2026-11-27.

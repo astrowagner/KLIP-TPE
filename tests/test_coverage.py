@@ -92,8 +92,9 @@ def test_each_sky_pixel_is_the_mean_over_the_frames_that_cover_it():
     assert info["nan_target_px"] > 0
     # the map counts the same frames
     np.testing.assert_allclose(coverage_map(cube, angles, max_frames=None), cov.mean(axis=0))
-    # zero-filled, as before, the missing frames pull each pixel toward 0
-    old, _ = klip_annular(cube, angles, KLIPParams(k_klip=0, inrad=0.0, outrad=31.0, fast=True, keep_nan=False), 4.0)
+    # zero-filled, as before 2026-11-21, the missing frames pull each pixel toward 0
+    old, _ = klip_annular(cube, angles, KLIPParams(k_klip=0, inrad=0.0, outrad=31.0, fast=True, keep_nan=False,
+                                                   nan_fit="zero"), 4.0)
     old_img = _nanmean(derotate(old, angles))
     assert np.all(old_img[clear] < img[clear] - 1e-3)
 
@@ -101,9 +102,10 @@ def test_each_sky_pixel_is_the_mean_over_the_frames_that_cover_it():
 @pytest.mark.parametrize("kw", [dict(fast=True), dict(fast=False, angsep=0.5, n_ang=2),
                                 dict(fast=False, angsep=0.5, gram="zone"), dict(fast=False, k_scan=True)])
 def test_keep_nan_changes_only_the_targets_nan_pixels(edge_data, kw):
+    # the zero-filled fit's keep_nan (the masked fit of 2026-11-28 is tested in test_masked_klip_fit.py)
     cube = np.array(edge_data.cube, np.float32)
     ang = np.asarray(edge_data.angles, float)
-    base = dict(k_klip=4, inrad=4.0, outrad=30.0, n_min_ref=4)
+    base = dict(k_klip=4, inrad=4.0, outrad=30.0, n_min_ref=4, nan_fit="zero")
     new, info = klip_annular(cube, ang, KLIPParams(**base, **kw), 4.0)
     old, _ = klip_annular(cube, ang, KLIPParams(**base, keep_nan=False, **kw), 4.0)
     fin = np.isfinite(cube)

@@ -1567,6 +1567,8 @@ def klip_basis(R: np.ndarray, k: int, spat_mean: bool = False, temp_mean: bool =
 
 
 ZONE_ANGLES = ("ccw", "getzone2015")
+#: How :func:`klip_annular` treats NaN in the fit (:attr:`KLIPParams.nan_fit`)
+NAN_FITS = ("masked", "zero")
 
 
 def zone_indices(shape: Tuple[int, int], inrad: float, outrad: float, a0_deg: float, a1_deg: float,
@@ -1747,10 +1749,18 @@ class KLIPParams:
         floor of the decomposition (:func:`eig_floor`), whatever the data's units.  A number drops the
         modes below it, absolute, as the IDL predecessor's :data:`EIG_TOL_IDL` and runs made before
         2026-11-25 do.
+    nan_fit : {"masked", "zero"}, default "masked"
+        How the fit treats NaN.  "masked" fits each target, zone by zone, on the pixels where the target
+        and every one of its references hold data, and leaves the zone's other pixels NaN for it.
+        "zero" takes NaN as 0 in the basis and the projection, as runs made before 2026-11-28 do, and
+        without NaN it is the same fit.
+    nan_min_px : int, default 50
+        Fewest pixels of a zone a masked fit takes.  With fewer, the zone stays NaN for the target.
 
     Notes
     -----
-    "getzone2015" reproduces the sectors of the IDL predecessor's 2015 ``getzone`` routine.
+    "getzone2015" reproduces the sectors of the IDL predecessor's 2015 ``getzone`` routine.  The masked
+    fit dates from 2026-11-28 (a user's note of 2026-11-27).
     """
     k_klip: int = 10
     inrad: float = 0.0
@@ -1788,6 +1798,11 @@ class KLIPParams:
     keep_nan: bool = True
     #: the eigenvalue cut: None the round-off floor (eig_floor), a number an absolute cut (EIG_TOL_IDL)
     eig_tol: Optional[float] = None
+    #: NaN in the fit: "masked", each target on the pixels where it and all its references hold data,
+    #: or "zero", NaN as 0, as runs made before 2026-11-28
+    nan_fit: str = "masked"
+    #: fewest pixels of a zone a masked fit takes, else the zone stays NaN for the target
+    nan_min_px: int = 50
 
 
 #: The FM's eigenvalue cut under an absolute cut, and the fraction of an eigenvalue by which two must
@@ -1929,8 +1944,10 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
     ----------
     cube : ndarray, shape (n, ny, nx)
         The n science frames, ny by nx pixels each, not derotated, with the star at
-        ``((nx-1)/2, (ny-1)/2)``.  NaN pixels enter the PSF model as 0, and with ``p.keep_nan`` a
-        target's NaN pixels come out NaN.
+        ``((nx-1)/2, (ny-1)/2)``.  Under ``p.nan_fit`` "masked" each target is fit, zone by zone, on the
+        pixels where it and every one of its references hold data, and the zone's other pixels come out
+        NaN for it.  Under "zero" NaN pixels enter the PSF model as 0, and with ``p.keep_nan`` a target's
+        NaN pixels come out NaN.
     angles : ndarray, shape (n,)
         Parallactic angle of each frame, in degrees.  Only the differences matter, so a constant
         offset such as true north can be left out.
@@ -1980,7 +1997,18 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
     (``nref``, ``nref_used``) and the frames dropped (``dropped``, ``n_dropped``).  The per-target
     path also reports ``n_starved`` and ``drop_enabled``, and a searched library ``ref_keep`` and
     ``ref_metric``.  With ``p.keep_nan``, ``nan_target_px`` counts the target pixels in the zones that
-    went back to NaN.
+    went back to NaN.  ``nan_fit`` names the NaN rule, and under "masked" ``masked_fits`` counts the
+    (target, zone) pairs fit on part of the zone, ``masked_short`` those left NaN for fewer than
+    ``p.nan_min_px`` pixels, and ``masked_px`` the target pixels with data the rule left out because a
+    reference lacks data there.
+
+    The masked fit (a user's note of 2026-11-27) leaves each target's model to the pixels where all its
+    references hold data.  Zero-filled, a reference's NaN edge enters the basis as a step to 0, and a
+    target pixel outside some references' data gets a model biased toward 0.  On the shared basis of the
+    fast path the references are every basis frame, so each target is fit where it and all of them hold
+    data, the targets with the same pixels on one basis.  On the zone Gram a target whose zone holds
+    NaN in it or a reference is fit from its references' pixels, as the per-target path fits it.
+    Without NaN the masked fit is the zero-filled one, to the bit.
 
     The per-target path (``p.fast`` False) drops targets with fewer than ``p.n_min_ref``
     references, unless that would leave fewer than ``max(n_min_ref, ceil(n/4))`` targets, and falls
@@ -2003,6 +2031,11 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
     gram = str(getattr(p, "gram", "target") or "target").lower()
     if gram not in ("target", "zone"):
         raise ValueError(f"KLIPParams.gram is 'target' or 'zone', not {getattr(p, 'gram', None)!r}")
+    nan_fit = str(getattr(p, "nan_fit", "zero") or "zero").lower()
+    if nan_fit not in NAN_FITS:
+        raise ValueError(f"KLIPParams.nan_fit is one of {NAN_FITS}, not {getattr(p, 'nan_fit', None)!r}")
+    masked = nan_fit == "masked"
+    min_px = max(int(getattr(p, "nan_min_px", 50) or 0), 1)
     if do_fm and p.k_scan:
         raise ValueError("KLIP-FM is fixed-k: not supported with k_scan")
     if do_fm and fm_cube.shape != cube.shape:
@@ -2052,7 +2085,15 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
             "rdi": rdi, "n_basis_frames": int(ref_cube.shape[0]) if rdi else n, "fm": do_fm,
             "library_as_adi": lib_as_adi,
             "k_requested": int(k_req), "k_effective": int(k), "k_capped": bool(k_capped),
-            "fm_selfsub": bool(fm_selfsub) if do_fm else None, "klip_gram": gram}
+            "fm_selfsub": bool(fm_selfsub) if do_fm else None, "klip_gram": gram, "nan_fit": nan_fit}
+    # the masked fit's counts, per target so the threads write apart: (target, zone) pairs fitted on a
+    # subset of the zone, those left NaN for too few pixels, and the pixels with data the rule left out
+    m_fit, m_short, m_lost = np.zeros(n, np.int64), np.zeros(n, np.int64), np.zeros(n, np.int64)
+
+    def _masked_info():
+        if masked:
+            info.update(masked_fits=int(m_fit.sum()), masked_short=int(m_short.sum()),
+                        masked_px=int(m_lost.sum()))
 
     # A k-scan returns one image per requested k, and that count must NOT depend on the cap:
     # a PartitionedReducer stacks the per-partition scans, and two channels whose binned
@@ -2121,12 +2162,59 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
                 o[:, idx] = sub
         info["nan_target_px"] = nbad
 
+    def _fast_masked(idx):
+        # The masked fit on the shared basis: target t on P = the pixels where it and every basis frame
+        # hold data, the targets with the same P on one basis.  For ADI the basis frames are the targets
+        # themselves, so P is the pixels every frame holds, the same for all.
+        Draw = flat[:, idx].astype(np.float64)
+        Rraw = ref_flat[:, idx].astype(np.float64) if rdi else Draw
+        Pt = np.isfinite(Draw) & np.isfinite(Rraw).all(axis=0)[None, :]
+        uniq, inv = np.unique(Pt, axis=0, return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        o = out.reshape(n, ny * nx) if not p.k_scan else None
+        for u in range(uniq.shape[0]):
+            P, ts = uniq[u], np.flatnonzero(inv == u)
+            if int(P.sum()) < min_px:
+                m_short[ts] += 1
+                continue
+            m_fit[ts] += int(not P.all())
+            m_lost[ts] += (np.isfinite(Draw[ts]) & ~P[None, :]).sum(axis=1)
+            cols = idx[P]
+            R = Rraw[:, P]
+            Z, lam, V = _basis(R)
+            T = Draw[ts][:, P]
+            if p.spat_mean:
+                T -= T.mean(axis=1, keepdims=True)
+            if p.temp_mean:
+                T -= R.mean(axis=0, keepdims=True)
+            kk_max = min(Z.shape[0], k)
+            if p.k_scan:
+                S = T @ Z.T
+                for kk in range(k_req):
+                    m = min(kk + 1, kk_max)
+                    out[kk].reshape(n, ny * nx)[np.ix_(ts, cols)] = T - S[:, :m] @ Z[:m] if m else T
+            else:
+                o[np.ix_(ts, cols)] = _project(T, Z, kk_max)
+            if do_fm:
+                fm_all = _zero_nan(fm_flat[:, idx].astype(np.float64))
+                if not rdi:
+                    Mref = fm_all[:, P]                           # ADI: refs == science frames
+                elif fmref_flat is not None:
+                    Mref = _zero_nan(fmref_flat[:, idx].astype(np.float64))[:, P]
+                else:
+                    Mref = None
+                fm_out.reshape(n, ny * nx)[np.ix_(ts, cols)] = klip_fm_zone(
+                    R, Mref, T, fm_all[ts][:, P], k, fm_selfsub, eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol)
+
     if fast:
         nbasis = ref_flat.shape[0] if rdi else n
         info["nref"] = np.full(n, nbasis - (0 if rdi else 1))
         info["nref_used"] = info["nref"].copy()
         info["dropped"] = np.zeros(n, bool)
         for idx in zones:
+            if masked and not (np.isfinite(flat[:, idx]).all() and (not rdi or np.isfinite(ref_flat[:, idx]).all())):
+                _fast_masked(idx)
+                continue
             D = _zero_nan(flat[:, idx].astype(np.float64))          # science frames in the zone
             R = _zero_nan(ref_flat[:, idx].astype(np.float64)) if rdi else D
             Z, lam, V = _basis(R)
@@ -2159,6 +2247,7 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
                 fo[:, idx] = klip_fm_zone(R, Mref, T, Mtar, k, fm_selfsub, eig=_fm_eig(R, Z, lam, V),
                                           tol=p.eig_tol)
         _nan_back()
+        _masked_info()
         return (out, info, fm_out) if do_fm else (out, info)
 
     # ---- per-target (slow) path -------------------------------------------
@@ -2188,6 +2277,10 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
     basis_flat = ref_flat if use_lib else flat
     basis_zone = [basis_flat[:, idx].astype(np.float64) for idx in zones] if use_lib else zone_data
     n_basis = basis_flat.shape[0]
+    # the masked fit: which frames hold data at each pixel of each zone, and the zones with any NaN
+    zone_fin = [np.isfinite(D) for D in zone_data] if masked else []
+    basis_fin = ([np.isfinite(BD) for BD in basis_zone] if use_lib else zone_fin) if masked else []
+    zone_nan = [not (zf.all() and bf.all()) for zf, bf in zip(zone_fin, basis_fin)]
     # gram="zone": one Gram matrix per zone, made before the targets.  A target's covariance
     # is the submatrix of it at its references, its products with them are its row, and its
     # projection on the first k modes is a weighted sum of the reference frames, so no target
@@ -2259,6 +2352,36 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
                 fm = klip_fm_zone(R, Mref, zd[t:t + 1], Mtar, k, fm_selfsub, eig=(lam, V, Zb), tol=p.eig_tol)
             fm_out[t].reshape(-1)[idx] = fm[0]
 
+    def _masked_target(t, refs, zi, idx, D, BD, P):
+        # target t on P, the zone's pixels where it and every one of its references hold data; the
+        # rest of the zone stays NaN for it
+        if int(P.sum()) < min_px:
+            m_short[t] += 1
+            return
+        m_fit[t] += 1
+        m_lost[t] += int((zone_fin[zi][t] & ~P).sum())
+        cols = idx[P]
+        R = BD[refs][:, P]
+        Z, lam, V = _basis(R)
+        T = D[t:t + 1][:, P]
+        Star = T.copy()                   # the raw target, as the FM takes it below
+        if p.spat_mean:
+            T = T - T.mean()
+        if p.temp_mean:
+            T = T - R.mean(axis=0, keepdims=True)
+        kk_max = min(Z.shape[0], k)
+        if p.k_scan:
+            S = T @ Z.T
+            for kk in range(k_req):
+                m = min(kk + 1, kk_max)
+                out[kk, t].reshape(-1)[cols] = (T - S[:, :m] @ Z[:m] if m else T)[0]
+        else:
+            out[t].reshape(-1)[cols] = _project(T, Z, kk_max)[0]
+        if do_fm:
+            Mref, Mtar = _fm_models(t, refs, idx)
+            fm_out[t].reshape(-1)[cols] = klip_fm_zone(R, None if Mref is None else Mref[:, P], Star, Mtar[:, P], k,
+                                                       fm_selfsub, eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol)[0]
+
     def _target(t):
         if do_drop and nref[t] < p.n_min_ref:
             dropped[t] = True
@@ -2279,6 +2402,11 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
         nref_used[t] = int(refs.sum())
         r = np.flatnonzero(refs) if zone_gram else None
         for zi, (idx, D, BD) in enumerate(zip(zones, zone_data, basis_zone)):
+            if masked and zone_nan[zi]:
+                P = zone_fin[zi][t] & basis_fin[zi][refs].all(axis=0)
+                if not P.all():
+                    _masked_target(t, refs, zi, idx, D, BD, P)
+                    continue
             if zone_gram:
                 _zone_target(t, r, zi, idx, D, BD, refs)
                 continue
@@ -2316,4 +2444,5 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
     info["nref_used"] = nref_used
     info["dropped"] = dropped
     _nan_back()
+    _masked_info()
     return (out, info, fm_out) if do_fm else (out, info)

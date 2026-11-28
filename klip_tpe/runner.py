@@ -241,6 +241,14 @@ class RunConfig:
         modes asked for.  ``"absolute"`` drops those below 1e-6, the IDL predecessor's cut, under
         which frames of small values lose modes.  A run saved before 2026-11-25 resumes with
         ``"absolute"``, so its reductions reproduce.
+    klip_nan_fit
+        how the KLIP fit treats NaN in the frames (:attr:`klip_tpe.klip.KLIPParams.nan_fit`).
+        ``"masked"`` (the default since 2026-11-28, a user's note of 2026-11-27) fits each target,
+        zone by zone, on the pixels where it and every one of its references hold data, and leaves the
+        zone's other pixels NaN for it.  ``"zero"`` takes NaN as 0, which gives a reference's NaN edge a
+        step to 0 in the basis and a target pixel outside some references' data a biased model.
+        Frames without NaN get the same fit either way.  A run saved before 2026-11-28 resumes with
+        ``"zero"``.  Every request carries it.
     verify_position
         where the verify, the stitched verify, the tile verify, the final grid's readings, the
         contrast grid's matched S/N and the candidate search read a source.  ``"given"`` (the default): a known companion or an injection
@@ -537,6 +545,7 @@ class RunConfig:
     mosaic_contrast_factor: float = 2.0   # their contrast over the seam's S/N-5 contrast, under "mosaic"
     verify_position: str = "given"        # "given" (sources at their positions) | "peak" (within 1.5 px)
     klip_eig_cut: str = "relative"        # "relative" (the round-off floor) | "absolute" (1e-6, the IDL)
+    klip_nan_fit: str = "masked"          # "masked" (each target where it and its references hold data) | "zero"
     sampler_fallback: bool = True         # a draw that breaks the sampler's rules placed one source at a time
     ee_aperture: str = "exact"            # "exact" (each pixel by its area) | "whole": the stamps' normalization
     stitch_overlap_pads: bool = False     # pad the stitch's tile edges between overlapping annuli
@@ -696,8 +705,9 @@ class RunConfig:
         d.setdefault("klip_eig_cut", "absolute")
         d.setdefault("sampler_fallback", False)
         d.setdefault("ee_aperture", "whole")
-        # and one saved before 2026-11-28 its one weight per partition
+        # and one saved before 2026-11-28 its one weight per partition and its zero-filled fit
         d.setdefault("partition_combine", "scalar")
+        d.setdefault("klip_nan_fit", "zero")
         return _from_dict_filtered(cls, d)
 
 
@@ -1365,6 +1375,7 @@ class Runner:
         self._install_fmmf_turn()
         self._install_rotation(from_checkpoint=_from_checkpoint)
         self._install_eig_cut()
+        self._install_nan_fit()
         self._install_ee_aperture()
         self.callbacks: List[RunCallback] = list(callbacks)
         self._last_images: Dict[str, Any] = {}
@@ -2690,6 +2701,11 @@ class Runner:
         params["klip_eig_cut"] = cut
         for dd in per.values():
             dd["klip_eig_cut"] = cut
+        # and the fit's NaN rule (RunConfig.klip_nan_fit)
+        nan_fit = str(getattr(self.cfg, "klip_nan_fit", "zero") or "zero").lower()
+        params["klip_nan_fit"] = nan_fit
+        for dd in per.values():
+            dd["klip_nan_fit"] = nan_fit
         # and the stamps' normalization aperture (RunConfig.ee_aperture)
         ee = str(getattr(self.cfg, "ee_aperture", "exact") or "exact").lower()
         params["ee_aperture"] = ee
@@ -8099,6 +8115,7 @@ class Runner:
         self._install_fmmf_turn()
         self._install_rotation(from_checkpoint=True)
         self._install_eig_cut()
+        self._install_nan_fit()
         self._install_ee_aperture()
         self._install_partition_combine()
         self.space = SearchSpace.from_dict(
@@ -8243,6 +8260,20 @@ class Runner:
             self._eig_cut_said = True          # a resume installs it twice, as it builds and as it adopts
             self.log("  KLIP: the eigenvalue cut is the absolute 1e-6 of runs made before 2026-11-25 "
                      "(RunConfig.klip_eig_cut), under which frames of small values lose modes")
+
+    def _install_nan_fit(self) -> None:
+        """Give the reducer the run's NaN rule of the KLIP fit (:attr:`RunConfig.klip_nan_fit`).
+
+        The setting goes into each KLIP reducer's defaults (:func:`klip_tpe.reducer.set_nan_fit`), for a
+        reduction made in this process outside :meth:`_reduce`, and a run on frames that hold NaN that
+        keeps the zero-filled fit says so in its log.  Every request :meth:`_reduce` makes carries it.
+        """
+        from .reducer import set_nan_fit
+        mode = str(getattr(self.cfg, "klip_nan_fit", "zero") or "zero").lower()
+        if (set_nan_fit(self.reducer, mode) and mode == "zero" and bool(getattr(self.reducer, "has_nan", False))
+                and not getattr(self, "_nan_fit_said", False)):
+            self._nan_fit_said = True
+            self.log("  KLIP: NaN enter the fit as 0, as in runs made before 2026-11-28 (RunConfig.klip_nan_fit)")
 
     def _install_ee_aperture(self) -> List[Any]:
         """Normalize the reducer's injection models as the run does (:attr:`RunConfig.ee_aperture`).

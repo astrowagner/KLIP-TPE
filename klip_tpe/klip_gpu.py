@@ -1032,6 +1032,89 @@ def padded_weights(be: Backend, G, prob: "Problems", masks_x, lam, Vk, eig_tol: 
 #: the largest padded stack sent to the solver at once, in bytes (float64): more sectors are
 #: batched together while they fit; the rest go in further calls
 BATCH_BYTES = 6 * 1024 ** 3
+#: the largest stack of masked frames (targets x frames x pixels, float64) :func:`masked_residuals`
+#: forms at once
+MASKED_BYTES = 512 * 1024 ** 2
+
+
+def masked_residuals(be: Backend, D, fin, prob: "Problems", k: int, eigh_mode: str, eig_tol: Optional[float],
+                     min_px: int) -> Optional[Tuple[np.ndarray, Any, Dict[str, int]]]:
+    """Return the masked fit's residuals of the targets whose references or own frame lack data in a sector.
+
+    Target t is fit on P, the sector's pixels where it and every one of its references hold data, as
+    ``klip.klip_annular``'s masked fit does (``KLIPParams.nan_fit``): its Gram matrix is the frames'
+    products over P alone, its eigenproblem that matrix at its references, and its residual is its frame
+    minus the weighted references on P, NaN elsewhere in the sector.  A target with fewer than ``min_px``
+    pixels in P is NaN throughout the sector.
+
+    Parameters
+    ----------
+    be : Backend
+        The backend.
+    D : array, shape (M, m)
+        The sector's frames, NaN set to 0, float64.
+    fin : array of bool, shape (M, m)
+        Where the frames hold data.
+    prob : Problems
+        The eigenproblems, with each target's references.
+    k : int
+        Number of KL modes.
+    eigh_mode : str
+        The solver (:meth:`Backend.eigh`).
+    eig_tol : float or None
+        The eigenvalue cut (:func:`kept_modes`).
+    min_px : int
+        Fewest pixels of P a fit takes.
+
+    Returns
+    -------
+    fitted : tuple or None
+        ``(targets, residuals, counts)``: the frames fit on part of the sector, their residuals, shape
+        ``(len(targets), m)``, and ``masked_fits``, ``masked_short`` and ``masked_px``, the counts
+        ``klip_annular`` reports.  None when every kept target has all its pixels.
+    """
+    xp = be.xp
+    M, m = D.shape
+    tg = np.asarray(prob.targets)
+    if tg.size == 0 or bool(fin.all()):
+        return None
+    refs = prob.rows[prob.prob_of[tg]]                                         # (T, M), host
+    nanref = xp.asarray(refs.astype(np.float64)) @ (~fin).astype(xp.float64)    # references without data
+    P = fin[xp.asarray(tg)] & (nanref < 0.5)
+    aff = np.flatnonzero(be.asnumpy(~P.all(axis=1)))
+    if aff.size == 0:
+        return None
+    ta = tg[aff]
+    Pa = P[xp.asarray(aff)]
+    npx = be.asnumpy(Pa.sum(axis=1))
+    res = xp.full((ta.size, m), xp.nan, xp.float64)
+    lost = int(be.asnumpy((fin[xp.asarray(ta)] & ~Pa).sum()))
+    ok = np.flatnonzero(npx >= int(min_px))
+    step = max(1, int(MASKED_BYTES // max(M * m * 8, 1)))
+    for c0 in range(0, ok.size, step):
+        ii = ok[c0:c0 + step]
+        ix = xp.asarray(ii)
+        Pf = Pa[ix].astype(xp.float64)                                          # (c, m)
+        if k > 0:
+            DP = D[None] * Pf[:, None, :]                                       # (c, M, m)
+            G = DP @ xp.swapaxes(DP, 1, 2)                                      # (c, M, M) over P alone
+            del DP
+            r = xp.asarray(refs[aff[ii]].astype(np.float64))                    # (c, M)
+            A = G * (r[:, :, None] * r[:, None, :])
+            w, V = be.eigh(A, eigh_mode)
+            order = xp.argsort(-w, axis=1)[:, :k]
+            lam = xp.take_along_axis(w, order, axis=1).astype(xp.float64)
+            Vk = xp.take_along_axis(V, order[:, None, :], axis=2).astype(xp.float64)
+            kept = kept_modes(xp, lam, refs[aff[ii]].sum(axis=1), eig_tol)
+            inv = xp.where(kept, 1.0 / xp.where(kept, lam, 1.0), 0.0)
+            g = G[xp.arange(ii.size), xp.asarray(ta[ii]), :] * r               # (c, M): G_t[t, refs]
+            W = xp.einsum("ck,cmk->cm", xp.einsum("cm,cmk->ck", g, Vk) * inv, Vk)
+            fit = D[xp.asarray(ta[ii])] - W @ D
+        else:
+            fit = D[xp.asarray(ta[ii])].copy()
+        res[ix] = xp.where(Pa[ix], fit, xp.nan)
+    counts = {"masked_fits": int(ok.size), "masked_short": int(ta.size - ok.size), "masked_px": lost}
+    return ta, res, counts
 
 
 def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float, outrad: float, n_ang: int,
@@ -1039,7 +1122,8 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
                  arc_radii: Optional[Tuple[float, float]] = None, zone_center=None, zone_angles: str = "ccw",
                  fast: bool = False, eigh_mode: str = "xbatched64", compact: int = 0, rr: bool = False,
                  batch_sectors: bool = True, zone_cache: Optional[Dict[Any, Any]] = None,
-                 keep_nan: bool = True, eig_tol: Optional[float] = None) -> Tuple[Any, Dict[str, Any]]:
+                 keep_nan: bool = True, eig_tol: Optional[float] = None, nan_fit: str = "masked",
+                 nan_min_px: int = 50) -> Tuple[Any, Dict[str, Any]]:
     """Run annular KLIP on one binned, high-passed cube on the device, in the Gram-matrix formulation.
 
     The reference sets are per target, as ``klip_annular``'s slow path makes them.  Pixels outside the
@@ -1095,6 +1179,12 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         Whether a target's NaN pixels come out NaN, as ``klip_annular``'s ``KLIPParams.keep_nan``.
     eig_tol : float or None, default None
         The eigenvalue cut, as ``klip_annular``'s ``KLIPParams.eig_tol`` (:func:`kept_modes`).
+    nan_fit : {"masked", "zero"}, default "masked"
+        How the fit treats NaN, as ``klip_annular``'s ``KLIPParams.nan_fit``: "masked" fits each target
+        whose sector lacks data in it or a reference on the pixels where all of them hold data
+        (:func:`masked_residuals`), and "zero" takes NaN as 0.
+    nan_min_px : int, default 50
+        Fewest pixels a masked fit takes, as ``KLIPParams.nan_min_px``.
 
     Returns
     -------
@@ -1112,8 +1202,12 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
     masks, dropped, info = reference_masks(np.asarray(bang, float), int(k), angsep_deg, float(anglemax),
                                            int(n_min_ref), fast=fast)
     k_eff = int(min(info["k"], M))
+    nan_fit = str(nan_fit or "zero").lower()
+    if nan_fit not in ("masked", "zero"):
+        raise ValueError(f"nan_fit is 'masked' or 'zero', not {nan_fit!r}")
     info.update(arcdist=arc, k_effective=k_eff, rdi=False, fm=False, library_as_adi=False,
-                n_basis_frames=M, klip_gram="zone", dropped=dropped)
+                n_basis_frames=M, klip_gram="zone", dropped=dropped, nan_fit=nan_fit)
+    mcount = {"masked_fits": 0, "masked_short": 0, "masked_px": 0}
     prob = Problems(masks, dropped)
     flat = bc_dev.reshape(M, ny * nx)
     out = xp.full((M, ny * nx), xp.nan, xp.float32)
@@ -1142,8 +1236,17 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         n_modes.append(nm)
         tmp = xp.full((M, idx_d.size), xp.nan, xp.float64)
         tmp[keep_t] = res
+        fin = xp.isfinite(flat[:, idx_d])
+        if nan_fit == "masked":
+            # the targets the sector's NaN reach, fit on the pixels where they and their references hold data
+            got = masked_residuals(be, D, fin, prob, k_eff, eigh_mode, eig_tol, int(nan_min_px))
+            if got is not None:
+                ta, rr, cnt = got
+                tmp[xp.asarray(ta)] = rr
+                for kk, v in cnt.items():
+                    mcount[kk] += v
         if keep_nan:
-            tmp[~xp.isfinite(flat[:, idx_d])] = xp.nan          # a pixel without data stays without
+            tmp[~fin] = xp.nan                                  # a pixel without data stays without
         out[:, idx_d] = tmp.astype(xp.float32)
 
     if k_eff == 0:
@@ -1180,4 +1283,6 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
                 put(idx_d, D, D[keep_t] - W @ D, nm)
             del lam, Vk
     info["n_modes"] = n_modes
+    if nan_fit == "masked":
+        info.update(mcount)
     return out.reshape(M, ny, nx), info

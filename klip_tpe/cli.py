@@ -1777,6 +1777,11 @@ def _protocol_args(p):
                         "round-off floor of the decomposition are dropped, whatever the data's units). absolute drops "
                         "those below 1e-6, as the IDL predecessor and runs made before 2026-11-25 do, under which "
                         "frames of small values, such as a cube in units of the star's peak, lose modes")
+    p.add_argument("--klip-nan-fit", default=None, choices=["masked", "zero"],
+                   help="how the KLIP fit treats NaN in the frames (default masked: each target, zone by zone, on the "
+                        "pixels where it and every one of its references hold data, the zone's other pixels NaN for "
+                        "it). zero takes NaN as 0, as runs made before 2026-11-28 do, which gives a reference's NaN "
+                        "edge a step to 0 in the basis. Frames without NaN get the same fit either way")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],
                    help="where the verify, the final grid and the candidate search read a source (default given: a "
                         "known companion or an injection at its given position, so its FAP holds, and a candidate "
@@ -2102,6 +2107,7 @@ def _protocol_config(a) -> dict:
                 **({"verify_snr": a.verify_snr} if getattr(a, "verify_snr", None) else {}),
                 **({"verify_position": a.verify_position} if getattr(a, "verify_position", None) else {}),
                 **({"klip_eig_cut": a.klip_eig_cut} if getattr(a, "klip_eig_cut", None) else {}),
+                **({"klip_nan_fit": a.klip_nan_fit} if getattr(a, "klip_nan_fit", None) else {}),
                 **({"ee_aperture": a.ee_aperture} if getattr(a, "ee_aperture", None) else {}),
                 **({"fmmf_fm_apertures": True} if getattr(a, "fmmf_fm_apertures", False) else {}),
                 **({"stitch_injections": a.stitch_injections} if getattr(a, "stitch_injections", None) else {}),

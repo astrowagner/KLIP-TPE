@@ -35,7 +35,8 @@ from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdi
 from .metrics import Source
 from .space import Config
 
-__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_zone_center", "KLIP_GRAM_MODES", "EIG_CUT_MODES",
+__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_nan_fit", "set_zone_center", "KLIP_GRAM_MODES",
+           "EIG_CUT_MODES", "NAN_FIT_MODES",
            "ReductionRequest", "ReductionResult", "Reducer", "Dataset", "KLIPReducer",
            "PartitionedReducer", "EvalImages"]
 
@@ -746,6 +747,31 @@ def _eig_tol(p: Dict[str, Any]) -> Optional[float]:
     return EIG_TOL_IDL if mode == "absolute" else None
 
 
+def _nan_fit(p: Dict[str, Any]) -> str:
+    """Return the NaN rule of the fit a request's ``klip_nan_fit`` asks for (:attr:`klip_tpe.klip.KLIPParams.nan_fit`).
+
+    Parameters
+    ----------
+    p : dict
+        The request's parameters.
+
+    Returns
+    -------
+    mode : str
+        "masked", the default, which fits each target on the pixels where it and all its references hold
+        data, or "zero", which takes NaN as 0, as runs made before 2026-11-28 do.
+
+    Raises
+    ------
+    ValueError
+        If ``klip_nan_fit`` is neither.
+    """
+    mode = str(p.get("klip_nan_fit") or "masked").lower()
+    if mode not in NAN_FIT_MODES:
+        raise ValueError(f"klip_nan_fit is one of {NAN_FIT_MODES}, not {mode!r}")
+    return mode
+
+
 def _zone_center(p: Dict[str, Any]) -> Optional[Tuple[float, float]]:
     """Return a request's ``zone_center`` as an ``(x, y)`` pixel, or None.
 
@@ -944,7 +970,8 @@ class KLIPReducer(Reducer):
                          "n_min_ref": 10, "comb_type": "nwadi",
                          "use_rdi": False, "rdi_mode": "ardi", "do_destripe": False, "destripe_clip": 0.0,
                          "fm_selfsub": True, "hp_nan_aware": False, "prep_fused": True,
-                         "klip_gram": "target", "inject_interp": "linear", "klip_eig_cut": "relative"}
+                         "klip_gram": "target", "inject_interp": "linear", "klip_eig_cut": "relative",
+                         "klip_nan_fit": "masked"}
         self.defaults.update(defaults or {})
         #: whether the frames hold NaN, pixels without data beyond a detector's or a registration's edge
         self.has_nan = _holds_nan(data.cube)
@@ -2578,7 +2605,8 @@ class KLIPReducer(Reducer):
                         ref_lib=ref_lib, ref_keep=ref_keep, gram=str(p.get("klip_gram", "target") or "target"),
                         arc_radii=ann if widened else None, zone_center=_zone_center(p),
                         zone_angles=str(p.get("zone_angles") or "ccw"),
-                        keep_nan=_flag(p.get("keep_target_nan", True)), eig_tol=_eig_tol(p))
+                        keep_nan=_flag(p.get("keep_target_nan", True)), eig_tol=_eig_tol(p),
+                        nan_fit=_nan_fit(p))
         if widened:
             meta["annulus"] = [ann[0], ann[1]]
         fm_img = nosub = cadi = None
@@ -4086,6 +4114,8 @@ class PartitionedReducer(Reducer):
 KLIP_GRAM_MODES = ("target", "zone")
 #: the eigenvalue cuts of the KL modes (:func:`set_eig_cut`, :attr:`klip_tpe.klip.KLIPParams.eig_tol`)
 EIG_CUT_MODES = ("relative", "absolute")
+#: the fit's NaN rules (:func:`set_nan_fit`, :attr:`klip_tpe.klip.KLIPParams.nan_fit`)
+NAN_FIT_MODES = ("masked", "zero")
 
 
 def set_zone_center(reducer: Reducer, center: Optional[Sequence[float]], angles: Optional[str] = None) -> List[Any]:
@@ -4209,6 +4239,43 @@ def set_eig_cut(reducer: Reducer, mode: str) -> List[Any]:
         d = getattr(r, "defaults", None)
         if isinstance(d, dict) and "klip_gram" in d:
             d["klip_eig_cut"] = mode
+            done.append(pid)
+    return done
+
+
+def set_nan_fit(reducer: Reducer, mode: str) -> List[Any]:
+    """Set ``klip_nan_fit`` as the default of every KLIP reducer in a reducer.
+
+    Set it before the worker pool starts, since the workers keep the reducers they were forked with.
+
+    Parameters
+    ----------
+    reducer : Reducer
+        A :class:`PartitionedReducer`, whose partitions are set, or a single reducer.
+    mode : {"masked", "zero"}
+        How the fit treats NaN (:attr:`klip_tpe.klip.KLIPParams.nan_fit`).  None or empty takes "masked".
+
+    Returns
+    -------
+    done : list
+        The partitions it was set on, or ``[None]`` for a single reducer.  A backend that builds its
+        own basis, such as pyKLIP or VIP, has no ``klip_gram`` default and is left as it is.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is unknown.
+    """
+    mode = str(mode or "masked").lower()
+    if mode not in NAN_FIT_MODES:
+        raise ValueError(f"klip_nan_fit is one of {NAN_FIT_MODES}, not {mode!r}")
+    subs = getattr(reducer, "reducers", None)
+    items = list(subs.items()) if isinstance(subs, dict) and subs else [(None, reducer)]
+    done = []
+    for pid, r in items:
+        d = getattr(r, "defaults", None)
+        if isinstance(d, dict) and "klip_gram" in d:
+            d["klip_nan_fit"] = mode
             done.append(pid)
     return done
 

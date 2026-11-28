@@ -93,6 +93,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--score-floor S] [--verify-snr {search,idl}]
                         [--ee-aperture {exact,whole}]
                         [--klip-eig-cut {relative,absolute}]
+                        [--klip-nan-fit {masked,zero}]
                         [--verify-position {given,peak}] [--fmmf-fm-apertures]
                         [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
                         [--pv-divmin PV_DIVMIN] [--candidates]
@@ -504,6 +505,14 @@ options:
                         predecessor and runs made before 2026-11-25 do, under
                         which frames of small values, such as a cube in units
                         of the star's peak, lose modes
+  --klip-nan-fit {masked,zero}
+                        how the KLIP fit treats NaN in the frames (default
+                        masked: each target, zone by zone, on the pixels where
+                        it and every one of its references hold data, the
+                        zone's other pixels NaN for it). zero takes NaN as 0,
+                        as runs made before 2026-11-28 do, which gives a
+                        reference's NaN edge a step to 0 in the basis. Frames
+                        without NaN get the same fit either way
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
@@ -839,6 +848,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--score-floor S] [--verify-snr {search,idl}]
                      [--ee-aperture {exact,whole}]
                      [--klip-eig-cut {relative,absolute}]
+                     [--klip-nan-fit {masked,zero}]
                      [--verify-position {given,peak}] [--fmmf-fm-apertures]
                      [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
                      [--pv-divmin PV_DIVMIN] [--candidates]
@@ -1249,6 +1259,14 @@ options:
                         predecessor and runs made before 2026-11-25 do, under
                         which frames of small values, such as a cube in units
                         of the star's peak, lose modes
+  --klip-nan-fit {masked,zero}
+                        how the KLIP fit treats NaN in the frames (default
+                        masked: each target, zone by zone, on the pixels where
+                        it and every one of its references hold data, the
+                        zone's other pixels NaN for it). zero takes NaN as 0,
+                        as runs made before 2026-11-28 do, which gives a
+                        reference's NaN edge a step to 0 in the basis. Frames
+                        without NaN get the same fit either way
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
