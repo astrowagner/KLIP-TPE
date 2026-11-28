@@ -38,6 +38,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import pickle
@@ -250,13 +251,29 @@ class RunConfig:
         before 2026-11-25 measured, whose FAPs are reached 1.6 to 4.6 times as often as they say.  A
         run saved before 2026-11-25 resumes with ``"peak"``.
     stitch_blend
-        how the stitch treats an edge two annuli share.  ``"own"`` (the default): each pixel from
-        the annulus whose tile holds it, a pixel exactly on the edge from the outer annulus, as the
-        KLIP codes pyKLIP and VIP assign pixels to zones.  ``"weighted"``: a 2 px band on each side
-        of the edge blended by the stitch weights (``1/sigma^2`` of each annulus' median noise in the
-        final products, equal weights in the running stitch).  A blended band takes the last 2 px of
-        one annulus' tile from its neighbor's padding, whose configuration may keep almost none of a
-        source there.  A run saved before 2026-11-25 resumes with ``"weighted"``, the stitch it made.
+        how the stitch treats an edge two annuli share.  ``"mosaic"`` (the default): a 2 px band on
+        each side of the edge, each pixel weighted by each annulus' response to a point source over its
+        noise variance there, ``T(r)/sigma(r)^2``, the radio linear mosaic's weights
+        (:meth:`Runner._mosaic_seams`, :func:`klip_tpe.stitch.seam_weight_maps`).  The responses are
+        measured at the end of the run by injecting a source across the band
+        (``mosaic_angles``, ``mosaic_contrast_factor``), so an annulus that keeps little of a source
+        near its edge gets little weight there whatever its noise.  ``"own"``: each pixel from the
+        annulus whose tile holds it, a pixel exactly on the edge from the outer annulus, as the KLIP
+        codes pyKLIP and VIP assign pixels to zones.  ``"weighted"``: the band blended by one weight
+        per annulus, ``1/sigma^2`` of its median noise, which gives the band to the quieter annulus
+        even where its configuration keeps almost none of a source.  The running stitch blends a
+        padded band with equal weights.  A run saved before 2026-11-25 resumes with ``"weighted"``,
+        the stitch it made, and a run saved with ``"own"`` keeps it.
+    mosaic_angles
+        under ``stitch_blend = "mosaic"``, the number of angles each response is measured at, at each
+        radius of a seam's band in 0.5 px steps.  8 by default, angles that break the sampler's rules
+        (known companions, forbidden sectors, the mask) left out.  Fewer than 3 leave that seam to
+        equal weights.
+    mosaic_contrast_factor
+        under ``stitch_blend = "mosaic"``, the contrast the responses are measured at, in units of the
+        geometric mean of the two annuli' contrasts for S/N 5 (each annulus' calibrated contrast scaled
+        by the calibration's aim over its winner's score).  2 by default, a source of S/N about 10 at
+        the seam, faint enough for the reduction to stay linear in it.
     stitch_overlap_pads
         whether the stitch pads a tile edge between two overlapping annuli
         (``ann_extra``).  Such an edge lies inside both zones, so there is no zone edge to
@@ -505,7 +522,9 @@ class RunConfig:
     cand_verify_top: int = 5
     legacy_stitch: bool = False
     edge_padding: str = "between"         # "between" (only where annuli meet) | "all" (every edge, the IDL)
-    stitch_blend: str = "own"             # "own" (each pixel from its tile's annulus) | "weighted" (2 px blend)
+    stitch_blend: str = "mosaic"          # "mosaic" (2 px band, T/sigma^2) | "own" (no band) | "weighted" (1/sigma^2)
+    mosaic_angles: int = 8                # angles per radius of the responses, under "mosaic"
+    mosaic_contrast_factor: float = 2.0   # their contrast over the seam's S/N-5 contrast, under "mosaic"
     verify_position: str = "given"        # "given" (sources at their positions) | "peak" (within 1.5 px)
     klip_eig_cut: str = "relative"        # "relative" (the round-off floor) | "absolute" (1e-6, the IDL)
     sampler_fallback: bool = True         # a draw that breaks the sampler's rules placed one source at a time
@@ -813,6 +832,25 @@ class AnnulusResult:
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "AnnulusResult":
         return _from_dict_filtered(cls, d)
+
+
+def mosaic_record(seams: Optional[Sequence[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
+    """Return the seams of the linear mosaic as the records keep them (``final_results.json``, ``stitch_mosaic``).
+
+    Parameters
+    ----------
+    seams : sequence of dict or None
+        The seams (:meth:`Runner._mosaic_seams`).
+
+    Returns
+    -------
+    record : list of dict or None
+        Each seam without its places in one stitch's order (``inner``, ``outer``) or what one call reduced
+        (``measured``, ``reductions``), None without seams.
+    """
+    if seams is None:
+        return None
+    return [{k: v for k, v in sm.items() if k not in ("inner", "outer", "measured", "reductions")} for sm in seams]
 
 
 def _final_score(r: "AnnulusResult") -> float:
@@ -1511,10 +1549,11 @@ class Runner:
 
         Under :attr:`RunConfig.stitch_blend` ``"own"`` no edge between two tiles is padded, so each
         pixel comes from the annulus whose tile holds it (:func:`klip_tpe.stitch.tile_masks`).  Under
-        ``"weighted"`` an edge between annuli takes ``pad`` on both sides and the stitch blends that
-        band, except an edge between two annuli that overlap, unless
-        :attr:`RunConfig.stitch_overlap_pads`, since it lies inside both zones.  The run's innermost
-        and outermost edges take ``pad`` only where :meth:`_pad_edges` pads them.
+        ``"mosaic"`` and ``"weighted"`` an edge between annuli takes ``pad`` on both sides and the stitch
+        blends that band, by each annulus' response over its noise variance pixel by pixel
+        (:meth:`_mosaic_seams`) or by one weight per annulus, except an edge between two annuli that
+        overlap, unless :attr:`RunConfig.stitch_overlap_pads`, since it lies inside both zones.  The
+        run's innermost and outermost edges take ``pad`` only where :meth:`_pad_edges` pads them.
 
         Parameters
         ----------
@@ -1536,8 +1575,11 @@ class Runner:
         neighbor's configuration was never searched, calibrated or validated at, and the 1/sigma^2
         weights give the quieter annulus nearly all of it whatever it keeps of a source.  On the paper's
         beta Pic run the stitch kept a median 8 % of a source 1 px inside a seam.  Hence ``"own"`` for
-        new runs (the audit of 2026-11-25).  The KLIP codes pyKLIP and VIP also process each pixel in one
-        zone.
+        new runs from the audit of 2026-11-25, as the KLIP codes pyKLIP and VIP process each pixel in one
+        zone.  ``"own"`` in turn lost the other side of that seam, where the aperture and the noise ring
+        reach into the inner annulus' noisier image.  Of the rules compared on that run (2026-11-28) only
+        ``"mosaic"`` left no separation without a contrast on either side of either seam, and it came
+        within 1.19 times the best rule's contrast at every radius.
         """
         over = [False] * len(zones)
         if annuli is not None and len(annuli) == len(zones) and not getattr(self.cfg, "stitch_overlap_pads", True):
@@ -5938,6 +5980,394 @@ class Runner:
             w[ia] = 1.0 / sg ** 2
         return w / w.max()
 
+    # ---------------------------------------------------------- the linear mosaic at the seams
+    def _mosaic_on(self) -> bool:
+        """Tell whether the run joins its annuli at the seams by the linear mosaic.
+
+        Returns
+        -------
+        on : bool
+            True under :attr:`RunConfig.stitch_blend` ``"mosaic"``, unless ``legacy_stitch``, whose stitch
+            weighs every annulus equally as the IDL predecessor's did.
+        """
+        return str(getattr(self.cfg, "stitch_blend", "weighted")).lower() == "mosaic" and not self.cfg.legacy_stitch
+
+    def _mosaic_store(self) -> Dict[Tuple[int, str, float], Dict[str, Any]]:
+        """Return the responses measured so far, by annulus, configuration and seam.
+
+        The first call reads those the run recorded (``final_results.json``, ``stitch_mosaic``), so a
+        resumed run and the commands that read it measure only what changed.  Nothing is written.
+
+        Returns
+        -------
+        store : dict
+            ``(annulus, configuration id, edge)`` to the measurement (``radii``, ``resp``, ``sigma``,
+            ``contrast`` and ``angles``).
+        """
+        if getattr(self, "_mosaic_cache", None) is None:
+            self._mosaic_cache = {}
+        if not getattr(self, "_mosaic_loaded", False):
+            self._mosaic_loaded = True
+            try:
+                with open(os.path.join(self.run_dir, "final_results.json")) as f:
+                    self._mosaic_absorb(json.load(f).get("stitch_mosaic"))
+            except (OSError, ValueError, TypeError):
+                pass
+        return self._mosaic_cache
+
+    def _mosaic_absorb(self, seams: Optional[Sequence[Dict[str, Any]]]) -> None:
+        """Take a recorded set of seams' responses into the store (:meth:`_mosaic_store`).
+
+        Parameters
+        ----------
+        seams : sequence of dict or None
+            The seams as :meth:`_mosaic_seams` records them, as ``final_results.json`` keeps them.
+        """
+        if getattr(self, "_mosaic_cache", None) is None:
+            self._mosaic_cache = {}
+        self._mosaic_loaded = True
+        for sm in seams or []:
+            try:
+                for j in range(2):
+                    key = (int(sm["annuli"][j]) - 1, str(sm["config_ids"][j]), round(float(sm["edge"]), 3))
+                    self._mosaic_cache.setdefault(key, {
+                        "radii": [float(v) for v in sm["radii"]], "resp": [float(v) for v in sm["resp"][j]],
+                        "sigma": [float(v) for v in sm["sigma"][j]], "contrast": float(sm["contrast"]),
+                        "angles": [float(v) for v in sm["angles"]]})
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+
+    def _mosaic_member(self, r: "AnnulusResult", d: Dict[str, Any]) -> Dict[str, Any]:
+        """Return what :meth:`_mosaic_seams` needs of an annulus in a stitch.
+
+        Parameters
+        ----------
+        r : AnnulusResult
+            The annulus' result.
+        d : dict
+            Its images as the stitch takes them (:meth:`_annulus_images`), with ``config`` where they are
+            another configuration's than the annulus' final one.
+
+        Returns
+        -------
+        member : dict
+            ``annulus``, ``config``, ``clean``, ``zone``, ``contrast`` (the annulus' calibrated contrast)
+            and ``score`` (its final configuration's validated score).
+        """
+        cfg = d.get("config")
+        if cfg is None:
+            cfg = r.final_config
+        cfg = cfg if isinstance(cfg, Config) else self._config_from_dict(dict(cfg))
+        c = d.get("contrast")
+        return {"annulus": int(r.annulus), "config": cfg, "clean": d["clean"],
+                "zone": tuple(float(v) for v in (d.get("zone") or self._zone(int(r.annulus), cfg))),
+                "contrast": float(r.contrast if c is None else c), "score": _final_score(r)}
+
+    def _seam_contrast(self, a: Dict[str, Any], b: Dict[str, Any]) -> Optional[float]:
+        """Return the contrast a seam's responses are measured at.
+
+        Each annulus' contrast for S/N 5 is taken as its calibrated contrast times the calibration's aim
+        over its final configuration's score (at least 1).  The seam's is
+        :attr:`RunConfig.mosaic_contrast_factor` times their geometric mean, a source of S/N about 10
+        at the seam by default.
+
+        Parameters
+        ----------
+        a, b : dict
+            The two annuli (:meth:`_mosaic_member`).
+
+        Returns
+        -------
+        contrast : float or None
+            The contrast, None when an annulus has no calibrated contrast.
+        """
+        aim = float(getattr(self.cfg.calibration, "aim", 5.0) or 5.0)
+        c5 = []
+        for m in (a, b):
+            c = m.get("contrast")
+            if c is None or not np.isfinite(float(c)) or float(c) <= 0:
+                return None
+            sc = m.get("score")
+            f = aim / max(float(sc), 1.0) if sc is not None and np.isfinite(float(sc)) else 1.0
+            c5.append(float(c) * f)
+        return float(getattr(self.cfg, "mosaic_contrast_factor", 2.0)) * float(np.sqrt(c5[0] * c5[1]))
+
+    def _seam_angles(self, edge: float, cleans: Sequence[np.ndarray]) -> List[float]:
+        """Return the angles a seam's responses are measured at, :attr:`RunConfig.mosaic_angles` of them.
+
+        The candidates lie every ``360 / (3 n)`` degrees, offset by half a step, and every third one is
+        taken first so that the angles spread round the star.  A candidate that breaks the sampler's rules
+        at the seam (a known companion's keep-out, a forbidden sector, the mask), or whose position at the
+        edge lies outside the image, on the pixel mask or on a NaN of either annulus' clean image, is left
+        out.
+
+        Parameters
+        ----------
+        edge : float
+            The seam's radius, in pixels.
+        cleans : sequence of ndarray
+            The two annuli' clean images.
+
+        Returns
+        -------
+        angles : list of float
+            The angles, in degrees, ascending.
+        """
+        n = max(int(getattr(self.cfg, "mosaic_angles", 8) or 8), 1)
+        m = 3 * n
+        cand = [(0.5 + i) * 360.0 / m for i in range(m)]
+        order = [cand[i] for k in range(3) for i in range(k, m, 3)]
+        bad = getattr(self.sampler, "_bad", None)
+        conv = getattr(self.reducer, "angle_convention", "pa")
+        shape = np.asarray(cleans[0]).shape
+        cx, cy = star_center(shape)
+        pm = self._pixel_mask()
+        pm = np.asarray(pm, bool) if pm is not None and np.shape(pm) == shape else None
+        out: List[float] = []
+        for th in order:
+            if len(out) >= n:
+                break
+            try:
+                if callable(bad) and bad(np.array([edge * self.pxscale]), np.array([th])):
+                    continue
+            except Exception:                 # noqa: BLE001 - a sampler without the check
+                pass
+            xs, ys = source_xy([edge * self.pxscale], [th], self.pxscale, cx, cy, conv)
+            ix, iy = int(round(float(np.atleast_1d(xs)[0]))), int(round(float(np.atleast_1d(ys)[0])))
+            if not (0 <= iy < shape[0] and 0 <= ix < shape[1]):
+                continue
+            if (pm is not None and pm[iy, ix]) or any(not np.isfinite(np.asarray(c)[iy, ix]) for c in cleans):
+                continue
+            out.append(float(th))
+        return sorted(out)
+
+    def _seam_noise(self, img: np.ndarray, radii: Sequence[float]) -> List[float]:
+        """Return an image's robust noise in a 1 px ring at each radius, the known companions and the mask left out.
+
+        Parameters
+        ----------
+        img : ndarray, shape (ny, nx)
+            The clean image.
+        radii : sequence of float
+            The radii, in pixels.
+
+        Returns
+        -------
+        sigma : list of float
+            1.4826 times the median absolute deviation of the ring's finite pixels, NaN with fewer than 9.
+        """
+        img = np.asarray(img, float)
+        cx, cy = star_center(img.shape)
+        yy, xx = np.indices(img.shape)
+        rr = np.hypot(xx - cx, yy - cy)
+        out = np.zeros(img.shape, bool)
+        pm = self._pixel_mask()
+        if pm is not None and np.shape(pm) == img.shape:
+            out |= np.asarray(pm, bool)
+        conv = getattr(self.reducer, "angle_convention", "pa")
+        keep = self._excl_fwhm() * float(self.fwhm)
+        for kr, kt in self._known():
+            kx, ky = source_xy([float(kr)], [float(kt)], self.pxscale, cx, cy, conv)
+            out |= np.hypot(xx - float(np.atleast_1d(kx)[0]), yy - float(np.atleast_1d(ky)[0])) <= keep
+        sig = []
+        for r in radii:
+            v = img[(np.abs(rr - float(r)) <= 0.5) & np.isfinite(img) & ~out]
+            sig.append(float(1.4826 * np.median(np.abs(v - np.median(v)))) if v.size >= 9 else float("nan"))
+        return sig
+
+    def _mosaic_seams(self, members: Sequence[Dict[str, Any]], tiles: Sequence[Tuple[float, float]],
+                      pads: Sequence[Tuple[float, float]], log: Optional[Callable[[str], None]] = None
+                      ) -> List[Dict[str, Any]]:
+        """Measure what the linear mosaic weights each seam's band by (:attr:`RunConfig.stitch_blend` ``"mosaic"``).
+
+        At each padded edge two annuli share, each annulus' final configuration is reduced clean and with a
+        source injected at every 0.5 px from ``edge - pad - 0.5`` to ``edge + pad + 0.5``, at
+        :meth:`_seam_angles`, at :meth:`_seam_contrast`.  Its response at a radius is the median over the
+        angles of the flux its image holds in the aperture (radius FWHM/2), the source taken out, per unit
+        contrast, its zone's NaN counting as no flux.  Its noise is :meth:`_seam_noise` of the clean image.
+        :func:`klip_tpe.stitch.seam_weight_maps` weights the band by response over noise variance.  A
+        measurement :meth:`_mosaic_store` holds for the same annulus, configuration and edge is taken as it
+        is.
+
+        Parameters
+        ----------
+        members : sequence of dict
+            The annuli in the stitch's order (:meth:`_mosaic_member`).
+        tiles : sequence of tuple of 2 floats
+            Their tiles, in pixels.
+        pads : sequence of tuple of 2 floats
+            The tiles' pads (:meth:`_tile_pads`).
+        log : callable or None, default None
+            Function that takes each line of the log.  None takes the runner's.
+
+        Returns
+        -------
+        seams : list of dict
+            Per seam measured: ``inner`` and ``outer`` (the two annuli' places in ``members``), ``annuli``
+            (counted from 1), ``config_ids``, ``edge``, ``band``, ``contrast``, ``angles``, ``radii``,
+            ``resp`` and ``sigma`` (a list per annulus over ``radii``), ``measured`` (which of the two were
+            reduced here) and ``reductions``.  A seam without a contrast or with fewer than 3 angles is
+            left out, and the stitch weighs its band equally.
+
+        Notes
+        -----
+        On the paper's beta Pic run the 12 px seam lies where annulus 2's winner keeps 0.1 to 0.3 % of a
+        source's flux in the aperture and annulus 1's padding 5 to 9 %, at 10 to 15 times annulus 2's
+        noise.  The 1/sigma^2 blend gave the band to annulus 2 and lost every position at 11.5 and 12 px,
+        and ownership lost those at 13.5 px.  These weights stayed within 1.19 times the best rule's
+        contrast at every radius of both seams (2026-11-28).
+        """
+        from .refine import config_key
+        log = log or self.log
+        store = self._mosaic_store()
+        out: List[Dict[str, Any]] = []
+        for j in range(len(members) - 1):
+            e = float(tiles[j][1])
+            if abs(float(tiles[j + 1][0]) - e) > 1e-6:
+                continue
+            band = max(float(pads[j][1]), float(pads[j + 1][0]))
+            if band <= 0:
+                continue
+            a, b = members[j], members[j + 1]
+            ids = [hashlib.sha1(config_key(m["config"].to_dict()).encode()).hexdigest()[:16] for m in (a, b)]
+            radii = [round(float(v), 3) for v in np.arange(e - band - 0.5, e + band + 0.5 + 1e-9, 0.5)]
+            keys = [(int(m["annulus"]), i, round(e, 3)) for m, i in zip((a, b), ids)]
+            have = [store.get(k) if store.get(k) is not None and store[k]["radii"] == radii else None for k in keys]
+            t0 = time.time()
+            nred = 0
+            c = next((h["contrast"] for h in have if h is not None), None)
+            angles = next((list(h["angles"]) for h in have if h is not None), None)
+            if any(h is None for h in have):
+                why = None
+                try:
+                    c = self._seam_contrast(a, b) if c is None else c
+                    angles = self._seam_angles(e, [a["clean"], b["clean"]]) if angles is None else angles
+                    if c is None or len(angles) < 3:
+                        why = "no calibrated contrast" if c is None else f"{len(angles)} angles clear"
+                    else:
+                        for m, k, h in zip((a, b), keys, have):
+                            if h is not None:
+                                continue
+                            got, n = self._seam_response(m, radii, angles, c)
+                            nred += n
+                            if got is None:
+                                why = "a clean reduction failed"
+                                break
+                            store[k] = got
+                except Exception as exc:          # noqa: BLE001 - the stitch goes on without the seam's weights
+                    why = f"the measurement failed: {type(exc).__name__}: {exc}"
+                if why is not None or any(store.get(k) is None for k in keys):
+                    log(f"  stitch: seam at {e:g} px between annuli {a['annulus'] + 1} and {b['annulus'] + 1} left to "
+                        f"equal weights ({why or 'a reduction failed'})")
+                    continue
+            ms = [store[k] for k in keys]
+            sm = {"inner": j, "outer": j + 1, "annuli": [int(a["annulus"]) + 1, int(b["annulus"]) + 1],
+                  "config_ids": ids, "edge": e, "band": band, "contrast": float(ms[0]["contrast"]),
+                  "angles": [float(v) for v in ms[0]["angles"]], "radii": radii,
+                  "resp": [list(map(float, x["resp"])) for x in ms], "sigma": [list(map(float, x["sigma"])) for x in ms],
+                  "measured": [h is None for h in have], "reductions": nred}
+            out.append(sm)
+            i0 = radii.index(round(e, 3)) if round(e, 3) in radii else len(radii) // 2
+            (ta, tb), (ga, gb) = (sm["resp"][0][i0], sm["resp"][1][i0]), (sm["sigma"][0][i0], sm["sigma"][1][i0])
+            wa = max(ta, 0.0) / ga ** 2 if np.isfinite(ta) and np.isfinite(ga) and ga > 0 else 0.0
+            wb = max(tb, 0.0) / gb ** 2 if np.isfinite(tb) and np.isfinite(gb) and gb > 0 else 0.0
+            how = (f"{nred} reductions at contrast {sm['contrast']:.2e}, {len(sm['angles'])} angles, "
+                   f"{time.time() - t0:.0f} s" if nred else "as measured before")
+            log(f"  stitch: seam at {e:g} px, the linear mosaic ({how}): at the edge annulus {a['annulus'] + 1} holds "
+                f"{ta / tb if tb > 0 else float('inf'):.3g} times annulus {b['annulus'] + 1}'s flux of a source at "
+                f"{ga / gb if gb > 0 else float('inf'):.3g} times its noise, weights {wa / max(wa + wb, 1e-300):.2f} : "
+                f"{wb / max(wa + wb, 1e-300):.2f}")
+        return out
+
+    def _seam_response(self, m: Dict[str, Any], radii: Sequence[float], angles: Sequence[float],
+                       contrast: float) -> Tuple[Optional[Dict[str, Any]], int]:
+        """Measure one annulus' response to a point source and its noise across a seam's band.
+
+        Parameters
+        ----------
+        m : dict
+            The annulus (:meth:`_mosaic_member`).
+        radii : sequence of float
+            The radii, in pixels.
+        angles : sequence of float
+            The angles, in degrees.
+        contrast : float
+            The source's contrast.
+
+        Returns
+        -------
+        measurement : dict or None
+            ``radii``, ``resp`` (flux in the aperture per unit contrast, the median over the angles), ``sigma``
+            (:meth:`_seam_noise`), ``contrast`` and ``angles``.  None when the clean reduction failed.
+        reductions : int
+            Number of reductions made.
+        """
+        cfg, zone = m["config"], tuple(m["zone"])
+        tag = f"a{int(m['annulus']) + 1}_mosaic"
+        calls = [lambda: self._reduce(cfg, None, tag=tag + "_clean", zone=zone)]
+        pos = [(float(r), float(th)) for r in radii for th in angles]
+        calls += [(lambda r=r, th=th: self._reduce(cfg, [Source(r * self.pxscale, th, float(contrast))], tag=tag,
+                                                   zone=zone, fm_sources=[])) for r, th in pos]
+        res = [None] * len(calls)
+        for i, ev in self._run_ordered(calls, self._reduction_window(len(cfg.selected))):
+            res[i] = None if isinstance(ev, BaseException) or getattr(ev, "image", None) is None else \
+                np.asarray(ev.image, float)
+        clean = res[0]
+        if clean is None:
+            return None, len(calls)
+        cx, cy = star_center(clean.shape)
+        yy, xx = np.indices(clean.shape)
+        conv = getattr(self.reducer, "angle_convention", "pa")
+        ap_r = float(self.fwhm) / 2.0
+        vals: Dict[float, List[float]] = {float(r): [] for r in radii}
+        for (r, th), img in zip(pos, res[1:]):
+            if img is None or img.shape != clean.shape:
+                continue
+            xs, ys = source_xy([r * self.pxscale], [th], self.pxscale, cx, cy, conv)
+            ap = np.hypot(xx - float(np.atleast_1d(xs)[0]), yy - float(np.atleast_1d(ys)[0])) <= ap_r
+            vals[float(r)].append(float(np.nansum((img - clean)[ap])) / float(contrast))
+        resp = [float(np.median(vals[float(r)])) if vals[float(r)] else float("nan") for r in radii]
+        return {"radii": [float(r) for r in radii], "resp": resp, "sigma": self._seam_noise(clean, radii),
+                "contrast": float(contrast), "angles": [float(v) for v in angles]}, len(calls)
+
+    def _stitch_weight_set(self, results: Sequence["AnnulusResult"], images: Sequence[Dict[str, Any]],
+                           tiles: Sequence[Tuple[float, float]], pads: Sequence[Tuple[float, float]],
+                           weights: Optional[Sequence[float]] = None
+                           ) -> Tuple[List[Any], Optional[List[Dict[str, Any]]]]:
+        """Return the weights a stitch of these annuli takes: one per annulus, or under the mosaic a map each.
+
+        Parameters
+        ----------
+        results : sequence of AnnulusResult
+            The annuli, in the stitch's order.
+        images : sequence of dict
+            Their images (:meth:`_annulus_images`).
+        tiles : sequence of tuple of 2 floats
+            Their tiles, in pixels.
+        pads : sequence of tuple of 2 floats
+            The tiles' pads.
+        weights : sequence of float or None, default None
+            The weights in place of the sensitivity weights (:meth:`_stitch_weights`), as ``rereduce``
+            keeps the run's.
+
+        Returns
+        -------
+        weights : list
+            A float per annulus, or under :attr:`RunConfig.stitch_blend` ``"mosaic"`` a weight map each
+            (:func:`klip_tpe.stitch.seam_weight_maps`).
+        seams : list of dict or None
+            The seams measured (:meth:`_mosaic_seams`), None without the mosaic.
+        """
+        cleans = [d["clean"] for d in images]
+        zones = [tuple(d["zone"]) for d in images]
+        w = self._stitch_weights(cleans, zones) if weights is None else np.asarray(weights, float)
+        w = [float(v) for v in w]
+        if not self._mosaic_on() or len(images) < 2:
+            return w, None
+        from .stitch import seam_weight_maps
+        seams = self._mosaic_seams([self._mosaic_member(r, d) for r, d in zip(results, images)], tiles, pads)
+        return seam_weight_maps(np.asarray(cleans[0]).shape, len(cleans), seams), seams
+
     def _inj_xy(self, sources: Sequence[Sequence[float]], shape) -> List[Tuple[float, float]]:
         if not sources:
             return []
@@ -6044,7 +6474,10 @@ class Runner:
             _write_fits(files["snr_inj"], si, hs)
             out["inj"] = sti
         if at_end and any(s is not None for s in stacks):
-            w = self._stitch_weights(cleans, zones)
+            # the running per-partition cube blends a padded band as its clean stitch does, with equal
+            # weights, except under "weighted", which keeps the stitch weights it took before 2026-11-28
+            w = (self._stitch_weights(cleans, zones) if str(getattr(self.cfg, "stitch_blend", "weighted")).lower()
+                 == "weighted" else np.ones(len(cleans)))
             cube, ids = stitch_stacks(stacks, parts, itiles, w, pads=pads)
             if cube is not None:
                 hc = dict(hdr, IMGTYPE="running stitched per-partition cube (clean)", NNIGHT=len(ids))
@@ -6496,6 +6929,10 @@ class Runner:
             if stitched is not None and stitched.get("weights") is not None:
                 out["stitch_weights"] = [float(v) for v in stitched["weights"]]
                 out["stitch_files"] = stitched.get("files", {})
+            if stitched is not None and stitched.get("mosaic") is not None:
+                # what the linear mosaic weighted each seam's band by, which a resume and the commands
+                # that read the run take as measured (Runner._mosaic_store)
+                out["stitch_mosaic"] = mosaic_record(stitched["mosaic"])
         if self.cfg.ann_extra and results:
             # the zones and the tiles the stitch took (rereduce checks its own against these)
             zs = [(float(r.inrad), float(r.outrad)) for r in results]
@@ -6825,7 +7262,14 @@ class Runner:
         w = self._stitch_weights(cleans, zones) if weights is None else np.asarray(weights, float)
         pads = self._tile_pads(tiles, annuli=zones)
         itiles = self._image_tiles(tiles)       # the innermost and outermost annuli' whole zones
-        st = stitch_tiles(cleans, itiles, w, pads=pads)
+        # one weight per annulus, or under RunConfig.stitch_blend "mosaic" a map each, every seam's band
+        # weighted by the two annuli' measured responses over their noise variance
+        wst, mosaic = [float(v) for v in w], None
+        if self._mosaic_on() and len(items) > 1:
+            from .stitch import seam_weight_maps
+            mosaic = self._mosaic_seams([self._mosaic_member(r, d) for r, d in items], tiles, pads)
+            wst = seam_weight_maps(np.asarray(cleans[0]).shape, len(cleans), mosaic)
+        st = stitch_tiles(cleans, itiles, wst, pads=pads)
         # seam patching: pixels inside the searched span left NaN -> a re-run of that annulus'
         # winner, its zone padded by 3 px on each edge shared with another annulus
         seam = seam_pixels(st, edges[0], edges[-1])
@@ -6875,6 +7319,7 @@ class Runner:
         hdr = {"NANN": len(items), "PHASE": "final", "IMGTYPE": f"radially-optimized stitch{self._flat_tag}",
                "LEGACY": int(self.cfg.legacy_stitch), "NSEAM": int(seam.sum()), "NPATCH": npatch,
                "STBLEND": str(getattr(self.cfg, "stitch_blend", "weighted")),
+               **({"MOSAIC": len(mosaic)} if mosaic is not None else {}),
                "EDGES": ",".join(f"{e:.1f}" for e in edges), "WEIGHTS": ",".join(f"{v:.3f}" for v in w),
                "METRIC": getattr(self.objective.metric, "name", "metric"), "KMODE": self.cfg.k_mode,
                "NITER": str(self.cfg.n_iter), "NINIT": str(self.cfg.n_init), "NVALID": self.cfg.validation.n_valid,
@@ -6893,7 +7338,8 @@ class Runner:
         from .products import snr_widened_note
         if snr_widened_note(sinfo, self.pxscale):
             self.log(f"  stitched S/N map: {snr_widened_note(sinfo, self.pxscale)}")
-        out: Dict[str, Any] = {"clean": st_f, "snr": snr, "weights": w, "zones": zones, "tiles": tiles, "files": files}
+        out: Dict[str, Any] = {"clean": st_f, "snr": snr, "weights": w, "zones": zones, "tiles": tiles, "files": files,
+                               "mosaic": mosaic}
         # validated-winner injected stitch
         allsrc = []
         for _, d in items:
@@ -6905,7 +7351,7 @@ class Runner:
         hi = None
         if any(d.get("inj") is not None for _, d in items):
             sti = self._maybe_flatten(stitch_tiles([d["inj"] if d.get("inj") is not None else d["clean"]
-                                                    for _, d in items], itiles, w, pads=pads))
+                                                    for _, d in items], itiles, wst, pads=pads))
             hi = dict(hdr, IMGTYPE=f"validated-winner injected stitch{self._flat_tag}", INJNSRC=len(allsrc),
                       INJALL=int(inj_all))
             for j, s in enumerate(allsrc):
@@ -6925,7 +7371,7 @@ class Runner:
             stacks = [d.get(key) for _, d in items]
             if not any(s is not None for s in stacks):
                 continue
-            cube, ids = stitch_stacks(stacks, [d.get("parts") for _, d in items], itiles, w, pads=pads)
+            cube, ids = stitch_stacks(stacks, [d.get("parts") for _, d in items], itiles, wst, pads=pads)
             if cube is None:
                 continue
             hc = dict(hdr, IMGTYPE=f"stitched per-partition cube ({'injected' if 'inj' in key else 'clean'})",
@@ -7191,6 +7637,9 @@ class Runner:
             rec_tiles = fr.get("tiles")
             if wl is not None and len(wl) == len(items):
                 weights, w_from = [float(v) for v in wl], "final_results.json"
+            # the seams' responses the run measured (RunConfig.stitch_blend "mosaic"), taken as they are for
+            # the configurations the run reduced, as its weights are
+            self._mosaic_absorb(fr.get("stitch_mosaic"))
         except (OSError, ValueError):
             pass
         tiles = self._tiles(zones)
@@ -7253,7 +7702,7 @@ class Runner:
                 if ev_c.image is None or (ev_i is not None and ev_i.image is None):
                     raise ValueError(f"annulus {r.annulus + 1}: the winner's reduction returned no image")
                 new[r.annulus] = {
-                    "clean": ev_c.image, "inj": None if ev_i is None else ev_i.image, "zone": z,
+                    "clean": ev_c.image, "inj": None if ev_i is None else ev_i.image, "zone": z, "config": cfg,
                     "clean_stack": ev_c.stack, "inj_stack": None if ev_i is None else ev_i.stack,
                     "parts": [str(p) for p in (ev_c.partitions or r.final_partitions or cfg.selected)],
                     "sources": [s.as_tuple() for s in listed[r.annulus]], "contrast": d.get("contrast"),
@@ -7307,6 +7756,8 @@ class Runner:
         rec = {"run_dir": src_run, "out_dir": out_dir, "frames": frames, "run_frames": run_frames,
                "data_edits": edits, "run_data_edits": dict(self.cfg.data_edits or {}),
                "stitch_weights": weights, "weights_from": w_from, "verify_injections": v_from,
+               "stitch_blend": str(getattr(self.cfg, "stitch_blend", "weighted")),
+               "stitch_mosaic": mosaic_record((stitched or {}).get("mosaic")),
                "verify_sources": None if verify_sources is None else [s.as_tuple() for s in vs],
                "stitch_injections": "all" if verify_sources is not None else mode,
                "overlap_pads": pads_now,

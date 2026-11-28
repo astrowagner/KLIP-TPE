@@ -307,8 +307,11 @@ def test_a_reading_is_the_stitched_verify_on_the_stitch_of_its_reductions(runs):
         assert all(k in fg.reach["elect"][i] for i in idx), "an annulus' cover is reduced with it"
         assert set(p.index for p in fg.points["elect"] if p.annulus == k) <= set(idx)
     # a reading by hand: the reductions of the reached annuli with the source, the others' clean images,
-    # stitched with the weights of the final stitch, measured as the stitched verify measures it
-    sc.clean, sc.weights = dict(fg.bgs["start"]["images"]), fg.bgs["start"]["weights"]
+    # stitched with the weights of the final stitch, measured as the stitched verify measures it.  A new
+    # run's seams are weighted by the linear mosaic, so the stitch takes the background's weight maps.
+    bg = fg.bgs["start"]
+    assert bg["maps"] is not None and len(bg["mosaic"]) == len(EDGES) - 2
+    sc.clean, sc.weights, sc.maps = dict(bg["images"]), bg["weights"], bg["maps"]
     for p in fg.points["elect"][::7]:
         src = p.source(fg.px, 4e-4)
         imgs = {k: fg._reduce(k, fg.start[k], src, "t") for k in fg.reach["elect"][p.index]}

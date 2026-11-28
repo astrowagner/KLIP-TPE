@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the seams weighted by each annulus' response over its noise, the linear mosaic)
+
+Kevin's choice of 2026-11-28, after the seam rules were compared on the paper's beta Pic run.
+
+- **A new run joins its annuli at each seam by the linear mosaic** (`RunConfig.stitch_blend = "mosaic"`,
+  `Runner._mosaic_seams`, `stitch.seam_weight_maps`).  Each edge two annuli share is padded by 2 px on
+  both sides, and each pixel of the band is weighted by each annulus' response to a point source over
+  its noise variance there, `T(r)/sigma(r)^2`, the weights of a radio linear mosaic (Cornwell, Holdaway et
+  al. 1993, Sault, Staveley-Smith & Brouw 1996).  The 1/sigma^2 blend of runs made before 2026-11-25 is
+  this rule with the responses set equal, and it gave the band to an annulus that keeps almost nothing
+  of a source there.  Ownership, the default from 2026-11-25, lost the other side of the seam.
+- At the end of a run each seam's two final configurations are reduced clean and with a source every
+  0.5 px across the band (2.5 px each side of the seam), at 8 angles clear of the sampler's rules
+  (`RunConfig.mosaic_angles`) and at twice the geometric mean of the two annuli' contrasts for S/N 5
+  (`RunConfig.mosaic_contrast_factor`).  The response is the median flux in the aperture per unit
+  contrast, the noise the clean image's robust scatter in a 1 px ring.  178 reductions a seam.
+  `final_results.json` records them (`stitch_mosaic`), and a resume, `rereduce`, `elect`, `rescore`,
+  `chainfit` and the final grid take them as measured for the same annulus, configuration and seam.
+  The final grid measures a configuration it assigns that the run did not.  The header gives `MOSAIC`,
+  the number of seams measured, and the log a line per seam.
+- On the beta Pic run, Fig. 8's points near the seams read 8.43e-4, 6.36e-4, 2.70e-4, 1.31e-4, 4.87e-5
+  and 4.93e-5 at 0.245, 0.299, 0.359, 0.424, 0.620 and 0.696", with no position left below S/N 5.  The
+  1/sigma^2 blend left 4 of 10 at 0.299" and ownership 4 of 8 at 0.359".  Across both seams in 0.5 px
+  steps the mosaic came within 1.28 times the best of the five rules compared (the blend, ownership,
+  equal weights, each point on its own annulus' image, the mosaic) at every radius, and left 1 of 150
+  positions short of S/N 5 at the 12 px seam, against 21 for the blend and 12 for ownership.  It costs
+  most 1 px inside that seam, 1.18 times ownership's contrast.
+- `stitch.stitch_tiles` and `stitch.stitch_stacks` take a weight map per image as well as a number.  The
+  running stitch blends its bands with equal weights, and its per-partition cube too except under
+  `"weighted"`.  `legacy_stitch` keeps equal weights with no measurement.  A run saved before
+  2026-11-25 resumes with `"weighted"` and one saved with `"own"` keeps it.  `--stitch-blend mosaic` on
+  the run commands, `rereduce`, `elect`, `rescore` and `paper_runs/fig8_curve.py`.
+- Docs: RUNNING.md ("The seams between annuli"), CLI.md.  Tests: `tests/test_stitch_mosaic.py`.
+
 ## Unreleased — 2026-11-27 (the README's panel from five annuli of 3 FWHM)
 
 - **The README's panel is RX J0534's run with annuli of 3 FWHM and an annulus on each boundary**

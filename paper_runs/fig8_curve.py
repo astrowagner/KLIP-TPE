@@ -28,12 +28,14 @@ pinned to it and from copies of the three run directories without their ``steps/
 one stage per call, in chunks that resume from the stage's saved readings.  ``fig8_plot.py``
 then draws Fig. 8 from the outputs.
 
-``--stitch-blend own`` reads the curve on a stitch that takes each pixel from the annulus whose tile
-holds it, the default of runs made since 2026-11-25 (``RunConfig.stitch_blend``).  Without it a paper
-run keeps the stitch it was made with, whose 2 px bands at the seams are blended by 1/sigma^2.  On run
-A2 that blend suppresses sources just inside the 12 px seam, and four positions at 0.299" never reach
-S/N 5 (``docs/RUNNING.md``, "The seams between annuli").  A stage read with another stitch than an
-earlier one needs another ``--out``, since the saved readings belong to the stitch they were made on.
+``--stitch-blend mosaic`` reads the curve on a stitch whose 2 px bands at the seams are weighted by each
+annulus' measured response over its noise variance, the default of runs made since 2026-11-28
+(``RunConfig.stitch_blend``).  ``--stitch-blend own`` takes each pixel from the annulus whose tile holds
+it, the default from 2026-11-25.  Without either a paper run keeps the stitch it was made with, whose
+bands are blended by 1/sigma^2.  On run A2 that blend suppresses sources just inside the 12 px seam, and
+four positions at 0.299" never reach S/N 5 (``docs/RUNNING.md``, "The seams between annuli").  A stage read
+with another stitch than an earlier one needs another ``--out``, since the saved readings belong to the
+stitch they were made on.
 
 ``--cg-aperture whole`` sums the whole pixels whose centers lie inside each aperture, as the paper's
 curves were read.  The default since 2026-11-25 sums each pixel by its exact area inside it, as the IDL
@@ -183,9 +185,10 @@ def main():
     ap.add_argument("--out", default=None, help="folder for the outputs (default: fig8/ in the runs' folder)")
     ap.add_argument("--commit", default="", help="the checkout's commit, for the provenance")
     ap.add_argument("--plan", action="store_true", help="count the points and the reductions, reduce nothing")
-    ap.add_argument("--stitch-blend", choices=("own", "weighted"), default=None,
+    ap.add_argument("--stitch-blend", choices=("mosaic", "own", "weighted"), default=None,
                     help="how the stitch treats an edge two annuli share (default: the run's own, weighted for "
-                         "the paper runs).  own: each pixel from the annulus whose tile holds it")
+                         "the paper runs).  mosaic: the 2 px bands weighted by each annulus' measured response "
+                         "over its noise variance.  own: each pixel from the annulus whose tile holds it")
     ap.add_argument("--cg-aperture", choices=("exact", "whole"), default="exact",
                     help="how the aperture S/N sums an aperture (default exact, each pixel by its area inside it, "
                          "as the IDL contrast generators).  whole: the pixels whose centers lie inside, as the "

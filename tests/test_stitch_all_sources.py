@@ -74,7 +74,7 @@ def _runner(tmp_path, **kw):
 
 
 def test_no_pads_where_annuli_overlap_and_pads_where_they_meet(tmp_path):
-    # the pads of RunConfig.stitch_blend "weighted", where "own" (the default) has none between tiles
+    # the pads of RunConfig.stitch_blend "weighted", which "mosaic" (the default) shares and "own" lacks
     r = _runner(tmp_path / "a", stitch_blend="weighted")
     zones = r.cfg.zones
     tiles = r._tiles(zones)
@@ -93,10 +93,14 @@ def test_no_pads_where_annuli_overlap_and_pads_where_they_meet(tmp_path):
     p = _runner(tmp_path / "c", ann_extra=[], stitch_blend="weighted")
     zp = p.cfg.zones
     assert p._tile_pads(p._tiles(zp), annuli=zp) == [(0.0, 2.0), (2.0, 0.0)]
-    # and under "own" no edge between tiles is padded, overlapping or not
-    o = _runner(tmp_path / "d", ann_edges=[8, 20, 32, 44])
+    # under "own" no edge between tiles is padded, overlapping or not
+    o = _runner(tmp_path / "d", ann_edges=[8, 20, 32, 44], stitch_blend="own")
     zo = o.cfg.zones
     assert o._tile_pads(o._tiles(zo), annuli=zo) == [(0.0, 0.0)] * 4
+    # and "mosaic" (the default) pads as "weighted" does, its bands weighted pixel by pixel
+    w = _runner(tmp_path / "e", ann_edges=[8, 20, 32, 44])
+    assert w.cfg.stitch_blend == "mosaic" and w._tile_pads(w._tiles(zo), annuli=zo) == [(0.0, 0.0), (0.0, 0.0),
+                                                                                       (0.0, 2.0), (2.0, 0.0)]
 
 
 def test_a_reduced_stack_is_put_in_the_validated_partitions_order():

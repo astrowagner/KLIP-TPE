@@ -1049,7 +1049,10 @@ class FinalGrid:
                 "excl_px": self._exr, "verify_rule": repr(self._side), "rules": rules, "n_pa": int(self.fc.n_pa),
                 "sep_step_fwhm": float(self.fc.sep_step_fwhm), "floor_px": self.floor, "read_px": self.read_px,
                 "contrast_grid": gc,
-                "weights": None if self.fixed_weights is None else [float(v) for v in self.fixed_weights]}
+                "weights": None if self.fixed_weights is None else [float(v) for v in self.fixed_weights],
+                # a stitch whose seams the linear mosaic weights (RunConfig.stitch_blend "mosaic"); the other
+                # rules keep the fingerprint they had before the key existed, their pads telling them apart
+                **({"blend": "mosaic"} if self.sc.mosaic_on else {})}
 
     def open_state(self) -> None:
         """Read the readings kept in the state directory, or start it afresh.
@@ -1176,6 +1179,10 @@ class FinalGrid:
     def background(self, name: str, assign: Dict[int, str]) -> None:
         """Set a background, the clean images of an assignment of the annuli and its stitch weights.
 
+        Under ``RunConfig.stitch_blend`` "mosaic" each seam's band is weighted by the responses of the
+        configurations assigned (:meth:`klip_tpe.refine.StitchScorer.mosaic_for`), measured once per
+        annulus, configuration and seam.
+
         Parameters
         ----------
         name : str
@@ -1189,9 +1196,15 @@ class FinalGrid:
             w = self.fixed_weights
         else:
             w = np.asarray(self.r._stitch_weights([imgs[a] for a in self.order], self.sc.zones), float)
+        seams, maps = None, None
+        if self.sc.mosaic_on:
+            seams, maps = self.sc.mosaic_for({a: self._cfg(assign[a]) for a in self.order}, imgs)
         ident = hashlib.sha1(json.dumps([[a, _short(assign[a])] for a in self.order]
-                                        + [[float(v) for v in w]]).encode()).hexdigest()[:16]
-        self.bgs[name] = {"assign": dict(assign), "images": imgs, "weights": w, "id": ident}
+                                        + [[float(v) for v in w]]
+                                        + ([["mosaic"] + [sm["config_ids"] for sm in seams]] if maps is not None
+                                           else [])).encode()).hexdigest()[:16]
+        self.bgs[name] = {"assign": dict(assign), "images": imgs, "weights": w, "id": ident, "maps": maps,
+                          "mosaic": seams}
         self._clean_st.pop(name, None)
 
     # ---------------------------------------------------------------- readings
@@ -1354,8 +1367,8 @@ class FinalGrid:
         """
         from .stitch import stitch_tiles
         b = self.bgs[bg]
-        st = stitch_tiles([imgs.get(a, b["images"][a]) for a in self.order], self.sc.itiles, b["weights"],
-                          pads=self.sc.pads)
+        w = b["maps"] if b.get("maps") is not None else b["weights"]
+        st = stitch_tiles([imgs.get(a, b["images"][a]) for a in self.order], self.sc.itiles, w, pads=self.sc.pads)
         return self.r._maybe_flatten(st)
 
     def _clean_stitch(self, bg: str) -> np.ndarray:
@@ -1975,6 +1988,10 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
         fg.close()
     rec = _record(fg, base, runs_from, pl, cv, time.time() - t0)
     rec["stitch"] = st
+    if any(b.get("mosaic") is not None for b in fg.bgs.values()):
+        # what the linear mosaic weighted each background's seams by (RunConfig.stitch_blend "mosaic")
+        from .runner import mosaic_record
+        st["mosaic"] = {name: mosaic_record(b["mosaic"]) for name, b in fg.bgs.items() if b.get("mosaic") is not None}
     os.makedirs(out_dir, exist_ok=True)
     _write_reports(out_dir, rec)
     changed = [int(k) for k, v in rec["annuli"].items() if v["changed"]]
@@ -1999,7 +2016,7 @@ def _stitch_record(scorer: StitchScorer, runner) -> Dict[str, Any]:
     -------
     stitch : dict
         ``overlap_pads`` (whether overlapping annuli take pads between them here), ``run_overlap_pads``
-        (the run's own), ``blend`` (``RunConfig.stitch_blend`` here, ``"own"`` or ``"weighted"``),
+        (the run's own), ``blend`` (``RunConfig.stitch_blend`` here, ``"mosaic"``, ``"own"`` or ``"weighted"``),
         ``overlapping`` (whether any two annuli overlap), ``edge_pads_px`` (the pad at each edge between two
         tiles, in pixels), ``tiles_px`` and ``pads_px``.
     """
@@ -2026,18 +2043,23 @@ def _pads_text(st: Dict[str, Any]) -> str:
     text : str
         Such as ``no pads between overlapping annuli, the tiles meeting sharply there (the run's own
         stitch had 2 px pads)``.  A stitch under ``RunConfig.stitch_blend = "own"`` pads no edge
-        between tiles whatever ``overlap_pads`` says, and the text says so.
+        between tiles whatever ``overlap_pads`` says, and the text says so.  Under ``"mosaic"`` it says
+        that the bands are weighted by the annuli' responses over their noise.
     """
     pads = sorted({round(float(v), 3) for v in st.get("edge_pads_px") or []})
     if not pads:
         return "one tile, no edges between tiles"
     width = "/".join(f"{v:g}" for v in pads)
+    tail = (", each pixel of a band weighted by the two annuli' responses over their noise variance "
+            "(stitch blend mosaic)" if str(st.get("blend", "weighted")).lower() == "mosaic" else "")
     if not st.get("overlapping"):
-        return (f"{width} px pads at the edges between tiles, the annuli meeting there" if max(pads) > 0 else
+        return (f"{width} px pads at the edges between tiles, the annuli meeting there{tail}" if max(pads) > 0 else
                 "the tiles meeting sharply, without pads, each pixel from its tile's annulus")
     if max(pads) == 0 and str(st.get("blend", "weighted")).lower() == "own":
         return "no pads between overlapping annuli, each pixel from its tile's annulus (stitch blend own)"
-    if st.get("overlap_pads"):
+    if st.get("overlap_pads") and max(pads) > 0:
+        text = f"{width} px pads at the edges between overlapping annuli{tail}"
+    elif st.get("overlap_pads"):
         text = f"{width} px pads at the edges between overlapping annuli"
     else:
         text = "no pads between overlapping annuli, the tiles meeting sharply there"

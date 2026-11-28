@@ -1852,12 +1852,15 @@ def _stitch_args(p, rerun: bool = False):
         (``near``, ``generic``).
     """
     was = ("the run's, all for a run made since 2026-11-03 and own before" if rerun else "all")
-    p.add_argument("--stitch-blend", choices=("own", "weighted"), default=None,
-                   help="how the stitch treats an edge two annuli share. own: each pixel from the annulus whose "
-                        "tile holds it, as pyKLIP and VIP assign pixels to zones. weighted: a 2 px band on each "
-                        "side blended by 1/sigma^2, which can take the last 2 px of a tile from the neighbor's "
-                        "padding (default: " + ("the run's, weighted for a run made before 2026-11-25)" if rerun
-                                                else "own)"))
+    p.add_argument("--stitch-blend", choices=("mosaic", "own", "weighted"), default=None,
+                   help="how the stitch treats an edge two annuli share. mosaic: a 2 px band on each side, each "
+                        "pixel weighted by each annulus' response to a point source over its noise variance there, "
+                        "the responses measured at the end by injecting sources across the band (the radio linear "
+                        "mosaic). own: each pixel from the annulus whose tile holds it, as pyKLIP and VIP assign "
+                        "pixels to zones. weighted: the band blended by 1/sigma^2 per annulus, which can give the "
+                        "last 2 px of a tile to a neighbor that keeps none of a source there (default: "
+                        + ("the run's: weighted for a run made before 2026-11-25, own for one made to 2026-11-27)"
+                           if rerun else "mosaic)"))
     p.add_argument("--stitch-injections", choices=("all", "own"), default=None,
                    help="what the final stitch's injected images hold. all: each annulus' winner reduced once "
                         "more with every annulus' validation sources, so the final verify measures each source on "
@@ -3645,9 +3648,9 @@ def _build_parser():
                       help="pad the stitch's tile edges between overlapping annuli (default: the base run's pads)")
     pads.add_argument("--no-overlap-pads", dest="overlap_pads", action="store_const", const=False,
                       help="no pads between overlapping annuli, as rereduce --no-overlap-pads")
-    p.add_argument("--stitch-blend", choices=("own", "weighted"), default=None,
+    p.add_argument("--stitch-blend", choices=("mosaic", "own", "weighted"), default=None,
                    help="how the stitch treats an edge two annuli share, as rereduce --stitch-blend (default: the "
-                        "base run's, weighted for a run made before 2026-11-25)")
+                        "base run's: weighted for a run made before 2026-11-25, own for one made to 2026-11-27)")
     p.add_argument("--verify-snr", default=None, choices=["search", "idl"],
                    help="how each source is measured (default: as the base run's verify)")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],

@@ -1,9 +1,10 @@
 """The stitch at an edge two annuli share (RunConfig.stitch_blend), after the audit of 2026-11-25.
 
-``"own"`` (the default) takes each pixel from the annulus whose tile holds it.  ``"weighted"``, as runs
-made before stitched, blends a 2 px band on each side of the edge by 1/sigma^2, which can give the last
-2 px of a tile to the neighbor's padding.  On the paper's beta Pic run the neighbor's configuration kept
-0.1 % of a source there, and the stitch a median 8 % of what the tile's own annulus kept.
+``"own"`` (the default from 2026-11-25 to 2026-11-27) takes each pixel from the annulus whose tile holds
+it.  ``"weighted"``, as runs made before stitched, blends a 2 px band on each side of the edge by
+1/sigma^2, which can give the last 2 px of a tile to the neighbor's padding.  On the paper's beta Pic run
+the neighbor's configuration kept 0.1 % of a source there, and the stitch a median 8 % of what the tile's
+own annulus kept.  ``"mosaic"``, the default since 2026-11-28, has its tests in test_stitch_mosaic.py.
 """
 from __future__ import annotations
 
@@ -90,18 +91,17 @@ def _runner(tmp_path, **kw):
     return Runner(red, space, obj, samp, cfg, str(tmp_path), log=QUIET)
 
 
-def test_a_new_run_stitches_its_own_pixels_and_an_old_one_its_blend(tmp_path):
-    assert RunConfig().stitch_blend == "own"
-    d = RunConfig(ann_edges=[8, 20, 30]).to_dict()
-    assert RunConfig.from_dict(d).stitch_blend == "own"
+def test_own_stitches_its_own_pixels_and_an_old_run_its_blend(tmp_path):
+    d = RunConfig(ann_edges=[8, 20, 30], stitch_blend="own").to_dict()
+    assert RunConfig.from_dict(d).stitch_blend == "own"              # a run saved from 2026-11-25 to 27
     d.pop("stitch_blend")
     assert RunConfig.from_dict(d).stitch_blend == "weighted"        # a run saved before 2026-11-25
     tiles = [(8.0, 20.0), (20.0, 30.0), (30.0, 45.0)]
-    assert _runner(tmp_path / "n")._tile_pads(tiles) == [(0.0, 0.0)] * 3
+    assert _runner(tmp_path / "n", stitch_blend="own")._tile_pads(tiles) == [(0.0, 0.0)] * 3
     old = _runner(tmp_path / "o", stitch_blend="weighted")
     assert old._tile_pads(tiles) == [(0.0, 2.0), (2.0, 2.0), (2.0, 0.0)]
     # the run's own outermost edges keep the pads edge_padding "all" gives them
-    every = _runner(tmp_path / "a", edge_padding="all")
+    every = _runner(tmp_path / "a", edge_padding="all", stitch_blend="own")
     assert every._tile_pads(tiles) == [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]
 
 

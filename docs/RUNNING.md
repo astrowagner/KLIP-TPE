@@ -422,51 +422,91 @@ another, or the same zone twice, is refused, and so is `--ann-extra` with `--opt
 
 ### The seams between annuli (`--stitch-blend`)
 
-Since 2026-11-25 (the audit of that date) a new run takes each pixel of its stitch from the annulus
-whose tile holds it (`RunConfig.stitch_blend = "own"`).  A pixel exactly on the edge two tiles share
-goes to the outer tile.  The KLIP codes pyKLIP and VIP also process each pixel in exactly one zone.
+Since 2026-11-28 a new run joins its annuli at each seam by the linear mosaic
+(`RunConfig.stitch_blend = "mosaic"`).  Each edge two annuli share is padded by 2 px on both sides,
+and each pixel of that band is the mean of the two annuli' images weighted by each annulus' response
+to a point source over its noise variance at that radius, `T(r) / sigma(r)^2`.  An annulus that keeps
+little of a source near its edge gets little weight there, whatever its noise, and one that keeps
+nothing gets none.
 
-Until then a run padded each edge two annuli share by 2 px on both sides and blended that band
-(`"weighted"`).  The final products weighted each annulus by `1/sigma^2` of its median noise, and the
-running stitch weighted them equally.  The noise falls steeply with radius, so the outer annulus won
-the whole band, the last 2 px inside the inner annulus' tile included.  There the outer annulus reads
-its own padding, a radius its configuration was never searched, calibrated or validated at, and it
-may keep almost none of a source.
+**How the responses are measured.**  At the end of the run, for each seam, each of the two annuli'
+final configurations is reduced clean and with one source injected every 0.5 px from 2.5 px inside the
+seam to 2.5 px outside it, at 8 angles (`RunConfig.mosaic_angles`).  The angles leave out what the
+sampler's rules forbid: the known companions' keep-outs, the forbidden sectors and the mask.  The
+contrast is twice (`RunConfig.mosaic_contrast_factor`) the geometric mean of the two annuli' contrasts
+for S/N 5, each annulus' calibrated contrast scaled by the calibration's aim over its winner's score.
+That is a source of S/N about 10 at the seam, faint enough for the reduction to stay linear in it.  The
+response at a radius is the median over the angles of the flux the image holds in the aperture (radius
+FWHM/2), the clean image taken off, per unit contrast.  The zone's NaN counts as no flux.  The noise is
+the robust scatter (1.4826 times the median absolute deviation) of the clean image in a 1 px ring, the
+known companions and the mask left out.  A seam costs 2 x (1 + 11 x 8) = 178 reductions, 26 s for both
+of the beta Pic run's seams on 2 cores.  The log gives each seam's line:
 
-On the paper's beta Pic run (NACO, edges 6, 12, 24 and 40 px, FWHM 3.6 px) the weights were 0.0016,
-0.53 and 1.0.  Annulus 2's winner (`angsep` 0, k 17, 4 sectors) keeps 0.1 % of a source 1 px inside
-the 12 px seam, where annulus 1's keeps 8.5 %.  One source of contrast 9.7e-4, at each of the final
-grid's 10 angles, read these median S/N:
+```
+  stitch: seam at 12 px, the linear mosaic (178 reductions at contrast 8.19e-04, 8 angles, 13 s): at the
+  edge annulus 1 holds 49 times annulus 2's flux of a source at 12 times its noise, weights 0.25 : 0.75
+```
 
-| Source at | Annulus 1's image | Each pixel from its own annulus | The 1/sigma^2 blend |
+`final_results.json` records each seam's responses, noise, contrast and angles (`stitch_mosaic`).  A
+resume, `rereduce`, `elect`, `rescore`, `chainfit` and the final grid take them as measured for the
+same annulus, configuration and seam.  A configuration the final grid assigns that the run did not
+measure is measured then, and `rescore` weights every stitch as the base winners' stitch, as it takes
+the base run's weights.  A seam whose annuli have no calibrated contrast, or with fewer than 3 angles
+clear, is weighed equally, and the log says so.  The running stitch, a preview, blends its bands with
+equal weights.
+
+**Why.**  Fields that combine overlapping images weight each one by its response over its noise
+variance, `I = sum(A I / sigma^2) / sum(A^2 / sigma^2)`, which maximizes a point source's S/N for
+independent noise.  Radio mosaics use it (CASA's `linearmosaic`, after Cornwell, Holdaway et al. 1993,
+A&A 271, 697, and Sault, Staveley-Smith & Brouw 1996, A&AS 120, 375), and MRI coil arrays add the noise
+covariance between coils (Roemer et al. 1990, MRM 16, 192).  The stitch normalizes by the sum of the
+weights, `sum(w I) / sum(w)`, so its response stays the annuli' as elsewhere in the image, and the S/N
+is the same.  A KLIP reduction's point-source throughput can differ 100 times across a seam, and only
+injections measure it.  The two annuli reduce the same frames, so their noise is correlated, which the
+weights leave out.
+
+Until 2026-11-25 a run blended the band by one weight per annulus, `1/sigma^2` of its median noise
+(`"weighted"`), which is the rule with the response set equal for both annuli.  The noise falls
+steeply with radius, so the outer annulus won the whole band, the last 2 px inside the inner annulus'
+tile included, where its configuration may keep almost none of a source.  On the paper's beta Pic run
+(NACO, edges 6, 12, 24 and 40 px, FWHM 3.6 px) the weights were 0.0016, 0.53 and 1.0, and annulus 2's
+winner (`angsep` 0, k 17, 4 sectors) keeps 0.1 to 0.3 % of a source's flux in the aperture within 2 px
+of its inner edge, where annulus 1's image keeps 5 to 9 %.  Four of the 10 positions at 0.299" (11 px)
+in the paper's Fig. 8 never reached S/N 5, and the plotted point there, 1.03e-3, is the seam's.  From
+2026-11-25 to 2026-11-27 a new run took each pixel from the annulus whose tile holds it (`"own"`), as
+pyKLIP and VIP assign pixels to zones.  That fixed 0.299" and lost the other side: just outside the
+seam the aperture and the noise ring reach into annulus 1's image, 10 to 15 times noisier there.
+
+Fig. 8's beta Pic points near the seams, read by the final grid under each rule (aperture S/N with
+whole pixels, as the paper read them):
+
+| sep | `"weighted"` (the paper) | `"own"` | `"mosaic"` |
 |---|---|---|---|
-| 11 px | 9.3 | 8.9 | 3.4 |
-| 12 px | 13.3 | 8.8 | 3.9 |
-| 13 px | 14.4 | 8.2 | 6.3 |
+| 0.245" | 8.24e-4 | 7.54e-4 | 8.43e-4 |
+| 0.299" | 1.03e-3, 4 of 10 never reach S/N 5 | 5.39e-4 | 6.36e-4 |
+| 0.359" | 2.73e-4 | no median, 4 of 8 never reach S/N 5 | 2.70e-4 |
+| 0.424" | 1.33e-4 | 1.32e-4, 1 never reaches S/N 5 | 1.31e-4 |
+| 0.620" | 5.10e-5 | 4.90e-5 | 4.87e-5 |
+| 0.696" | 5.64e-5 | 6.36e-5 | 4.93e-5 |
 
-Four of the 10 positions at 0.299" (11 px) in the paper's Fig. 8 never reached S/N 5 for this
-reason, and the plotted point there, 1.03e-3, is the seam's.
-
-**The standard rule, and why the default is ownership.**  Fields that combine overlapping images
-weight each one by its response over its noise variance, `I = sum(A I / sigma^2) / sum(A^2 / sigma^2)`.
-Radio mosaics use it (CASA's `linearmosaic`, after Cornwell, Holdaway et al. 1993, A&A 271, 697, and
-Sault, Staveley-Smith & Brouw 1996, A&AS 120, 375), and MRI coil arrays add the noise covariance
-between coils (Roemer et al. 1990, MRM 16, 192).  The 1/sigma^2 blend is that rule with the response set
-equal for both annuli, while a KLIP reduction's point-source throughput can differ 100 times across a
-seam.  The rule needs each reduction's throughput where it is used, which only injections measure,
-and the two annuli reduce the same frames, so their noise is correlated.  Where an annulus' throughput
-outside its zone is not measured, the rule gives that annulus no weight there, which is ownership.
-Measured on the beta Pic run, a response-weighted blend reads 7.1, 14.2 and 14.4 in the table's rows:
-better at 12 and 13 px, where annulus 2's winner keeps little of a source near its inner edge even
-inside its own zone, and worse at 11 px, where the correlated noise counts.
+The other separations agree within 3 %.  Across each seam in 0.5 px steps (10 angles, each angle's
+contrast for S/N 5 interpolated on a ladder of contrasts, every rule read on the same reductions), the
+mosaic came within 1.28 times the best of five rules at every radius of both seams.  At the 12 px seam
+it left 1 of 150 positions short of S/N 5, against 21 for the 1/sigma^2 blend and 12 for ownership.  Equal
+weights in the band, and each point read on its own annulus' image, were compared too: they left 5 and 6,
+and came within 1.46 and 1.38 times the best.  The mosaic costs most at 11 px, 1 px inside the seam,
+where it needs 1.18 times ownership's contrast (6.2e-4 against 5.2e-4).
 
 **Options.**
 
-* `--stitch-blend weighted` gives a new run the blend.  `rereduce`, `elect` and `rescore` take the
-  same option for a finished run, whose own is the default.
-* A run saved before 2026-11-25 resumes with `"weighted"`, so its products reproduce.
-* The final stitch's header records the rule (`STBLEND`), and the final grid's `election.txt` and
-  `election.json` name the stitch read.
+* `--stitch-blend own` or `--stitch-blend weighted` gives a new run another rule.  `rereduce`,
+  `elect` and `rescore` take the same option for a finished run, whose own is the default.
+* A run saved before 2026-11-25 resumes with `"weighted"`, and one saved with `"own"` keeps it, so
+  their products reproduce.
+* `legacy_stitch` keeps the IDL predecessor's equal weights, with no measurement.
+* The final stitch's header records the rule (`STBLEND`) and the number of seams measured (`MOSAIC`).
+  The final grid's `election.txt` and `election.json` name the stitch read and keep the seams' responses
+  of each background.
 * `products.stitch_annuli`, an older recipe no stage uses now, blends as before.
 
 ### The stitched images reach the whole zones at the ends

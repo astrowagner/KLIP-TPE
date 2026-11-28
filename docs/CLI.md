@@ -99,7 +99,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--legacy-stitch] [--batch BATCH]
                         [--batch-mode {pipeline,sync}]
                         [--edge-padding {between,all}]
-                        [--stitch-blend {own,weighted}]
+                        [--stitch-blend {mosaic,own,weighted}]
                         [--stitch-injections {all,own}] [--overlap-pads |
                         --no-overlap-pads] [--display] [--no-display]
                         [--display-every DISPLAY_EVERY]
@@ -539,13 +539,18 @@ options:
                         pad annulus edges only where two annuli meet (between,
                         the default) or on every edge including the innermost
                         and outermost (all, as the IDL does)
-  --stitch-blend {own,weighted}
-                        how the stitch treats an edge two annuli share. own:
-                        each pixel from the annulus whose tile holds it, as
-                        pyKLIP and VIP assign pixels to zones. weighted: a 2
-                        px band on each side blended by 1/sigma^2, which can
-                        take the last 2 px of a tile from the neighbor's
-                        padding (default: own)
+  --stitch-blend {mosaic,own,weighted}
+                        how the stitch treats an edge two annuli share.
+                        mosaic: a 2 px band on each side, each pixel weighted
+                        by each annulus' response to a point source over its
+                        noise variance there, the responses measured at the
+                        end by injecting sources across the band (the radio
+                        linear mosaic). own: each pixel from the annulus whose
+                        tile holds it, as pyKLIP and VIP assign pixels to
+                        zones. weighted: the band blended by 1/sigma^2 per
+                        annulus, which can give the last 2 px of a tile to a
+                        neighbor that keeps none of a source there (default:
+                        mosaic)
   --stitch-injections {all,own}
                         what the final stitch's injected images hold. all:
                         each annulus' winner reduced once more with every
@@ -826,7 +831,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--legacy-stitch] [--batch BATCH]
                      [--batch-mode {pipeline,sync}]
                      [--edge-padding {between,all}]
-                     [--stitch-blend {own,weighted}]
+                     [--stitch-blend {mosaic,own,weighted}]
                      [--stitch-injections {all,own}] [--overlap-pads |
                      --no-overlap-pads] [--display] [--no-display]
                      [--display-every DISPLAY_EVERY] [--pdf-every PDF_EVERY]
@@ -1265,13 +1270,18 @@ options:
                         pad annulus edges only where two annuli meet (between,
                         the default) or on every edge including the innermost
                         and outermost (all, as the IDL does)
-  --stitch-blend {own,weighted}
-                        how the stitch treats an edge two annuli share. own:
-                        each pixel from the annulus whose tile holds it, as
-                        pyKLIP and VIP assign pixels to zones. weighted: a 2
-                        px band on each side blended by 1/sigma^2, which can
-                        take the last 2 px of a tile from the neighbor's
-                        padding (default: own)
+  --stitch-blend {mosaic,own,weighted}
+                        how the stitch treats an edge two annuli share.
+                        mosaic: a 2 px band on each side, each pixel weighted
+                        by each annulus' response to a point source over its
+                        noise variance there, the responses measured at the
+                        end by injecting sources across the band (the radio
+                        linear mosaic). own: each pixel from the annulus whose
+                        tile holds it, as pyKLIP and VIP assign pixels to
+                        zones. weighted: the band blended by 1/sigma^2 per
+                        annulus, which can give the last 2 px of a tile to a
+                        neighbor that keeps none of a source there (default:
+                        mosaic)
   --stitch-injections {all,own}
                         what the final stitch's injected images hold. all:
                         each annulus' winner reduced once more with every
@@ -2615,7 +2625,7 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--subtract-sources FILE] [--subtract-line FILE]
                          [--inject-sources FILE] [--metric {mawet,fmmf}]
                          [--run-dir RUN_DIR] [--verify-sources FILE]
-                         [--stitch-blend {own,weighted}]
+                         [--stitch-blend {mosaic,own,weighted}]
                          [--stitch-injections {all,own}] [--overlap-pads |
                          --no-overlap-pads] [--no-verify]
                          [--verify-snr {search,idl}]
@@ -2786,14 +2796,19 @@ options:
                         annulus' injected reduction (default: the winners'
                         validation injections, as the run stitched them, see
                         --stitch-injections)
-  --stitch-blend {own,weighted}
-                        how the stitch treats an edge two annuli share. own:
-                        each pixel from the annulus whose tile holds it, as
-                        pyKLIP and VIP assign pixels to zones. weighted: a 2
-                        px band on each side blended by 1/sigma^2, which can
-                        take the last 2 px of a tile from the neighbor's
-                        padding (default: the run's, weighted for a run made
-                        before 2026-11-25)
+  --stitch-blend {mosaic,own,weighted}
+                        how the stitch treats an edge two annuli share.
+                        mosaic: a 2 px band on each side, each pixel weighted
+                        by each annulus' response to a point source over its
+                        noise variance there, the responses measured at the
+                        end by injecting sources across the band (the radio
+                        linear mosaic). own: each pixel from the annulus whose
+                        tile holds it, as pyKLIP and VIP assign pixels to
+                        zones. weighted: the band blended by 1/sigma^2 per
+                        annulus, which can give the last 2 px of a tile to a
+                        neighbor that keeps none of a source there (default:
+                        the run's: weighted for a run made before 2026-11-25,
+                        own for one made to 2026-11-27)
   --stitch-injections {all,own}
                         what the final stitch's injected images hold. all:
                         each annulus' winner reduced once more with every
@@ -3029,7 +3044,7 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--target LO HI] [--n-cal N_CAL] [--seed SEED]
                         [--sources-per-tile N] [--clear-fwhm F]
                         [--window WINDOW] [--overlap-pads | --no-overlap-pads]
-                        [--stitch-blend {own,weighted}]
+                        [--stitch-blend {mosaic,own,weighted}]
                         [--verify-snr {search,idl}]
                         [--verify-position {given,peak}] [--out DIR] [--card]
                         [--plan]
@@ -3246,10 +3261,11 @@ options:
                         (default: the base run's pads)
   --no-overlap-pads     no pads between overlapping annuli, as rereduce --no-
                         overlap-pads
-  --stitch-blend {own,weighted}
+  --stitch-blend {mosaic,own,weighted}
                         how the stitch treats an edge two annuli share, as
-                        rereduce --stitch-blend (default: the base run's,
-                        weighted for a run made before 2026-11-25)
+                        rereduce --stitch-blend (default: the base run's:
+                        weighted for a run made before 2026-11-25, own for one
+                        made to 2026-11-27)
   --verify-snr {search,idl}
                         how each source is measured (default: as the base
                         run's verify)
@@ -3459,7 +3475,7 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--target LO HI] [--n-cal N_CAL]
                       [--curve {grid,path_a,off}]
                       [--verify-position {given,peak}]
-                      [--stitch-blend {own,weighted}]
+                      [--stitch-blend {mosaic,own,weighted}]
                       [--stitch-injections {all,own}] [--overlap-pads |
                       --no-overlap-pads] [--window WINDOW] [--card]
                       [--no-products] [--plan]
@@ -3652,14 +3668,19 @@ options:
                         where the grid's points and the verify read a source,
                         as rereduce --verify-position (default: as the run
                         did, peak for a run made before 2026-11-25)
-  --stitch-blend {own,weighted}
-                        how the stitch treats an edge two annuli share. own:
-                        each pixel from the annulus whose tile holds it, as
-                        pyKLIP and VIP assign pixels to zones. weighted: a 2
-                        px band on each side blended by 1/sigma^2, which can
-                        take the last 2 px of a tile from the neighbor's
-                        padding (default: the run's, weighted for a run made
-                        before 2026-11-25)
+  --stitch-blend {mosaic,own,weighted}
+                        how the stitch treats an edge two annuli share.
+                        mosaic: a 2 px band on each side, each pixel weighted
+                        by each annulus' response to a point source over its
+                        noise variance there, the responses measured at the
+                        end by injecting sources across the band (the radio
+                        linear mosaic). own: each pixel from the annulus whose
+                        tile holds it, as pyKLIP and VIP assign pixels to
+                        zones. weighted: the band blended by 1/sigma^2 per
+                        annulus, which can give the last 2 px of a tile to a
+                        neighbor that keeps none of a source there (default:
+                        the run's: weighted for a run made before 2026-11-25,
+                        own for one made to 2026-11-27)
   --stitch-injections {all,own}
                         what the final stitch's injected images hold. all:
                         each annulus' winner reduced once more with every

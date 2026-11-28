@@ -637,7 +637,8 @@ class StitchScorer:
         Each tile's ``(pad_in, pad_out)``, in pixels.
     blend : str
         How the stitch treats an edge two annuli share, the run's ``RunConfig.stitch_blend`` when the
-        scorer was made: ``"own"``, no pads there, or ``"weighted"``, a blended 2 px band.
+        scorer was made: ``"mosaic"``, a 2 px band weighted by each annulus' response over its noise
+        variance, ``"own"``, no pads there, or ``"weighted"``, a 2 px band blended by the weights.
     itiles : list of tuple of 2 floats
         The tiles the stitched images are made over, the innermost and the outermost reaching the
         whole KLIP zones of their annuli.
@@ -654,6 +655,12 @@ class StitchScorer:
         The stitch weights (:meth:`prepare`).
     weights_from : str
         Where the weights came from.
+    mosaic : list of dict or None
+        Under ``"mosaic"``, the seams the base winners' stitch is weighted by
+        (:meth:`klip_tpe.runner.Runner._mosaic_seams`, :meth:`prepare`), None otherwise.
+    maps : list of ndarray or None
+        Under ``"mosaic"``, the base winners' weight maps, which every stitch of :meth:`stitch` takes as
+        it takes the base run's weights.
     n_reductions : int
         Number of reductions made.
 
@@ -698,6 +705,8 @@ class StitchScorer:
         self.clean: Dict[int, np.ndarray] = {}
         self.weights: Optional[np.ndarray] = None
         self.weights_from = ""
+        self.mosaic: Optional[List[Dict[str, Any]]] = None
+        self.maps: Optional[List[np.ndarray]] = None
         self.n_reductions = 0
         self._lock = threading.Lock()
 
@@ -888,8 +897,9 @@ class StitchScorer:
         """Reduce the base winners' clean images again on this code, and set the stitch weights.
 
         The weights are the base run's (``final_results.json``), else worked out from those images as the
-        run worked them out.  Only the annuli without a clean image are reduced.  It fills ``clean``,
-        ``weights`` and ``weights_from``.
+        run worked them out.  Under ``"mosaic"`` the seams' responses are the run's where it recorded them
+        for these configurations, else measured (:meth:`mosaic_for`).  Only the annuli without a clean image
+        are reduced.  It fills ``clean``, ``weights``, ``weights_from``, ``mosaic`` and ``maps``.
 
         Parameters
         ----------
@@ -911,12 +921,53 @@ class StitchScorer:
                 self.weights = np.asarray(self.r._stitch_weights([self.clean[a] for a in self.order], self.zones),
                                           float)
                 self.weights_from = "the base winners' images"
+        if self.maps is None and self.mosaic_on:
+            self.mosaic, self.maps = self.mosaic_for({a: self.base_cfg[a] for a in self.order},
+                                                     {a: self.clean[a] for a in self.order})
+
+    @property
+    def mosaic_on(self) -> bool:
+        """Whether the stitch weights its seams' bands by the linear mosaic (``RunConfig.stitch_blend`` "mosaic").
+        """
+        return self.blend.lower() == "mosaic" and not self.r.cfg.legacy_stitch and len(self.order) > 1
+
+    def mosaic_for(self, cfgs: Dict[int, Any], images: Dict[int, np.ndarray]
+                   ) -> Tuple[List[Dict[str, Any]], List[np.ndarray]]:
+        """Return the linear mosaic's seams and weight maps for a configuration in each annulus.
+
+        A response the run or this scorer measured before for the same annulus, configuration and seam is
+        taken as it is, and the others are measured (:meth:`klip_tpe.runner.Runner._mosaic_seams`), in
+        memory only.
+
+        Parameters
+        ----------
+        cfgs : dict of int to Config
+            Each annulus' configuration, by 0-based annulus.
+        images : dict of int to ndarray
+            Each annulus' clean image under it.
+
+        Returns
+        -------
+        seams : list of dict
+            The seams (:meth:`klip_tpe.runner.Runner._mosaic_seams`).
+        maps : list of ndarray
+            Each annulus' weight map, in the stitch's order (:func:`klip_tpe.stitch.seam_weight_maps`).
+        """
+        from .runner import _final_score
+        from .stitch import seam_weight_maps
+        members = [{"annulus": a, "config": cfgs[a], "clean": images[a], "zone": self.zones[self.pos(a)],
+                    "contrast": float(self.results[a].contrast), "score": _final_score(self.results[a])}
+                   for a in self.order]
+        seams = self.r._mosaic_seams(members, self.tiles, self.pads, log=self.log)
+        shape = np.asarray(images[self.order[0]]).shape
+        return seams, seam_weight_maps(shape, len(self.order), seams)
 
     # ---------------------------------------------------------------- the stitch and the measure
     def stitch(self, images: Dict[int, np.ndarray]) -> np.ndarray:
         """Build the injected stitch of some annuli's images, with the base winners' clean images for the rest.
 
-        It is built as the final stitch builds it, with the base run's tiles, pads, weights and flattening.
+        It is built as the final stitch builds it, with the base run's tiles, pads, weights (or the mosaic's
+        maps) and flattening.
 
         Parameters
         ----------
@@ -930,7 +981,8 @@ class StitchScorer:
         """
         from .stitch import stitch_tiles
         imgs = [images.get(a, self.clean[a]) for a in self.order]
-        return self.r._maybe_flatten(stitch_tiles(imgs, self.itiles, self.weights, pads=self.pads))
+        w = self.maps if self.maps is not None else self.weights
+        return self.r._maybe_flatten(stitch_tiles(imgs, self.itiles, w, pads=self.pads))
 
     def measure(self, img: np.ndarray, sources: Sequence[Source]) -> np.ndarray:
         """Measure each source's S/N on the stitch as the stitched verify's Path A does.
@@ -1973,8 +2025,9 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
     runner._start_workers()
     w = int(window or runner._reduction_window())
     scorer.prepare(w)
-    log(f"  stitch weights from {scorer.weights_from}, pads between overlapping annuli "
-        f"{'on' if scorer.overlap_pads else 'off'}, {w} reductions in flight")
+    log(f"  stitch weights from {scorer.weights_from}"
+        + (", each seam's band weighted by the linear mosaic of the base winners" if scorer.maps is not None else "")
+        + f", pads between overlapping annuli {'on' if scorer.overlap_pads else 'off'}, {w} reductions in flight")
     # the contrast of each tile the draws use, on the base winners' stitch, or --draws-from's
     cpath = os.path.join(sd, "calibration.json")
     cal = {int(k): v for k, v in (_read_json(cpath).items() if os.path.exists(cpath) else [])}
@@ -1995,11 +2048,14 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
                                           else min(int(scorer.r._nsrc(j)), int(sources_per_tile)))
                 _atomic_json(cpath, {str(a): v for a, v in cal.items()})
     contrasts = {j: float(v["contrast"]) for j, v in cal.items()}
+    from .runner import mosaic_record
     report: Dict[str, Any] = {"base": base_dir, "runs": runs, "annuli": {}, "seed": int(seed),
                               "n_draws": nds[0] if len(nds) == 1 else nds, "target": list(target),
                               "calibration": {str(j + 1): v for j, v in cal.items()},
                               "tiles_px": [list(t) for t in scorer.tiles], "weights": [float(v) for v in scorer.weights],
                               "weights_from": scorer.weights_from, "overlap_pads": scorer.overlap_pads,
+                              "blend": scorer.blend,
+                              "mosaic": mosaic_record(scorer.mosaic),
                               "tiles": mode, "base_winners": {str(a + 1): asdict(e) for a, e in sorted(bw.items())},
                               "draws_from": draws_from,
                               "candidates": None if picked is None else

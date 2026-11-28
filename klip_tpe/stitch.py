@@ -5,11 +5,15 @@ what to stitch (the previous annuli's winners, the current running best, the per
 and calls in here for how:
 
 * :func:`tile_mask`, :func:`tile_masks` and :func:`stitch_tiles`, the NaN-aware weighted mean over
-  radial tiles ``edge_ia - pad <= r <= edge_ia+1 + pad``.  A run stitched with
-  ``RunConfig.stitch_blend = "own"`` (the default since 2026-11-25) pads no edge two annuli share, so
-  each pixel comes from the annulus whose tile holds it.  A run with ``"weighted"`` pads those edges by
-  2 px and blends the band, with equal weights in the running stitch and the sensitivity weights
-  (:meth:`klip_tpe.runner.Runner._stitch_weights`) in the final one.
+  radial tiles ``edge_ia - pad <= r <= edge_ia+1 + pad``, with a weight per image or per pixel.  A run
+  stitched with ``RunConfig.stitch_blend = "mosaic"`` (the default since 2026-11-28) pads each edge two
+  annuli share by 2 px and weights each pixel of the band by each annulus' measured throughput over its
+  noise variance (:func:`seam_weight_maps`), the radio linear mosaic's weights.  ``"own"`` (the default
+  from 2026-11-25) pads no such edge, so each pixel comes from the annulus whose tile holds it.
+  ``"weighted"`` pads them and blends the band by one weight per annulus, the sensitivity weights
+  (:meth:`klip_tpe.runner.Runner._stitch_weights`).  The running stitch blends a padded band with
+  equal weights.
+* :func:`seam_weight_maps`, the linear mosaic's weight of each image at each pixel of the seams' bands.
 * :func:`stitch_stacks`, the same for per-partition stacks, onto the union of the partition ids.
 * :func:`annulus_tiles` and :func:`open_ends`, the tiles of overlapping annuli and the tiles an
   image product is stitched over.
@@ -39,7 +43,7 @@ from .metrics import star_center
 __all__ = ["tile_mask", "tile_masks", "stitch_tiles", "stitch_stacks", "seam_pixels", "seam_trim", "annulus_tiles", "open_ends",
            "tile_of", "tile_index", "stitch_by_tiles", "put_tile_in", "put_tile_in_stack",
            "fits_header", "write_fits", "read_fits", "write_params_table", "write_contrast_curve",
-           "write_setup_file", "PARAM_COLUMNS"]
+           "write_setup_file", "seam_weight_maps", "PARAM_COLUMNS"]
 
 PARAM_COLUMNS = ("k_klip", "bin", "n_ang", "filter", "angsep", "anglemax", "corr_thresh", "noise_max",
                  "coronoise_max")
@@ -233,18 +237,19 @@ def stitch_tiles(images: Sequence[Optional[np.ndarray]], zones: Sequence[Tuple[f
         One image per tile.  None is skipped, as is an image of another shape than the first.
     zones : sequence of tuple of 2 floats
         Each image's tile, ``(rin, rout)`` in pixels.
-    weights : sequence of float or None, default None
-        Weight of each image.  None weighs them equally.
+    weights : sequence of float or ndarray, or None, default None
+        Weight of each image, a number or a map of the image's shape (:func:`seam_weight_maps`).  None
+        weighs them equally.
     pad : float, default 2.0
         Pad of every edge, in pixels, when ``pads`` is None.
     pads : sequence of tuple of 2 floats or None, default None
-        Each tile's ``(pad_in, pad_out)``, in pixels.  The runner pads the edges between two annuli only
-        under ``RunConfig.stitch_blend = "weighted"`` (:meth:`klip_tpe.runner.Runner._tile_pads`).
+        Each tile's ``(pad_in, pad_out)``, in pixels.  The runner pads the edges between two annuli
+        except under ``RunConfig.stitch_blend = "own"`` (:meth:`klip_tpe.runner.Runner._tile_pads`).
 
     Returns
     -------
     stitch : ndarray, shape (ny, nx)
-        The stitched image, NaN where no image is finite.
+        The stitched image, NaN where no image is finite or every weight there is 0.
 
     Raises
     ------
@@ -255,7 +260,7 @@ def stitch_tiles(images: Sequence[Optional[np.ndarray]], zones: Sequence[Tuple[f
     if ref is None:
         raise ValueError("no images to stitch")
     ny, nx = ref.shape
-    w = np.ones(len(images)) if weights is None else np.asarray(weights, float)
+    w = _weight_list(weights, len(images))
     num = np.zeros((ny, nx))
     den = np.zeros((ny, nx))
     pads = [(pad, pad)] * len(images) if pads is None else list(pads)
@@ -264,9 +269,85 @@ def stitch_tiles(images: Sequence[Optional[np.ndarray]], zones: Sequence[Tuple[f
         if im is None or im.shape != (ny, nx):
             continue
         m = tm & np.isfinite(im)
-        num[m] += wi * im[m]
-        den[m] += wi
+        wm = wi[m] if np.ndim(wi) else wi
+        num[m] += wm * im[m]
+        den[m] += wm
     return num / np.where(den > 0, den, np.nan)
+
+
+def _weight_list(weights: Optional[Sequence[Any]], n: int) -> List[Any]:
+    """Return the weight of each of ``n`` images, a number or a map.
+
+    Parameters
+    ----------
+    weights : sequence of float or ndarray, or None
+        The weights, None for equal ones.
+    n : int
+        Number of images.
+
+    Returns
+    -------
+    weights : list
+        One float or one ndarray per image.
+
+    Raises
+    ------
+    ValueError
+        If the weights are not one per image.
+    """
+    if weights is None:
+        return [1.0] * n
+    w = [float(v) if np.ndim(v) == 0 else np.asarray(v, float) for v in weights]
+    if len(w) != n:
+        raise ValueError(f"{len(w)} weights for {n} images")
+    return w
+
+
+def seam_weight_maps(shape, n: int, seams: Sequence[Dict[str, Any]]) -> List[np.ndarray]:
+    """Return each image's weight at each pixel, the linear mosaic's in the seams' bands and 1 elsewhere.
+
+    In the band ``|r - edge| <= band`` of a seam, the two annuli' images are weighted by their response
+    to a point source over their noise variance, ``T(r) / sigma(r)^2``, interpolated in radius between
+    the radii they were measured at (:meth:`klip_tpe.runner.Runner._mosaic_seams`).  That is the
+    weighting of a radio linear mosaic (Cornwell, Holdaway et al. 1993, A&A 271, 697), which maximizes a
+    point source's S/N for independent noise.  A response below 0 counts as 0, so an annulus that keeps
+    nothing of a source gets no weight, and where both get none the two weigh equally.  Outside the bands
+    one image holds each pixel and the weight is 1.
+
+    Parameters
+    ----------
+    shape : tuple of 2 ints
+        Shape of the images, ``(ny, nx)``.
+    n : int
+        Number of images, one per tile, in the stitch's order.
+    seams : sequence of dict
+        Each seam's ``inner`` and ``outer`` (the two images' indices), ``edge`` and ``band`` (pixels),
+        ``radii`` (the radii measured at, ascending) and ``resp`` and ``sigma``, each a pair of lists over
+        ``radii``, the inner image's first.
+
+    Returns
+    -------
+    maps : list of ndarray, shape (ny, nx)
+        One weight map per image.
+    """
+    rr = _radius(tuple(shape))
+    maps = [np.ones(tuple(shape)) for _ in range(int(n))]
+    for s in seams:
+        band = np.abs(rr - float(s["edge"])) <= float(s["band"]) + 1e-9
+        if not band.any():
+            continue
+        radii = np.asarray(s["radii"], float)
+        ws = []
+        for resp, sig in zip(s["resp"], s["sigma"]):
+            t = np.interp(rr[band], radii, np.asarray(resp, float))
+            g = np.interp(rr[band], radii, np.asarray(sig, float))
+            ok = np.isfinite(t) & np.isfinite(g) & (g > 0)
+            ws.append(np.where(ok, np.clip(np.where(ok, t, 0.0), 0.0, None) / np.where(ok, g, 1.0) ** 2, 0.0))
+        none = (ws[0] + ws[1]) <= 0
+        ws[0][none], ws[1][none] = 1.0, 1.0
+        maps[int(s["inner"])][band] = ws[0]
+        maps[int(s["outer"])][band] = ws[1]
+    return maps
 
 
 def stitch_stacks(stacks: Sequence[Optional[np.ndarray]], part_ids: Sequence[Optional[Sequence[Any]]],
@@ -285,8 +366,9 @@ def stitch_stacks(stacks: Sequence[Optional[np.ndarray]], part_ids: Sequence[Opt
         Each stack's partition ids, None skipped.
     zones : sequence of tuple of 2 floats
         Each annulus' tile, ``(rin, rout)`` in pixels.
-    weights : sequence of float or None, default None
-        Weight of each annulus.  None weighs them equally.
+    weights : sequence of float or ndarray, or None, default None
+        Weight of each annulus, a number or a map (:func:`seam_weight_maps`), the same for each of its
+        partitions.  None weighs them equally.
     pad : float, default 2.0
         Pad of every edge, in pixels, when ``pads`` is None.
     pads : sequence of tuple of 2 floats or None, default None
@@ -311,7 +393,7 @@ def stitch_stacks(stacks: Sequence[Optional[np.ndarray]], part_ids: Sequence[Opt
         return None, []
     ref = next(st for st in stacks if st is not None)
     ny, nx = ref.shape[-2:]
-    w = np.ones(len(stacks)) if weights is None else np.asarray(weights, float)
+    w = _weight_list(weights, len(stacks))
     num = np.zeros((len(union), ny, nx))
     den = np.zeros((len(union), ny, nx))
     pads = [(pad, pad)] * len(stacks) if pads is None else list(pads)
@@ -324,8 +406,9 @@ def stitch_stacks(stacks: Sequence[Optional[np.ndarray]], part_ids: Sequence[Opt
                 break
             u = union.index(str(p))
             m = tile & np.isfinite(st[j])
-            num[u][m] += wi * st[j][m]
-            den[u][m] += wi
+            wm = wi[m] if np.ndim(wi) else wi
+            num[u][m] += wm * st[j][m]
+            den[u][m] += wm
     return num / np.where(den > 0, den, np.nan), union
 
 
