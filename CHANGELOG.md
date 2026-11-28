@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the S/N maps' noise map, from the residual frames' counts)
+
+After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.
+
+- **A new run's S/N maps divide each image by its expected noise over its median before the matched
+  filter** (`RunConfig.snr_noise`, `products.snr_map(noise=)`).  The S/N maps took one noise per radius
+  from the pixels the coverage mask left and applied it to every pixel, so where few frames hold data the
+  maps read false features: 1,149 pixels above 5 in the note's annulus.  The expected noise comes from the
+  residual frames' counts and each partition's noise per frame, as the partitions are weighted
+  (`reducer.expected_noise`), and the pixels where fewer than 0.05 of the residual frames hold data are
+  blank (`RunConfig.snr_min_coverage`).
+- The annuli's winners write their noise maps (`best_noise.fits`, and in `final_grid/` for a winner the
+  final grid changed), and the final and running stitches stitch them as they stitch the images
+  (`stitch.stitch_noise`, `klip_stitched_noise.fits`, `klip_stitched_running_noise.fits`), so the
+  stitched S/N maps, the tile-wise maps, `rereduce`'s and the live display's S/N cells take them.  The
+  headers carry `SNRNOISE` and `SNRMINCV`.  The search's score, the verify and the curves keep their
+  rings.
+- A run saved before 2026-11-28, and `--from-idl-setup` runs, keep one noise per radius.
+  `--snr-noise` and `--snr-min-coverage` on the run commands.
+- Docs: RUNNING.md ("The S/N maps' noise map"), CLI.md.  Tests: `tests/test_noise_map_snr.py`.
+
 ## Unreleased — 2026-11-28 (the noise-weighted combination's variance over the frames with data)
 
 After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.

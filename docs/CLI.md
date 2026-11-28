@@ -93,12 +93,13 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--score-floor S] [--verify-snr {search,idl}]
                         [--ee-aperture {exact,whole}]
                         [--klip-eig-cut {relative,absolute}]
-                        [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
-                        [--verify-position {given,peak}] [--fmmf-fm-apertures]
-                        [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
-                        [--pv-divmin PV_DIVMIN] [--candidates]
-                        [--write-setup-files] [--no-setup-files]
-                        [--legacy-stitch] [--batch BATCH]
+                        [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
+                        [--snr-min-coverage SNR_MIN_COVERAGE]
+                        [--nw-var {data,all}] [--verify-position {given,peak}]
+                        [--fmmf-fm-apertures] [--n-sources N [N ...]]
+                        [--min-r-fwhm X] [--n-pv N_PV] [--pv-divmin PV_DIVMIN]
+                        [--candidates] [--write-setup-files]
+                        [--no-setup-files] [--legacy-stitch] [--batch BATCH]
                         [--batch-mode {pipeline,sync}]
                         [--edge-padding {between,all}]
                         [--stitch-blend {mosaic,own,weighted}]
@@ -513,6 +514,18 @@ options:
                         as runs made before 2026-11-28 do, which gives a
                         reference's NaN edge a step to 0 in the basis. Frames
                         without NaN get the same fit either way
+  --snr-noise {on,off}  whether the S/N maps divide each image by its expected
+                        noise from the residual frames' counts before the
+                        matched filter (default on: the annuli'
+                        best_noise.fits, the stitches'
+                        klip_stitched_noise.fits, the tile-wise maps and the
+                        live display). off takes one noise per radius alone,
+                        as runs made before 2026-11-28 do, which reads false
+                        features where few frames hold data
+  --snr-min-coverage SNR_MIN_COVERAGE
+                        least fraction of the residual frames that must hold
+                        data at a pixel for the S/N maps to give it a value
+                        (default 0.05, RunConfig.snr_min_coverage)
   --nw-var {data,all}   over which frames the noise-weighted combination takes
                         each pixel's variance (default data: the frames that
                         hold data at the pixel, when the frames hold NaN). all
@@ -855,11 +868,12 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--score-floor S] [--verify-snr {search,idl}]
                      [--ee-aperture {exact,whole}]
                      [--klip-eig-cut {relative,absolute}]
-                     [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
-                     [--verify-position {given,peak}] [--fmmf-fm-apertures]
-                     [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
-                     [--pv-divmin PV_DIVMIN] [--candidates]
-                     [--write-setup-files] [--no-setup-files]
+                     [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
+                     [--snr-min-coverage SNR_MIN_COVERAGE]
+                     [--nw-var {data,all}] [--verify-position {given,peak}]
+                     [--fmmf-fm-apertures] [--n-sources N [N ...]]
+                     [--min-r-fwhm X] [--n-pv N_PV] [--pv-divmin PV_DIVMIN]
+                     [--candidates] [--write-setup-files] [--no-setup-files]
                      [--legacy-stitch] [--batch BATCH]
                      [--batch-mode {pipeline,sync}]
                      [--edge-padding {between,all}]
@@ -1274,6 +1288,18 @@ options:
                         as runs made before 2026-11-28 do, which gives a
                         reference's NaN edge a step to 0 in the basis. Frames
                         without NaN get the same fit either way
+  --snr-noise {on,off}  whether the S/N maps divide each image by its expected
+                        noise from the residual frames' counts before the
+                        matched filter (default on: the annuli'
+                        best_noise.fits, the stitches'
+                        klip_stitched_noise.fits, the tile-wise maps and the
+                        live display). off takes one noise per radius alone,
+                        as runs made before 2026-11-28 do, which reads false
+                        features where few frames hold data
+  --snr-min-coverage SNR_MIN_COVERAGE
+                        least fraction of the residual frames that must hold
+                        data at a pixel for the S/N maps to give it a value
+                        (default 0.05, RunConfig.snr_min_coverage)
   --nw-var {data,all}   over which frames the noise-weighted combination takes
                         each pixel's variance (default data: the frames that
                         hold data at the pixel, when the frames hold NaN). all

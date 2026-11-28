@@ -336,6 +336,7 @@ def matched_run_config(run_setup_path: str, seed: Optional[int] = None, **overri
               klip_eig_cut="absolute",              # drops the KL modes below 1e-6 (--klip-eig-cut overrides)
               klip_nan_fit="zero",                  # takes NaN as 0 in the fit (--klip-nan-fit overrides)
               nw_var="all",                         # and in each pixel's variance (--nw-var overrides)
+              snr_noise=False,                      # and its S/N maps take one noise per radius (--snr-noise)
               sampler_fallback=False,               # and injects a draw that breaks a rule as it is
               ee_aperture="whole",                  # and normalizes its stamps by whole pixels
               stitch_injections="own",              # on each annulus' own injections (--stitch-injections)

@@ -301,7 +301,7 @@ def snr_map(img: np.ndarray, fwhm: float, kernel: Optional[np.ndarray] = None,
             rmin: float = 1.0, excl_arcs: Sequence[Tuple[float, float, float, float]] = (),
             pxscale: Optional[float] = None, angle_convention: str = "pa",
             pixel_mask: Optional[np.ndarray] = None, band_min: int = SNR_BAND_MIN,
-            info: Optional[Dict[str, Any]] = None) -> np.ndarray:
+            info: Optional[Dict[str, Any]] = None, noise: Optional[np.ndarray] = None) -> np.ndarray:
     """Make a matched-filter S/N map, with a robust noise per radius and the Mawet small-sample penalty.
 
     At each radius the S/N is ``(A - mean) / (sigma sqrt(1 + 1/nap))``, with ``A`` the matched-filter
@@ -341,19 +341,32 @@ def snr_map(img: np.ndarray, fwhm: float, kernel: Optional[np.ndarray] = None,
         Fewest pixels of a band before it widens past the mask.
     info : dict or None, default None
         Dict that gets ``widened``, each widened radius in pixels with its band's half-width.
+    noise : ndarray or None, default None
+        The image's expected noise at each pixel (:func:`klip_tpe.reducer.expected_noise`).  The image is
+        divided by it over its median before the matched filter, so the radius' band normalizes an image
+        of even noise, and its NaN pixels are left blank.  None takes the image as it is.
 
     Returns
     -------
     snr : ndarray, shape (ny, nx)
-        The S/N map, NaN where a band holds fewer than 5 pixels or has no scatter.
+        The S/N map, NaN where a band holds fewer than 5 pixels or has no scatter, and where ``noise`` is
+        NaN.
 
     Notes
     -----
     It succeeds the IDL predecessor's ``near2m_snrmap``.  The widened band dates from 2026-11-01 (Kevin
     Wagner), after a mask over whole rings left the map blank there.  A
-    :class:`~klip_tpe.metrics.RingRecorder` that is on records the bands' pixels.
+    :class:`~klip_tpe.metrics.RingRecorder` that is on records the bands' pixels.  The noise map dates
+    from 2026-11-28 (a user's note of 2026-11-27): with frames that cover a radius in part, one noise per
+    radius from the well-covered pixels was applied to every pixel, and the thinly covered ones read
+    false 5 sigma features.
     """
     img = np.asarray(img, float)
+    if noise is not None and np.shape(noise) == img.shape:
+        sg = np.asarray(noise, float)
+        ok = np.isfinite(sg) & (sg > 0)
+        if ok.any():
+            img = np.where(ok, img / (sg / float(np.median(sg[ok]))), np.nan)
     ny, nx = img.shape
     cx, cy = star_center(img.shape)
     if kernel is None:

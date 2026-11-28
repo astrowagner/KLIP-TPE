@@ -1782,6 +1782,15 @@ def _protocol_args(p):
                         "pixels where it and every one of its references hold data, the zone's other pixels NaN for "
                         "it). zero takes NaN as 0, as runs made before 2026-11-28 do, which gives a reference's NaN "
                         "edge a step to 0 in the basis. Frames without NaN get the same fit either way")
+    p.add_argument("--snr-noise", default=None, choices=["on", "off"],
+                   help="whether the S/N maps divide each image by its expected noise from the residual frames' counts "
+                        "before the matched filter (default on: the annuli' best_noise.fits, the stitches' "
+                        "klip_stitched_noise.fits, the tile-wise maps and the live display). off takes one noise per "
+                        "radius alone, as runs made before 2026-11-28 do, which reads false features where few frames "
+                        "hold data")
+    p.add_argument("--snr-min-coverage", type=float, default=None,
+                   help="least fraction of the residual frames that must hold data at a pixel for the S/N maps to give "
+                        "it a value (default 0.05, RunConfig.snr_min_coverage)")
     p.add_argument("--nw-var", default=None, choices=["data", "all"],
                    help="over which frames the noise-weighted combination takes each pixel's variance (default "
                         "data: the frames that hold data at the pixel, when the frames hold NaN). all takes it over "
@@ -2114,6 +2123,9 @@ def _protocol_config(a) -> dict:
                 **({"klip_eig_cut": a.klip_eig_cut} if getattr(a, "klip_eig_cut", None) else {}),
                 **({"klip_nan_fit": a.klip_nan_fit} if getattr(a, "klip_nan_fit", None) else {}),
                 **({"nw_var": a.nw_var} if getattr(a, "nw_var", None) else {}),
+                **({"snr_noise": a.snr_noise == "on"} if getattr(a, "snr_noise", None) else {}),
+                **({"snr_min_coverage": float(a.snr_min_coverage)} if getattr(a, "snr_min_coverage", None) is not None
+                   else {}),
                 **({"ee_aperture": a.ee_aperture} if getattr(a, "ee_aperture", None) else {}),
                 **({"fmmf_fm_apertures": True} if getattr(a, "fmmf_fm_apertures", False) else {}),
                 **({"stitch_injections": a.stitch_injections} if getattr(a, "stitch_injections", None) else {}),

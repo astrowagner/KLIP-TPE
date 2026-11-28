@@ -479,7 +479,7 @@ class _Worker:
         Parameters
         ----------
         msg : dict
-            ``fields``, any of ``best_inj``, ``best_clean`` and ``inj_model``.
+            ``fields``, any of ``best_inj``, ``best_clean``, ``best_noise`` and ``inj_model``.
         """
         self.best.update(msg["fields"])
 

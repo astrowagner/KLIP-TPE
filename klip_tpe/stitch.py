@@ -275,6 +275,60 @@ def stitch_tiles(images: Sequence[Optional[np.ndarray]], zones: Sequence[Tuple[f
     return num / np.where(den > 0, den, np.nan)
 
 
+def stitch_noise(noises: Sequence[Optional[np.ndarray]], images: Sequence[Optional[np.ndarray]],
+                 zones: Sequence[Tuple[float, float]], weights: Optional[Sequence[Any]] = None, pad: float = 2.0,
+                 pads: Optional[Sequence[Tuple[float, float]]] = None) -> Optional[np.ndarray]:
+    """Stitch the images' expected noise maps as :func:`stitch_tiles` stitches the images.
+
+    Where the tiles overlap, a pixel's noise is ``sqrt(sum w_k^2 sigma_k^2) / sum w_k`` over the images
+    finite there, the noise of their weighted mean for independent noise.
+
+    Parameters
+    ----------
+    noises : sequence of ndarray or None
+        Each image's expected noise (:func:`klip_tpe.reducer.expected_noise`).
+    images : sequence of ndarray or None
+        The images, whose finite pixels the stitch takes.
+    zones : sequence of tuple of 2 floats
+        Each image's tile, ``(rin, rout)`` in pixels.
+    weights : sequence of float or ndarray, or None, default None
+        Weight of each image, as :func:`stitch_tiles` takes them.
+    pad : float, default 2.0
+        Pad of every edge, in pixels, when ``pads`` is None.
+    pads : sequence of tuple of 2 floats or None, default None
+        Each tile's ``(pad_in, pad_out)``, in pixels.
+
+    Returns
+    -------
+    noise : ndarray or None
+        The stitch's expected noise, NaN where an image the stitch takes there has none.  None when an
+        image has no noise map.
+    """
+    if any(im is not None and sg is None for im, sg in zip(images, noises)):
+        return None
+    ref = next((im for im in images if im is not None), None)
+    if ref is None:
+        return None
+    ny, nx = ref.shape
+    w = _weight_list(weights, len(images))
+    num = np.zeros((ny, nx))
+    den = np.zeros((ny, nx))
+    bad = np.zeros((ny, nx), bool)
+    pads = [(pad, pad)] * len(images) if pads is None else list(pads)
+    for im, sg, wi, tm in zip(images, noises, w, tile_masks((ny, nx), zones, pads)):
+        if im is None or im.shape != (ny, nx) or np.shape(sg) != (ny, nx):
+            continue
+        m = tm & np.isfinite(im)
+        wm = np.broadcast_to(wi[m] if np.ndim(wi) else wi, (int(m.sum()),))
+        s = np.asarray(sg, float)[m]
+        bad[m] |= (wm > 0) & ~np.isfinite(s)
+        num[m] += wm ** 2 * np.where(np.isfinite(s), s, 0.0) ** 2
+        den[m] += wm
+    out = np.sqrt(num) / np.where(den > 0, den, np.nan)
+    out[bad] = np.nan
+    return out
+
+
 def _weight_list(weights: Optional[Sequence[Any]], n: int) -> List[Any]:
     """Return the weight of each of ``n`` images, a number or a map.
 

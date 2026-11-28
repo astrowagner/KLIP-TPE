@@ -1338,9 +1338,11 @@ class _NotedMap(np.ndarray):
 
 
 def _snr_map(img: Optional[np.ndarray], ad: AnnulusData, sources=None,
-             flatten: bool = False) -> Optional[np.ndarray]:
+             flatten: bool = False, noise: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
     if img is None or np.ndim(img) != 2 or img.shape[0] < 8:
         return None
+    if noise is not None and np.shape(noise) != np.shape(img):
+        noise = None
     from .products import snr_map, snr_widened_note
     try:
         ex = []
@@ -1353,7 +1355,8 @@ def _snr_map(img: Optional[np.ndarray], ad: AnnulusData, sources=None,
         # the run's pixel mask, left out of the noise as every ring of the run leaves it out
         info: Dict[str, Any] = {}
         m = snr_map(radprof(img) if flatten else img, ad.fwhm, exclude_xy=ex,
-                    pixel_mask=(ad.extra or {}).get("pixel_mask") if isinstance(ad.extra, dict) else None, info=info)
+                    pixel_mask=(ad.extra or {}).get("pixel_mask") if isinstance(ad.extra, dict) else None, info=info,
+                    noise=noise)
         note = snr_widened_note(info, ad.pxscale, short=True)
         if note:
             m = m.view(_NotedMap)
@@ -2728,6 +2731,12 @@ class StepImages:
     cur_override : dict or None, default None
         ``sources``, ``per_source``, ``raw_per_source``, ``clean_per_source``, ``score`` and ``raw`` of a
         validation trial shown in the current cells.
+    cur_noise : ndarray or None, default None
+        The current images' expected noise, which their S/N maps take (``RunConfig.snr_noise``).
+    best_noise : ndarray or None, default None
+        The best images' expected noise.
+    stitch_noise : ndarray or None, default None
+        The stitch's expected noise.
     """
     cur_clean: Optional[np.ndarray] = None
     cur_inj: Optional[np.ndarray] = None
@@ -2774,6 +2783,9 @@ class StepImages:
     inj_model: Optional[np.ndarray] = None         # injected-PSF model image of the best eval (IDL disp_injmdl)
     inj_model_note: Optional[str] = None           # what the injected-PSF cell says without one
     cur_override: Optional[Dict[str, Any]] = None  # validation trials: sources / per_source / raw_per_source /
+    cur_noise: Optional[np.ndarray] = None         # expected noise of the current images (S/N maps)
+    best_noise: Optional[np.ndarray] = None        # of the best images
+    stitch_noise: Optional[np.ndarray] = None      # of the stitch
                                                    # clean_per_source / score / raw of the current cells
 
 
@@ -2930,10 +2942,10 @@ def render_step_classic(ad: AnnulusData, i: int, images: StepImages, out_png: Op
         draw_image(fig.add_subplot(gs[0, 3]), images.best_clean, ad, f"best (eval {bi + 1}): clean", cmap,
                    note=note, known_labels=k_best)
         # row 2: S/N maps + trace
-        draw_image(fig.add_subplot(gs[1, 0]), _snr_map(images.cur_inj, ad, cur_src), ad, f"{cl}: S/N map (injected)",
-                   cmap, sources=cur_src, snr=True, note=note)
-        draw_image(fig.add_subplot(gs[1, 1]), _snr_map(images.best_inj, ad, best_src), ad, "best: S/N map (injected)",
-                   cmap, sources=best_src, snr=True, note=note)
+        draw_image(fig.add_subplot(gs[1, 0]), _snr_map(images.cur_inj, ad, cur_src, noise=images.cur_noise), ad,
+                   f"{cl}: S/N map (injected)", cmap, sources=cur_src, snr=True, note=note)
+        draw_image(fig.add_subplot(gs[1, 1]), _snr_map(images.best_inj, ad, best_src, noise=images.best_noise), ad,
+                   "best: S/N map (injected)", cmap, sources=best_src, snr=True, note=note)
         panel_trace(fig.add_subplot(gs[1, 2:4]), ad, current=i)
         # row 3
         panel_marginals(fig, gs[2, 0:2], ad, current=i)
@@ -3860,6 +3872,7 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         # stitched cells: the running stitch when given, else (annulus 1) the best images
         st_clean = images.stitch_clean if images.stitch_clean is not None else images.best_clean
         st_inj = images.stitch_inj if images.stitch_inj is not None else images.best_inj
+        st_noise = images.stitch_noise if images.stitch_clean is not None else images.best_noise
         st_src = images.stitch_sources if images.stitch_inj is not None else best_src
         st_lab = None if images.stitch_inj is not None else [_lbl(v, r) for v, r in zip(best_ps, best_rps or [None] * len(best_ps))]
         # a stitch scaled so its noise falls continuously, or each tile at its own sigma, or one
@@ -3900,17 +3913,19 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         d_b = None if (images.best_sources is not None or not b_ok) else _eval_draws(ad, bi)
         tt = _snr_title("Test", raw_i, y_i, len(cur_src), d_i)
         tb = _snr_title(who_b, raw_b, y_b, len(best_src), d_b)
-        for x0, d, img_, src_, lab_, title_ in ((xs[0], d_i, images.cur_inj, cur_src, cur_lab, tt),
-                                                 (xs[2], d_b, images.best_inj, best_src, best_lab, tb)):
-            ax_ = cell(x0, st_y0, st_y1, _snr_map(img_, ad, src_), title_, sources=src_, labels=lab_, snr=True)
+        for x0, d, img_, src_, lab_, title_, nz_ in ((xs[0], d_i, images.cur_inj, cur_src, cur_lab, tt, images.cur_noise),
+                                                      (xs[2], d_b, images.best_inj, best_src, best_lab, tb,
+                                                       images.best_noise)):
+            ax_ = cell(x0, st_y0, st_y1, _snr_map(img_, ad, src_, noise=nz_), title_, sources=src_, labels=lab_,
+                       snr=True)
             cap = _draw_caption(d)
             if cap and img_ is not None:
                 ax_.text(0.03, 0.97, cap, transform=ax_.transAxes, fontsize=6, color=SRC_COLOR, va="top", ha="left")
-        cell(xs[1], st_y0, st_y1, _snr_map(images.cur_clean, ad, cur_src), "Test S/N (no inj)", sources=cur_src,
-             labels=[_lbl(None if c is None else float(c)) for c in cur_cps] or None, snr=True)
-        cell(xs[3], st_y0, st_y1, _snr_map(st_clean, ad, None), f"{st_snr} (no inj)", snr=True)
-        cell(xs[4], st_y0, st_y1, _snr_map(st_inj, ad, st_src), f"{st_snr} (with inj)", sources=st_src, labels=st_lab,
-             snr=True)
+        cell(xs[1], st_y0, st_y1, _snr_map(images.cur_clean, ad, cur_src, noise=images.cur_noise), "Test S/N (no inj)",
+             sources=cur_src, labels=[_lbl(None if c is None else float(c)) for c in cur_cps] or None, snr=True)
+        cell(xs[3], st_y0, st_y1, _snr_map(st_clean, ad, None, noise=st_noise), f"{st_snr} (no inj)", snr=True)
+        cell(xs[4], st_y0, st_y1, _snr_map(st_inj, ad, st_src, noise=st_noise), f"{st_snr} (with inj)", sources=st_src,
+             labels=st_lab, snr=True)
         cax = _box(fig, cbx0, st_y0 + 0.012, cbx0 + cbw, st_y1 - 0.012)
         fig.colorbar(matplotlib.cm.ScalarMappable(norm=mcolors.Normalize(*SNR_RANGE), cmap=cmap), cax=cax)
         cax.set_ylabel("Image SNR", fontsize=6.5)
@@ -4692,10 +4707,15 @@ def _redrawn_final_frame(run_dir: str, ia: int, full: "AnnulusData", i: int, c_i
     if ia > 0:                           # annulus 1 shows the best images, as the IDL does
         st = Runner.annulus_end_stitch(run_dir, ia)
         if st is not None and st.get("clean") is not None:
-            stitch = {"stitch_clean": st["clean"], "stitch_edges": st.get("edges")}
+            stitch = {"stitch_clean": st["clean"], "stitch_edges": st.get("edges"), "stitch_noise": st.get("noise")}
             if st.get("inj") is not None:
                 stitch.update(stitch_inj=st["inj"], stitch_sources=st.get("sources"))
+    # the committed trial's clean image's expected noise, which its S/N maps take
+    b_noise = _fits(os.path.join(d, "best_noise.fits")) if b_src is not None else None
+    if b_noise is not None and np.shape(b_noise) != np.shape(b_clean):
+        b_noise = None
     imgs = StepImages(fm_unavailable=fm_note, cur_clean=c_clean, cur_inj=c_inj, best_inj=b_inj, best_clean=b_clean,
+                      best_noise=b_noise,
                       best_index=wi, best_sources=b_src, best_labels=b_lab,
                       best_trial="validation trial" if w.get("validated") else None,
                       note="annulus complete", fm_image=fm_img, fm_sources=fm_src,
@@ -4737,9 +4757,11 @@ def _final_stitch_cells(run_dir: str, imgs: "StepImages") -> Optional["StepImage
     ipath = os.path.join(run_dir, "klip_stitched_inj.fits")
     inj = _fits(ipath)
     inj = inj if inj is not None and inj.ndim == 2 else None
+    nz = _fits(os.path.join(run_dir, "klip_stitched_noise.fits"))
     return dataclasses.replace(imgs, stitch_clean=clean, stitch_inj=inj,
                                stitch_sources=_header_sources(ipath) if inj is not None else None,
-                               stitch_edges=_header_edges(path), stitch_label="Final stitch", note="run complete")
+                               stitch_edges=_header_edges(path), stitch_label="Final stitch", note="run complete",
+                               stitch_noise=nz if nz is not None and np.shape(nz) == np.shape(clean) else None)
 
 
 def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: int = 1, dpi: int = 90,
@@ -4995,8 +5017,9 @@ def stitch_cells(run_dir: str, ia: int, sources=None) -> Dict[str, Any]:
     Returns
     -------
     cells : dict
-        ``stitch_clean``, ``stitch_edges``, ``stitch_inj`` and ``stitch_sources`` as far as
-        ``klip_stitched_running.fits`` and ``klip_stitched_running_inj.fits`` give them.
+        ``stitch_clean``, ``stitch_edges``, ``stitch_inj``, ``stitch_sources`` and ``stitch_noise`` as far as
+        ``klip_stitched_running.fits``, ``klip_stitched_running_inj.fits`` and
+        ``klip_stitched_running_noise.fits`` give them.
     """
     if ia <= 0:
         return {}
@@ -5007,6 +5030,9 @@ def stitch_cells(run_dir: str, ia: int, sources=None) -> Dict[str, Any]:
             out[key] = img
     if "stitch_clean" in out:
         out["stitch_edges"] = _header_edges(os.path.join(run_dir, "klip_stitched_running.fits"))
+        nz = _fits(os.path.join(run_dir, "klip_stitched_running_noise.fits"))
+        if nz is not None and np.shape(nz) == np.shape(out["stitch_clean"]):
+            out["stitch_noise"] = nz
     if "stitch_inj" in out:
         out["stitch_sources"] = (sources() if callable(sources) else sources) or None
     return out
@@ -5744,7 +5770,7 @@ class LiveDisplay(RunCallback):
         bkey = (runner.ia, None if brec is None else brec.index, id(bimg.get("inj")), id(bimg.get("clean")))
         if bkey == self._pp_bkey:
             return
-        fields = {"best_inj": bimg.get("inj"), "best_clean": bimg.get("clean")}
+        fields = {"best_inj": bimg.get("inj"), "best_clean": bimg.get("clean"), "best_noise": self._best_noise(runner)}
         if model:
             if brec is not None and getattr(brec, "annulus", runner.ia) == runner.ia:
                 b_src = [s.as_tuple() if hasattr(s, "as_tuple") else tuple(s) for s in (brec.sources or [])]
@@ -5758,7 +5784,8 @@ class LiveDisplay(RunCallback):
         self._pp_bkey = bkey
 
     def _on_eval_remote(self, pp, runner, record, inj, i: int, cur_inj, cur_clean, is_best: bool, last: bool,
-                        pdf_due: bool, movie_due: bool, drawn: bool, calib: bool) -> None:
+                        pdf_due: bool, movie_due: bool, drawn: bool, calib: bool,
+                        cur_noise: Optional[np.ndarray] = None) -> None:
         """Hand a drawn evaluation's panel to the panel process.
 
         The process gets the records it lacks, the best images when they changed, this evaluation's images
@@ -5795,6 +5822,8 @@ class LiveDisplay(RunCallback):
             Whether it gets a panel.
         calib : bool
             Whether the calibration panel waits for it.
+        cur_noise : ndarray or None, default None
+            Its clean image's expected noise, for its S/N maps.
         """
         if calib:
             ad = self._data(runner)
@@ -5837,7 +5866,7 @@ class LiveDisplay(RunCallback):
         timing = self._timing(runner, per)
         pp.send({"op": "panel", "i": i, "is_best": bool(is_best), "live": True, "corner": True, "stitch": True,
                  "stitch_sources": self._stitch_sources(runner) if runner.ia > 0 else None,
-                 "cur": {"cur_clean": cur_clean, "cur_inj": cur_inj},
+                 "cur": {"cur_clean": cur_clean, "cur_inj": cur_inj, "cur_noise": cur_noise},
                  "img": {"fm_unavailable": getattr(self, "_fm_note", None), "best_index": bi, "fm_image": fm_img,
                          "fm_sources": fm_src,
                          "fm_label": None if bi is None else f"KLIP-FM preview (best, eval {bi + 1})"},
@@ -6075,6 +6104,52 @@ class LiveDisplay(RunCallback):
         if b is None:
             b = getattr(runner, "_best_images", None)
         return b or {}
+
+    @staticmethod
+    def _noise(runner, ev) -> Optional[np.ndarray]:
+        """Return the expected noise of an evaluation's clean images for their S/N maps, or None.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner, whose ``_noise_of`` gives it under ``RunConfig.snr_noise``.
+        ev : EvalImages or None
+            The clean images, with their residual frames' counts.
+
+        Returns
+        -------
+        noise : ndarray or None
+            The map, None without one.
+        """
+        fn = getattr(runner, "_noise_of", None)
+        if fn is None or ev is None or not hasattr(ev, "counts"):
+            return None
+        try:
+            return fn(ev)
+        except Exception:                   # noqa: BLE001 - the S/N cells do without it
+            return None
+
+    def _best_noise(self, runner) -> Optional[np.ndarray]:
+        """Return the expected noise of the best images, the running best's or an annulus winner's, or None.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+
+        Returns
+        -------
+        noise : ndarray or None
+            The map, None without one.
+        """
+        b = self._best_images(runner)
+        ci = b.get("clean_images")
+        if ci is not None and b.get("clean") is not None and getattr(ci, "image", None) is b.get("clean"):
+            return self._noise(runner, ci)
+        d = (getattr(runner, "_ann_images", None) or {}).get(int(getattr(runner, "ia", -1)))
+        if d is not None and b.get("clean") is not None and d.get("clean") is b.get("clean"):
+            return d.get("noise")
+        return None
 
     # -- hooks ---------------------------------------------------------------------
     # -- launch movie (IDL near2m_intro_frame) -------------------------------------
@@ -6420,7 +6495,7 @@ class LiveDisplay(RunCallback):
         pp = self._panel_proc()
         if pp is not None:
             self._on_eval_remote(pp, runner, record, inj, i, cur_inj, cur_clean, is_best, last, pdf_due, movie_due,
-                                 drawn, calib)
+                                 drawn, calib, cur_noise=self._noise(runner, clean) if drawn else None)
             return
         ad = self._data(runner)
         if calib:
@@ -6464,6 +6539,7 @@ class LiveDisplay(RunCallback):
         imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None), cur_clean=cur_clean, cur_inj=cur_inj, best_inj=bimg.get("inj"), best_clean=bimg.get("clean"),
                           best_index=int(bi), fm_image=fm_img, fm_sources=fm_src,
                           fm_label=f"KLIP-FM preview (best, eval {int(bi) + 1})", inj_model=self._inj_model,
+                          cur_noise=self._noise(runner, clean), best_noise=self._best_noise(runner),
                           **self._running_stitch(runner))
         elapsed = time.time() - runner.wall0 + runner.wall_prev
         # the clock was stamped at the top of this call, for every evaluation, panel or not
@@ -6629,6 +6705,7 @@ class LiveDisplay(RunCallback):
         b_src = [s.as_tuple() if hasattr(s, "as_tuple") else tuple(s)
                  for s in (bimg.get("sources") or [])] or None
         imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None), cur_clean=img_c, cur_inj=img_i, best_inj=bimg.get("inj"), best_clean=bimg.get("clean"),
+                          cur_noise=self._noise(runner, clean), best_noise=self._best_noise(runner),
                           best_index=int(e), best_sources=b_src,
                           best_labels=(None if b_src is None else
                                        (list(ad.per_source[bimg["record"].index])
@@ -6763,6 +6840,7 @@ class LiveDisplay(RunCallback):
                                                None if bimg.get("inj") is None else np.shape(bimg.get("inj")))
             imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None), cur_clean=li.get("clean"), cur_inj=li.get("inj"), best_inj=bimg.get("inj"),
                               best_clean=bimg.get("clean"), best_index=int(result.winner_index),
+                              best_noise=self._best_noise(runner),
                               best_sources=b_src, best_labels=b_lab,
                               best_trial="validation trial" if result.validated else None,
                               note="annulus complete", fm_image=fm.get("fm_image"), fm_sources=fm_src,

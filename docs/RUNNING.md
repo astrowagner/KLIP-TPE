@@ -1006,6 +1006,34 @@ over the frames that hold data there (`RunConfig.nw_var = "data"`).
 - `--nw-var all` keeps the variance over every frame, as runs made before 2026-11-28 and
   `--from-idl-setup` runs do, and a resume keeps the run's rule.
 
+### The S/N maps' noise map (`--snr-noise`, `--snr-min-coverage`)
+
+The S/N maps (`products.snr_map`) take one noise per radius, the larger of the standard deviation and
+the MAD sigma of the matched-filtered image in a 1 px band.  With frames that cover a radius in part,
+that noise came from the well-covered pixels, the coverage mask leaving the others out, and was
+applied to every pixel of the radius.  On the note's Procyon annulus 1,149 pixels of the clean map read
+above 5.  Since 2026-11-28 (a user's note of 2026-11-27) a new run divides each image by its expected
+noise over its median before the matched filter (`RunConfig.snr_noise`).
+
+- **The expected noise** comes from the residual frames' counts (`reducer.expected_noise`): `s / sqrt(n(x))`
+  for one image of `n(x)` frames of noise `s` per frame, and `sqrt(sum w_p^2 s_p^2 / n_p) / sum w_p` for
+  partitions combined with weights `w_p`.  It takes the frames as independent, so it gives the noise's
+  shape across the image rather than its level, which the radius' band still sets.  On a synthetic cube
+  with a moving NaN edge the image's scatter rose 2.4 times from full coverage to below 0.4, and the
+  image over its expected noise stayed within 15 % of flat.
+- **The floor.**  Where fewer than 0.05 of the residual frames hold data (`--snr-min-coverage`,
+  `RunConfig.snr_min_coverage`) the noise map is NaN and the S/N maps leave the pixel blank.  With the
+  masked fit, the note found the only pixels above 5 at coverage 0.00 on the zone's outer edge.
+- **Where it goes.**  Each annulus' winner writes its clean image's map (`annulusNN/best_noise.fits`,
+  `final_grid/annulusNN_best_noise.fits` for a winner the final grid changed), and the stitches stitch
+  their annuli' maps as they stitch the images, `sqrt(sum w_k^2 sigma_k^2) / sum w_k` in a band two
+  annuli share (`stitch.stitch_noise`, `klip_stitched_noise.fits`, `klip_stitched_running_noise.fits`).
+  The stitched S/N maps, clean and injected, the tile-wise maps (each tile's annulus' own map put in) and
+  the live display's S/N cells take them, and the headers say so (`SNRNOISE`, `SNRMINCV`).  The search's
+  score, the verify and the contrast curves measure their noise in rings as before.
+- `--snr-noise off` keeps one noise per radius alone, as runs made before 2026-11-28 and
+  `--from-idl-setup` runs do, and a resume keeps the run's choice.
+
 ## A finished run's winners on other frames (`klip-tpe rereduce`)
 
 `klip-tpe rereduce --run-dir RUN` reduces each annulus' winning configuration again and

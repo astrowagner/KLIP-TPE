@@ -249,6 +249,17 @@ class RunConfig:
         step to 0 in the basis and a target pixel outside some references' data a biased model.
         Frames without NaN get the same fit either way.  A run saved before 2026-11-28 resumes with
         ``"zero"``.  Every request carries it.
+    snr_noise
+        whether the S/N maps divide each image by its expected noise before the matched filter
+        (:func:`klip_tpe.reducer.expected_noise`, :func:`klip_tpe.products.snr_map`'s ``noise``), the
+        annuli' (``best_noise.fits``) and the stitches' (``klip_stitched_noise.fits``), the tile-wise maps and
+        the live display's.  With frames that cover a radius in part, one noise per radius from the
+        well-covered pixels was applied to every pixel, and the thinly covered ones read false 5 sigma
+        features (a user's note of 2026-11-27).  True since 2026-11-28, and a run saved before resumes with
+        False.
+    snr_min_coverage
+        least fraction of the residual frames that must hold data at a pixel for the noise map to give it a
+        noise; the S/N maps leave the pixels below blank (default 0.05).
     nw_var
         over which frames the noise-weighted combination takes each pixel's variance
         (:func:`klip_tpe.klip.nw_ang_comb`'s ``nan_var``).  ``"data"`` (the default since 2026-11-28, a
@@ -555,6 +566,8 @@ class RunConfig:
     klip_eig_cut: str = "relative"        # "relative" (the round-off floor) | "absolute" (1e-6, the IDL)
     klip_nan_fit: str = "masked"          # "masked" (each target where it and its references hold data) | "zero"
     nw_var: str = "data"                  # "data" (each pixel's variance over the frames with data) | "all"
+    snr_noise: bool = True                # the S/N maps divide each image by its expected noise (noise maps)
+    snr_min_coverage: float = 0.05        # the S/N maps leave blank the pixels below this coverage of residual frames
     sampler_fallback: bool = True         # a draw that breaks the sampler's rules placed one source at a time
     ee_aperture: str = "exact"            # "exact" (each pixel by its area) | "whole": the stamps' normalization
     stitch_overlap_pads: bool = False     # pad the stitch's tile edges between overlapping annuli
@@ -718,6 +731,7 @@ class RunConfig:
         d.setdefault("partition_combine", "scalar")
         d.setdefault("klip_nan_fit", "zero")
         d.setdefault("nw_var", "all")
+        d.setdefault("snr_noise", False)
         return _from_dict_filtered(cls, d)
 
 
@@ -2371,6 +2385,28 @@ class Runner:
         return [(float(k[0]), float(k[1]), rule.half_width(float(k[0]) / self.pxscale, self.fwhm),
                  float(rule.radial_fwhm)) for k in known]
 
+    def _noise_of(self, ev: Optional[EvalImages]) -> Optional[np.ndarray]:
+        """Return an image's expected noise map for the S/N maps, under :attr:`RunConfig.snr_noise`.
+
+        Parameters
+        ----------
+        ev : EvalImages or None
+            The image, with its residual frames' counts (:func:`klip_tpe.reducer.expected_noise`).
+
+        Returns
+        -------
+        noise : ndarray or None
+            The map, NaN below :attr:`RunConfig.snr_min_coverage`, or None when the run's S/N maps take no
+            noise map or the image has no counts.
+        """
+        if ev is None or not bool(getattr(self.cfg, "snr_noise", False)):
+            return None
+        from .reducer import expected_noise
+        try:
+            return expected_noise(ev, float(getattr(self.cfg, "snr_min_coverage", 0.05)))
+        except Exception:                 # noqa: BLE001 - the S/N maps do without it
+            return None
+
     def _snr_map(self, img: np.ndarray, **kw) -> np.ndarray:
         """Make the S/N map of a product, its noise without the known companions or the pixel mask.
 
@@ -2380,7 +2416,9 @@ class Runner:
             The product, with the star at ``((nx-1)/2, (ny-1)/2)``.
         kw : dict
             More keywords for :func:`~klip_tpe.products.snr_map`, such as ``exclude_xy`` (sources
-            left out of the noise besides the known companions) or ``info``.
+            left out of the noise besides the known companions), ``info`` or ``noise`` (the image's
+            expected noise, :meth:`_noise_of`, which a run without :attr:`RunConfig.snr_noise` leaves
+            out).
 
         Returns
         -------
@@ -2402,6 +2440,8 @@ class Runner:
         if known:
             kw["exclude_xy"] = list(kw.get("exclude_xy") or []) + known
         kw.setdefault("pixel_mask", self._pixel_mask())
+        if kw.get("noise") is None or not bool(getattr(self.cfg, "snr_noise", False)):
+            kw.pop("noise", None)
         return snr_map(img, self.fwhm, **kw)
 
     def _known_xy(self, shape) -> List[Tuple[float, float]]:
@@ -2426,11 +2466,16 @@ class Runner:
 
     def _snr_product(self, img: np.ndarray, hdr: Dict[str, Any], **kw) -> Tuple[np.ndarray, Dict[str, Any], Dict]:
         """:meth:`_snr_map` of a product and its FITS header, which names the radii whose noise
-        band was widened past the pixel mask (:func:`~klip_tpe.products.snr_widened_header`)."""
+        band was widened past the pixel mask (:func:`~klip_tpe.products.snr_widened_header`) and,
+        with a noise map (``noise``, :attr:`RunConfig.snr_noise`), says so (``SNRNOISE``)."""
         from .products import snr_widened_header
         info: Dict[str, Any] = {}
+        noisy = kw.get("noise") is not None and bool(getattr(self.cfg, "snr_noise", False))
         snr = self._snr_map(img, info=info, **kw)
-        return snr, dict(hdr, **snr_widened_header(info)), info
+        h = dict(hdr, **snr_widened_header(info))
+        if noisy:
+            h.update(SNRNOISE="expected noise map", SNRMINCV=float(getattr(self.cfg, "snr_min_coverage", 0.05)))
+        return snr, h, info
 
     def _fit_inner_guard(self, smp) -> None:
         """Lower the metric's inner guard (``inner_fwhm``, no S/N inside it) to the injection
@@ -5910,11 +5955,24 @@ class Runner:
                 grid_curve = self._contrast_grid(ia, cfg, (a_in, a_out), fm_curve, curve, clean_img=clean_img)
             except Exception as exc:          # noqa: BLE001 - a product, never fatal
                 self.log(f"  contrast grid failed: {exc!r}")
+        # the clean image's expected noise, which its S/N maps and the stitches' take (RunConfig.snr_noise)
+        ev_c0 = winner.get("clean")
+        noise_img = self._noise_of(ev_c0) if ev_c0 is not None and ev_c0.image is clean_img else None
         if self.cfg.save_fits:
             if clean_img is not None:
                 _write_fits(os.path.join(d, "best_clean.fits"), clean_img, hdr)
                 self._durable_later(os.path.join(d, "best_clean.fits"))
                 self._best_images["clean"] = clean_img
+            npath = os.path.join(d, "best_noise.fits")
+            if noise_img is not None:
+                _write_fits(npath, noise_img, dict(hdr, IMGTYPE="expected noise of best_clean.fits (residual frames)",
+                                                   SNRMINCV=float(getattr(self.cfg, "snr_min_coverage", 0.05))))
+                self._durable_later(npath)
+            elif os.path.exists(npath):
+                try:
+                    os.remove(npath)                     # another best_clean.fits' noise
+                except OSError:
+                    pass
             if inj_img is not None:
                 _write_fits(os.path.join(d, "best_inj.fits"), inj_img, hdr_inj)
                 self._durable_later(os.path.join(d, "best_inj.fits"))
@@ -5955,7 +6013,7 @@ class Runner:
         # memory cache for the stitches / hooks
         ev_c, ev_i = winner.get("clean"), winner.get("inj")
         self._ann_images[ia] = {
-            "clean": clean_img, "inj": inj_img, "zone": (a_in, a_out),
+            "clean": clean_img, "inj": inj_img, "zone": (a_in, a_out), "noise": noise_img,
             "clean_stack": None if ev_c is None else getattr(ev_c, "stack", None),
             "inj_stack": None if ev_i is None else getattr(ev_i, "stack", None),
             "parts": [str(p) for p in (getattr(ev_c, "partitions", None) or cfg.selected)],
@@ -6006,8 +6064,9 @@ class Runner:
         Returns
         -------
         images : dict or None
-            ``clean``, ``inj``, ``zone``, ``clean_stack``, ``inj_stack``, ``parts``, ``sources``,
-            ``contrast`` and ``weights``, None without a clean image.
+            ``clean``, ``inj``, ``zone``, ``noise`` (the clean image's expected noise, ``best_noise.fits``,
+            or None), ``clean_stack``, ``inj_stack``, ``parts``, ``sources``, ``contrast`` and ``weights``,
+            None without a clean image.
         """
         d = self._ann_images.get(ia)
         if d is not None and d.get("clean") is not None:
@@ -6036,7 +6095,10 @@ class Runner:
                 contrast = w.get("contrast")
             except Exception:
                 zone = self._annulus(ia)
+        noise = read_fits(os.path.join(ad, pre + "best_noise.fits")) if bool(getattr(self.cfg, "snr_noise", False)) \
+            else None
         d = {"clean": clean, "inj": read_fits(os.path.join(ad, pre + "best_inj.fits")), "zone": zone,
+             "noise": None if noise is None or np.shape(noise) != np.shape(clean) else noise,
              "clean_stack": read_fits(os.path.join(ad, pre + "best_clean_partitions.fits")),
              "inj_stack": read_fits(os.path.join(ad, pre + "best_inj_partitions.fits")),
              "parts": [str(p) for p in parts], "sources": sources, "contrast": contrast, "weights": None}
@@ -6478,11 +6540,12 @@ class Runner:
     def _running_stitch_images(self, ia: int, at_end: bool = False) -> Optional[Dict[str, Any]]:
         """The running stitch's images, written nowhere: ``clean``, ``inj`` (None without an
         injected image), ``sources`` (the injected ones), the annuli' ``zones`` and their
-        ``tiles``, ``itiles`` and ``pads``, and the inputs (``cleans``, ``injs``, ``stacks``,
-        ``istacks``, ``parts``).  :meth:`_running_stitch` writes them, and
+        ``tiles``, ``itiles`` and ``pads``, ``noise`` (the stitch's expected noise under
+        :attr:`RunConfig.snr_noise`, or None), and the inputs (``cleans``, ``injs``, ``stacks``,
+        ``istacks``, ``parts``, ``noises``).  :meth:`_running_stitch` writes them, and
         :func:`annulus_end_stitch` makes them again from a finished run's products."""
-        from .stitch import stitch_tiles
-        cleans, injs, zones, stacks, istacks, parts, sources = [], [], [], [], [], [], []
+        from .stitch import stitch_noise, stitch_tiles
+        cleans, injs, zones, stacks, istacks, parts, sources, noises = [], [], [], [], [], [], [], []
         for ja in range(ia + (1 if at_end else 0)):
             dj = self._annulus_images(ja)
             if dj is None or dj.get("clean") is None:
@@ -6490,10 +6553,12 @@ class Runner:
             cleans.append(dj["clean"]); injs.append(dj.get("inj")); zones.append(tuple(dj["zone"]))
             stacks.append(dj.get("clean_stack")); istacks.append(dj.get("inj_stack")); parts.append(dj.get("parts"))
             sources.extend(dj.get("sources") or [])
+            noises.append(dj.get("noise"))
         if not at_end and self._best_images.get("clean") is not None:
             cleans.append(self._best_images["clean"]); injs.append(self._best_images.get("inj"))
             zones.append(tuple(self._best_images.get("zone") or self._annulus(ia)))
             ci, ii = self._best_images.get("clean_images"), self._best_images.get("inj_images")
+            noises.append(self._noise_of(ci) if ci is not None and ci.image is self._best_images["clean"] else None)
             stacks.append(None if ci is None else ci.stack); istacks.append(None if ii is None else ii.stack)
             parts.append(None if ci is None else [str(p) for p in (ci.partitions or [])])
             sources.extend([s.as_tuple() for s in self._best_images.get("sources", [])])
@@ -6508,8 +6573,11 @@ class Runner:
         if any(i is not None for i in injs):
             sti = self._maybe_flatten(stitch_tiles([i if i is not None else c for i, c in zip(injs, cleans)], itiles,
                                                    pads=pads))
+        # the stitch's expected noise (RunConfig.snr_noise), stitched as the images are
+        nst = stitch_noise(noises, cleans, itiles, pads=pads) if bool(getattr(self.cfg, "snr_noise", False)) else None
         return {"clean": st, "inj": sti, "sources": sources, "zones": zones, "tiles": tiles, "itiles": itiles,
-                "pads": pads, "cleans": cleans, "injs": injs, "stacks": stacks, "istacks": istacks, "parts": parts}
+                "pads": pads, "cleans": cleans, "injs": injs, "stacks": stacks, "istacks": istacks, "parts": parts,
+                "noises": noises, "noise": nst}
 
     def _running_stitch(self, ia: int, at_end: bool = False) -> Optional[Dict[str, Any]]:
         """Equal-weight NaN-aware running stitch (A §9.1): tiles of the previous annuli's
@@ -6536,10 +6604,17 @@ class Runner:
         keep = os.path.join(self._ann_dir(ia), "klip_stitched_running.fits") if at_end else None
         if keep:
             _write_fits(keep, st, hdr)
-        snr, hs, _ = self._snr_product(st, dict(hdr, IMGTYPE="running stitched S/N map (Mawet)"))
+        nst = im.get("noise")
+        if nst is not None:
+            files["noise"] = os.path.join(self.run_dir, "klip_stitched_running_noise.fits")
+            hn = dict(hdr, IMGTYPE="expected noise of the running stitch (residual frames)")
+            _write_fits(files["noise"], nst.astype(np.float32), hn)
+            if keep:
+                _write_fits(os.path.join(self._ann_dir(ia), "klip_stitched_running_noise.fits"), nst.astype(np.float32), hn)
+        snr, hs, _ = self._snr_product(st, dict(hdr, IMGTYPE="running stitched S/N map (Mawet)"), noise=nst)
         files["snr"] = os.path.join(self.run_dir, "klip_stitched_running_snr.fits")
         _write_fits(files["snr"], snr, hs)
-        out = {"clean": st, "snr": snr, "zones": zones, "tiles": tiles}
+        out = {"clean": st, "snr": snr, "zones": zones, "tiles": tiles, "noise": nst}
         sti = im["inj"]
         if sti is not None:
             hi = dict(hdr, IMGTYPE="running equal-weight stitch (injected)", INJNSRC=len(sources))
@@ -6551,7 +6626,7 @@ class Runner:
                 _write_fits(os.path.join(self._ann_dir(ia), "klip_stitched_running_inj.fits"), sti, hi)
             files["snr_inj"] = os.path.join(self.run_dir, "klip_stitched_running_snr_inj.fits")
             si, hs, _ = self._snr_product(sti, dict(hi, IMGTYPE="running stitched S/N map (injected)"),
-                                          exclude_xy=self._inj_xy(sources, sti.shape))
+                                          exclude_xy=self._inj_xy(sources, sti.shape), noise=nst)
             _write_fits(files["snr_inj"], si, hs)
             out["inj"] = sti
         if at_end and any(s is not None for s in stacks):
@@ -7201,6 +7276,11 @@ class Runner:
             more = {"FGRID": 1, "FGFROM": f"{rec['run']} {rec['kind']} eval "
                                           f"{'-' if rec['eval_index'] is None else int(rec['eval_index']) + 1}"[:68]}
             pre = os.path.join(out_dir, f"annulus{ia + 1:02d}_")
+            noise = self._noise_of(ev_c)
+            if noise is not None:
+                hn = dict(self._fits_header(ia, cfg, score, True, "final grid", (), zone=zone), **more)
+                hn["IMGTYPE"] = "expected noise of best_clean.fits (residual frames)"
+                _write_fits(pre + "best_noise.fits", noise, hn)
             for key, ev, src in (("clean", ev_c, ()), ("inj", ev_i, srcs)):
                 if ev is None:
                     continue
@@ -7212,10 +7292,12 @@ class Runner:
                         h2[f"NIGHT{j+1}"] = str(pid)
                     _write_fits(pre + f"best_{key}_partitions.fits", ev.stack, h2)
             self._durable_later(*[pre + f"best_{k}{t}.fits" for k in ("clean", "inj") for t in ("", "_partitions")
-                                  if os.path.exists(pre + f"best_{k}{t}.fits")])
+                                  if os.path.exists(pre + f"best_{k}{t}.fits")]
+                                + ([pre + "best_noise.fits"] if os.path.exists(pre + "best_noise.fits") else []))
         self.log(f"  final grid: annulus {ia + 1}'s winner reduced clean"
                  + (" and with its own sources" if srcs else "") + " for the final stitch")
         return {"clean": ev_c.image, "inj": None if ev_i is None else ev_i.image, "zone": zone,
+                "noise": self._noise_of(ev_c),
                 "clean_stack": getattr(ev_c, "stack", None), "inj_stack": None if ev_i is None else ev_i.stack,
                 "parts": [str(p) for p in (ev_c.partitions or cfg.selected)],
                 "sources": [s.as_tuple() for s in srcs], "contrast": r.contrast,
@@ -7328,8 +7410,8 @@ class Runner:
             ``weights``, ``zones``, ``tiles``, ``annuli`` (each as the stitch took it) and ``files``.  None
             without any annulus' clean image.
         """
-        from .stitch import (put_tile_in, seam_pixels, stitch_by_tiles, stitch_stacks, stitch_tiles, tile_index,
-                             tile_of, write_params_table)
+        from .stitch import (put_tile_in, seam_pixels, stitch_by_tiles, stitch_noise, stitch_stacks, stitch_tiles,
+                             tile_index, tile_of, write_params_table)
         images = images or {}
         items = [(r, images.get(r.annulus) or self._annulus_images(r.annulus)) for r in results]
         items = [(r, d) for r, d in items if d is not None and d.get("clean") is not None]
@@ -7352,6 +7434,9 @@ class Runner:
             mosaic = self._mosaic_seams([self._mosaic_member(r, d) for r, d in items], tiles, pads)
             wst = seam_weight_maps(np.asarray(cleans[0]).shape, len(cleans), mosaic)
         st = stitch_tiles(cleans, itiles, wst, pads=pads)
+        # the stitch's expected noise, stitched as the images are (RunConfig.snr_noise), for its S/N maps
+        nst = stitch_noise([d.get("noise") for _, d in items], cleans, itiles, wst, pads=pads) \
+            if bool(getattr(self.cfg, "snr_noise", False)) else None
         # seam patching: pixels inside the searched span left NaN -> a re-run of that annulus'
         # winner, its zone padded by 3 px on each edge shared with another annulus
         seam = seam_pixels(st, edges[0], edges[-1])
@@ -7372,10 +7457,14 @@ class Runner:
                     pin, pout = self._pad_edges(*zones[j])
                     zone = (max(zones[j][0] - (3.0 if pin else 0.0), 0.0),
                             min(zones[j][1] + (3.0 if pout else 0.0), self.cfg.r_cap))
-                    img_p = self._reduce(cfg, None, tag=f"a{r.annulus+1}_seam", zone=zone).image
+                    ev_p = self._reduce(cfg, None, tag=f"a{r.annulus+1}_seam", zone=zone)
+                    img_p = ev_p.image
                     if img_p is not None and img_p.shape == st.shape:
                         st[m] = img_p[m]
                         npatch += int(m.sum())
+                        if nst is not None:
+                            n_p = self._noise_of(ev_p)
+                            nst[m] = np.nan if n_p is None else n_p[m]
                 except Exception as exc:
                     self.log(f"  seam patch of annulus {r.annulus+1} failed: {exc!r}")
             self.ia = ia_keep
@@ -7414,14 +7503,20 @@ class Runner:
         hdr.update(extra_header or {})
         files = {"clean": os.path.join(self.run_dir, "klip_stitched.fits")}
         _write_fits(files["clean"], st_f, hdr, hist)
-        snr, hs, sinfo = self._snr_product(st_f, dict(hdr, IMGTYPE="final stitched S/N map (per-pixel Mawet)"))
+        if nst is not None:
+            files["noise"] = os.path.join(self.run_dir, "klip_stitched_noise.fits")
+            _write_fits(files["noise"], nst.astype(np.float32),
+                        dict(hdr, IMGTYPE="expected noise of the stitch (residual frames), its S/N maps' noise map",
+                             SNRMINCV=float(getattr(self.cfg, "snr_min_coverage", 0.05))), hist)
+        snr, hs, sinfo = self._snr_product(st_f, dict(hdr, IMGTYPE="final stitched S/N map (per-pixel Mawet)"),
+                                           noise=nst)
         files["snr"] = os.path.join(self.run_dir, "klip_stitched_snr.fits")
         _write_fits(files["snr"], snr, hs, hist)
         from .products import snr_widened_note
         if snr_widened_note(sinfo, self.pxscale):
             self.log(f"  stitched S/N map: {snr_widened_note(sinfo, self.pxscale)}")
         out: Dict[str, Any] = {"clean": st_f, "snr": snr, "weights": w, "zones": zones, "tiles": tiles, "files": files,
-                               "mosaic": mosaic}
+                               "mosaic": mosaic, "noise": nst}
         # validated-winner injected stitch
         allsrc = []
         for _, d in items:
@@ -7444,7 +7539,7 @@ class Runner:
             _write_fits(files["inj"], sti, hi, hist)
             files["snr_inj"] = os.path.join(self.run_dir, "klip_stitched_snr_inj.fits")
             si, hs, _ = self._snr_product(sti, dict(hi, IMGTYPE="validated injected stitched S/N map (per-pixel Mawet)"),
-                                          exclude_xy=self._inj_xy(allsrc, sti.shape))
+                                          exclude_xy=self._inj_xy(allsrc, sti.shape), noise=nst)
             _write_fits(files["snr_inj"], si, hs, hist)
             out["inj"] = sti
         # per-partition stacks on the union of partition ids
@@ -7473,6 +7568,7 @@ class Runner:
         for (r, d), t, z, h in zip(items, tiles, zones, held):
             annuli.append({"annulus": int(r.annulus), "tile": (float(t[0]), float(t[1])),
                            "zone": (float(z[0]), float(z[1])), "clean": self._maybe_flatten(d["clean"]),
+                           "noise": d.get("noise"),
                            "inj": None if d.get("inj") is None else self._maybe_flatten(d["inj"]),
                            "clean_stack": d.get("clean_stack"), "inj_stack": d.get("inj_stack"),
                            "parts": d.get("parts"), "inj_sources": h})
@@ -7496,7 +7592,10 @@ class Runner:
                 inf: Dict[str, Any] = {}
                 img_k = put_tile_in(base, a[key], tidx == k)
                 ex = self._inj_xy(list(allsrc) + list(a["inj_sources"] or []), img_k.shape) if key == "inj" else []
-                maps.append(self._snr_map(img_k, info=inf, exclude_xy=ex))
+                # the noise map with the tile's annulus' own put in where its image is
+                n_k = None if nst is None or a.get("noise") is None else \
+                    np.where((tidx == k) & np.isfinite(a[key]), a["noise"], nst)
+                maps.append(self._snr_map(img_k, info=inf, exclude_xy=ex, noise=n_k))
                 winfo["widened"].update({rad: hw for rad, hw in (inf.get("widened") or {}).items()
                                          if tile_of(rad, itiles) == k})
             ht = dict(hi if key == "inj" else hdr, IMGTYPE=f"tile-wise S/N map ({what}), each tile put into the stitch",
@@ -7785,6 +7884,7 @@ class Runner:
                     raise ValueError(f"annulus {r.annulus + 1}: the winner's reduction returned no image")
                 new[r.annulus] = {
                     "clean": ev_c.image, "inj": None if ev_i is None else ev_i.image, "zone": z, "config": cfg,
+                    "noise": self._noise_of(ev_c),
                     "clean_stack": ev_c.stack, "inj_stack": None if ev_i is None else ev_i.stack,
                     "parts": [str(p) for p in (ev_c.partitions or r.final_partitions or cfg.selected)],
                     "sources": [s.as_tuple() for s in listed[r.annulus]], "contrast": d.get("contrast"),
@@ -8348,7 +8448,8 @@ class Runner:
         -------
         stitch : dict or None
             ``clean``, ``inj``, ``sources``, ``edges`` (the radii of its tiles' edges in pixels, None when the
-            file does not give them) and ``how``, None when it cannot be had.
+            file does not give them), ``how`` and ``noise`` (its expected noise, None when the run kept none),
+            None when it cannot be had.
         """
         from types import SimpleNamespace
         from .stitch import read_fits
@@ -8378,7 +8479,8 @@ class Runner:
             except Exception:
                 e_own = None
             return {"clean": own, "inj": read_fits(os.path.join(d, "klip_stitched_running_inj.fits")),
-                    "sources": src or None, "edges": e_own, "how": "kept at the annulus' end"}
+                    "sources": src or None, "edges": e_own, "how": "kept at the annulus' end",
+                    "noise": read_fits(os.path.join(d, "klip_stitched_running_noise.fits"))}
         try:
             from astropy.io import fits
             with fits.open(os.path.join(run_dir, "klip_stitched_running.fits")) as h:
@@ -8387,7 +8489,8 @@ class Runner:
                     return {"clean": np.asarray(h[0].data, float),
                             "inj": read_fits(os.path.join(run_dir, "klip_stitched_running_inj.fits")),
                             "sources": src or None, "edges": edges(hd),
-                            "how": "the run's running stitch, of this annulus' end"}
+                            "how": "the run's running stitch, of this annulus' end",
+                            "noise": read_fits(os.path.join(run_dir, "klip_stitched_running_noise.fits"))}
         except Exception:
             pass
         if st is None or not res or ia >= len(res) or res[ia] is None:
@@ -8412,7 +8515,7 @@ class Runner:
         tl = im["tiles"]
         return {"clean": im["clean"], "inj": im["inj"], "sources": [tuple(t) for t in im["sources"]] or None,
                 "edges": [float(t[0]) for t in tl] + [float(tl[-1][1])] if tl else None,
-                "how": "made again from the winners' products"}
+                "how": "made again from the winners' products", "noise": im.get("noise")}
 
     @classmethod
     def resume(cls, run_dir: str, reducer: Reducer, objective: Objective, sampler: PositionSampler,

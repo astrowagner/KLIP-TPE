@@ -3049,6 +3049,73 @@ def pixel_weights(mode: str, scalar: Sequence[float], counts: Sequence[Optional[
     return w if scan else w[:, 0]
 
 
+#: Least fraction of the residual frames that must hold data at a pixel for :func:`expected_noise` to
+#: give it a noise, else NaN, and the S/N maps leave it blank (``RunConfig.snr_min_coverage``)
+SNR_MIN_COVERAGE = 0.05
+
+
+def expected_noise(ev: "EvalImages", min_coverage: float = SNR_MIN_COVERAGE) -> Optional[np.ndarray]:
+    """Return the noise an image is expected to have at each pixel, from its residual frames' counts.
+
+    For one image of ``n(x)`` residual frames of noise ``s`` per frame it is ``s / sqrt(n(x))``.  For
+    partitions combined with weights ``w_p(x)`` (:attr:`EvalImages.weight_maps`, else one weight each
+    where a partition's image is finite) it is ``sqrt(sum w_p^2 s_p^2 / n_p) / sum w_p``, which is
+    ``1 / sqrt(sum n_p / s_p^2)`` under inverse-variance weights.
+
+    Parameters
+    ----------
+    ev : EvalImages
+        The images, with their partitions' counts, frames and noise per frame
+        (:attr:`EvalImages.counts`, :attr:`EvalImages.n_frames`, :attr:`EvalImages.frame_noise`), not a
+        scan.
+    min_coverage : float, default SNR_MIN_COVERAGE
+        Least fraction of all the residual frames that must hold data at a pixel, ``sum n_p / sum N_p``.
+
+    Returns
+    -------
+    noise : ndarray or None
+        The expected noise, shape (ny, nx), in float32, NaN below ``min_coverage``, where the image is NaN
+        and where a partition with weight there has no frame with data.  None when a partition did not
+        count its frames or measure its noise, or for a scan.
+
+    Notes
+    -----
+    It gives the S/N maps' noise map (:func:`klip_tpe.products.snr_map`), after a user's note of
+    2026-11-27.  It takes the residual frames as independent, which the noise-weighted combination is to
+    first order.
+    """
+    img = np.asarray(ev.image)
+    counts, n_frames, noise = ev.counts, ev.n_frames, ev.frame_noise
+    if img.ndim != 2 or not counts or not n_frames or noise is None:
+        return None
+    if any(n is None or int(n) <= 0 for n in n_frames):
+        return None
+    s = [np.atleast_1d(np.asarray(v if v is not None else np.nan, float)) for v in noise]
+    if any(v.size != 1 or not np.isfinite(v[0]) or v[0] <= 0 for v in s):
+        return None
+    ny, nx = img.shape
+    c = np.stack([np.full((ny, nx), float(n)) if cj is None else np.asarray(cj, float)
+                  for cj, n in zip(counts, n_frames)])                          # (m, ny, nx)
+    s2 = np.array([float(v[0]) ** 2 for v in s])[:, None, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var = np.where(c > 0, s2 / c, np.inf)
+    if ev.stack is not None and len(n_frames) == np.shape(ev.stack)[0]:
+        if ev.weight_maps is not None:
+            w = np.broadcast_to(np.asarray(ev.weight_maps, float), c.shape)
+        else:
+            sc = np.ones(len(n_frames)) if ev.weights is None else np.asarray(ev.weights, float)
+            w = np.broadcast_to(sc[:, None, None], c.shape)
+        w = np.where(np.isfinite(ev.stack), w, 0.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            num = np.where(w > 0, w ** 2 * var, 0.0).sum(axis=0)
+            sig = np.sqrt(num) / w.sum(axis=0)
+    else:
+        sig = np.sqrt(var[0])
+    cov = c.sum(axis=0) / float(sum(int(n) for n in n_frames))
+    sig = np.where(np.isfinite(sig) & np.isfinite(img) & (cov >= float(min_coverage)), sig, np.nan)
+    return sig.astype(np.float32)
+
+
 def _run_one(args):
     """Reduce one job, for a worker pool.
 
