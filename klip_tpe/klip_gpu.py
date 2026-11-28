@@ -647,6 +647,34 @@ def residual_counts(be: Backend, res_dev, angles_deg: np.ndarray, zone: np.ndarr
     n_frames : int
         Number of frames with a finite pixel.
     """
+    masks, n_frames = residual_masks(be, res_dev, angles_deg, zone)
+    if masks is None:
+        return None, n_frames
+    return be.asnumpy(masks.sum(axis=0)).astype(np.float32), n_frames
+
+
+def residual_masks(be: Backend, res_dev, angles_deg: np.ndarray, zone: np.ndarray) -> Tuple[Optional[Any], int]:
+    """Find where each residual frame holds data in the north-up image, as ``klip.residual_masks`` does.
+
+    Parameters
+    ----------
+    be : Backend
+        The backend.
+    res_dev : array, shape (M, ny, nx)
+        The residual frames, as they are derotated.
+    angles_deg : ndarray, shape (M,)
+        Each frame's derotation angle, true north included, in degrees.
+    zone : ndarray of bool, shape (ny, nx)
+        The reduction zone.
+
+    Returns
+    -------
+    masks : array of bool or None
+        On the device, shape (M, ny, nx), True where each frame holds data, or None when every pixel of
+        the image has every frame.
+    n_frames : int
+        Number of frames with a finite pixel.
+    """
     from klip_tpe.klip import MASK_ON, _centred_grid
     xp = be.xp
     M, ny, nx = res_dev.shape
@@ -664,19 +692,19 @@ def residual_counts(be: Backend, res_dev, angles_deg: np.ndarray, zone: np.ndarr
     if not holes.any() and inside:
         return None, int(frames.size)
     ang = np.asarray(angles_deg, float)
-    counts = xp.zeros((ny, nx), xp.float64)
-    for sel, masks in ((frames[holes], True), (frames[~holes], False)):
+    masks = xp.zeros((M, ny, nx), bool)
+    for sel, holed in ((frames[holes], True), (frames[~holes], False)):
         if not sel.size:
             continue
-        if not masks and inside:
-            counts += float(sel.size)
+        if not holed and inside:
+            masks[xp.asarray(sel)] = True
             continue
         for lo in range(0, sel.size, ROTATE_CHUNK):
             part = sel[lo:lo + ROTATE_CHUNK]
-            m = (fin[xp.asarray(part)] | ~zd[None]).astype(xp.float64) if masks else \
+            m = (fin[xp.asarray(part)] | ~zd[None]).astype(xp.float64) if holed else \
                 xp.ones((part.size, ny, nx), xp.float64)
-            counts += (rotate(be, m, ang[part], cval=0.0, validity=False) >= MASK_ON).sum(axis=0)
-    return be.asnumpy(counts).astype(np.float32), int(frames.size)
+            masks[xp.asarray(part)] = rotate(be, m, ang[part], cval=0.0, validity=False) >= MASK_ON
+    return masks, int(frames.size)
 
 
 def residual_noise(be: Backend, dr_dev) -> float:
@@ -707,7 +735,7 @@ def residual_noise(be: Backend, dr_dev) -> float:
     return float(1.4826 * xp.median(xp.abs(v - xp.median(v))))
 
 
-def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False):
+def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False, data=None):
     """Combine one derotated cube with noise weights on the device, as ``nw_ang_comb`` does.
 
     Parameters
@@ -721,6 +749,9 @@ def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False):
     nan_var : bool, default False
         Whether each pixel's variance is taken over the frames with data there alone, as
         ``klip.nw_ang_comb``'s ``nan_var``.
+    data : array of bool or None, default None
+        Where each derotated frame holds data, on the device, for ``nan_var``, such as
+        :func:`residual_masks` finds it.  None takes the frames' finite pixels.
 
     Returns
     -------
@@ -735,10 +766,13 @@ def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False):
     A = rotate(be, xp.where(fin, dr_dev, 0.0), -np.asarray(angles, float), cval=0.0)
     A = xp.where(xp.isfinite(A), A, 0.0)
     var = xp.var(A, axis=0, ddof=1)
+    pos = var[var > 0]                                     # the floor from the variance over every frame
+    vfloor = float(xp.median(pos)) * 1e-6 if int(pos.size) else 1e-30
     if nan_var:
         # the variance over the frames whose data, turned back, cover the pixel's stencil
         from klip_tpe.klip import MASK_ON
-        on = rotate(be, fin.astype(xp.float64), -np.asarray(angles, float), cval=0.0, validity=False) >= MASK_ON
+        have = fin if data is None else xp.asarray(data, bool)
+        on = rotate(be, have.astype(xp.float64), -np.asarray(angles, float), cval=0.0, validity=False) >= MASK_ON
         cnt = on.sum(axis=0)
         part = cnt < M
         if bool(part.any()):
@@ -750,8 +784,6 @@ def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False):
             good = ~few & (var > 0)
             if bool(few.any()):
                 var[few] = float(xp.median(var[good])) if bool(good.any()) else 0.0
-    pos = var[var > 0]
-    vfloor = float(xp.median(pos)) * 1e-6 if int(pos.size) else 1e-30
     var = xp.maximum(var, vfloor)
     Ai = rotate(be, A, np.asarray(angles, float), cval=0.0)
     Vi = rotate(be, xp.broadcast_to(var, A.shape).copy(), np.asarray(angles, float), cval=0.0)

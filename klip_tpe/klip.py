@@ -1186,6 +1186,48 @@ def residual_counts(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Op
     It gives the partitions' coverage weights and expected noise (:func:`klip_tpe.reducer.pixel_weights`),
     after a user's note of 2026-11-27.
     """
+    masks, n_frames = residual_masks(res, angles, truenorth, zone, threads)
+    if masks is None:
+        return None, n_frames
+    return masks.sum(axis=0, dtype=np.int32).astype(np.float32), n_frames
+
+
+def residual_masks(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Optional[np.ndarray] = None,
+                   threads: int = 1) -> Tuple[Optional[np.ndarray], int]:
+    """Find where each residual frame holds data in the north-up image, by :func:`residual_counts`' rule.
+
+    Parameters
+    ----------
+    res : ndarray, shape (n, ny, nx)
+        The residual frames, as they are derotated, NaN outside the zone.
+    angles : ndarray, shape (n,)
+        Parallactic angle of each frame, in degrees.
+    truenorth : float or ndarray, default 0.0
+        True-north offset added to each frame's angle, in degrees.  One value, or one per frame.
+    zone : ndarray of bool or None, default None
+        The reduction zone, True inside, in the frames' geometry.  None counts every NaN.
+    threads : int, default 1
+        Number of threads the frames are spread over.
+
+    Returns
+    -------
+    masks : ndarray of bool or None
+        True where each frame holds data, shape (n, ny, nx), and False throughout a frame without a
+        finite pixel.  None when every frame with a finite pixel holds data at each pixel the image has,
+        where :func:`residual_counts` gives None.
+    n_frames : int
+        Number of frames with a finite pixel.
+
+    Raises
+    ------
+    ValueError
+        If ``truenorth`` has one value per frame but not n of them.
+
+    Notes
+    -----
+    The noise-weighted combination's variance takes them (:func:`nw_ang_comb`'s ``data``), so that it
+    leaves out the zone's own edge as the counts do, after a user's note of 2026-11-28.
+    """
     res = np.asarray(res)
     n, ny, nx = res.shape
     fin = np.isfinite(res)
@@ -1198,7 +1240,7 @@ def residual_counts(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Op
     per = np.ndim(truenorth) > 0
     tn = np.asarray(truenorth, float).ravel() if per else None
     if per and tn.shape[0] != n:
-        raise ValueError(f"residual_counts: {tn.shape[0]} true-north values for {n} frames")
+        raise ValueError(f"residual_masks: {tn.shape[0]} true-north values for {n} frames")
     ang = np.asarray(angles, float) + (tn if per else float(truenorth))
     if zone.any():
         dx, dy = _centred_grid(ny, nx)
@@ -1208,22 +1250,18 @@ def residual_counts(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Op
     inside = reach <= 0.5 * (min(nx, ny) - 1)
     if not holes.any() and inside:
         return None, int(frames.size)
-    blocks = frame_blocks(frames.size, threads)
-    part = np.zeros((max(len(blocks), 1), ny, nx), np.float32)
-    slot = {b: k for k, b in enumerate(blocks)}
+    masks = np.zeros((n, ny, nx), bool)
     ones = np.ones((ny, nx))
 
     def block(lo, hi):
-        acc = part[slot[(lo, hi)]]
         for j in range(lo, hi):
             t = int(frames[j])
-            m = (fin[t] | ~zone) if holes[j] else ones
             if not holes[j] and inside:
-                acc += 1.0
+                masks[t] = True
                 continue
-            acc += turn_mask(m, float(ang[t])) >= MASK_ON
-    run_blocks(block, blocks, threads)
-    return part.sum(axis=0).astype(np.float32), int(frames.size)
+            masks[t] = turn_mask((fin[t] | ~zone) if holes[j] else ones, float(ang[t])) >= MASK_ON
+    run_blocks(block, frame_blocks(frames.size, threads), threads)
+    return masks, int(frames.size)
 
 
 #: Most values :func:`residual_noise` takes its median from, spread evenly over the frames and pixels
@@ -1270,7 +1308,7 @@ def residual_noise(dr: np.ndarray, max_values: int = NOISE_VALUES) -> float:
 # noise-weighted ADI combination (nw_ang_comb.pro)
 # ----------------------------------------------------------------------------
 def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[np.ndarray] = None,
-                threads: int = 1, nan_var: bool = False) -> np.ndarray:
+                threads: int = 1, nan_var: bool = False, data: Optional[np.ndarray] = None) -> np.ndarray:
     """Combine derotated frames into one image, each pixel weighted by its inverse variance.
 
     This is the noise-weighted ADI combination.  Each pixel's variance over time is measured in the
@@ -1292,11 +1330,15 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
         Number of threads for the rotations.
     nan_var : bool, default False
         Whether each pixel's variance is taken over the frames with data there alone.  A frame has data
-        at a pupil pixel when its finite pixels, turned back with it, cover the pixel's whole bilinear
-        stencil (:func:`turn_mask`, :data:`MASK_ON`), and a pixel with fewer than 3 such frames takes
-        the median variance of the others.  False takes it over every frame with NaN as 0, as runs made
-        before 2026-11-28 do, which comes out about f times too small where a fraction f of the frames
-        hold data, so those frames' edge pixels were weighted up.
+        at a pupil pixel when its mask in ``data``, or else its finite pixels, turned back with it, cover
+        the pixel's whole bilinear stencil (:func:`turn_mask`, :data:`MASK_ON`), and a pixel with fewer
+        than 3 such frames takes the median variance of the others.  False takes it over every frame
+        with NaN as 0, as runs made before 2026-11-28 do, which comes out about f times too small where a
+        fraction f of the frames hold data, so those frames' edge pixels were weighted up.
+    data : ndarray of bool or None, default None
+        Where each derotated frame holds data, shape (n, ny, nx), for ``nan_var``.  The masks of
+        :func:`residual_masks` leave out the reduction zone's own edge, where the frames' finite pixels,
+        taken when this is None, end too.
 
     Returns
     -------
@@ -1306,7 +1348,9 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
     Notes
     -----
     The variance over the frames with data dates from 2026-11-28 (a user's note of 2026-11-27).  Where
-    every frame has data it is the variance of before, to the bit.
+    every frame has data it is the variance of before, to the bit.  The reducers pass the masks of
+    :func:`residual_masks`, so that the zone's own edge is not a lack of data (a user's note of
+    2026-11-28).
     """
     n = derot_cube.shape[0]
     if n == 1:
@@ -1328,10 +1372,12 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
         run_blocks(back(src, V), frame_blocks(n, threads), threads)
         V[~np.isfinite(V)] = 0.0
     var = np.var(V, axis=0, ddof=1)
-    if nan_var:
-        var = _var_on_data(V, src, angles, var, threads)
+    # the floor from the variance over every frame, so that nan_var changes no weight where every frame
+    # holds data, the zone's edge included
     pos = var[var > 0]
     vfloor = float(np.median(pos)) * 1e-6 if pos.size else 1e-30
+    if nan_var:
+        var = _var_on_data(V, src if data is None else np.asarray(data, bool), angles, var, threads)
     var = np.maximum(var, vfloor)
     num = np.zeros(A.shape[1:])
     den = np.zeros(A.shape[1:])
@@ -1378,7 +1424,8 @@ def _var_on_data(V: np.ndarray, src: np.ndarray, angles: np.ndarray, var: np.nda
     V : ndarray, shape (n, ny, nx)
         The frames turned back to the pupil, NaN as 0.
     src : ndarray, shape (n, ny, nx)
-        The derotated frames they came from, NaN where a frame has no data.
+        Where the derotated frames hold data, as a bool mask, or the frames themselves, NaN where a
+        frame has no data.
     angles : ndarray, shape (n,)
         Each frame's angle, in degrees.
     var : ndarray, shape (ny, nx)
@@ -1394,10 +1441,11 @@ def _var_on_data(V: np.ndarray, src: np.ndarray, angles: np.ndarray, var: np.nda
     """
     n = V.shape[0]
     on = np.empty(V.shape, bool)
+    is_mask = src.dtype == bool
 
     def block(lo, hi):
         for i in range(lo, hi):
-            on[i] = turn_mask(np.isfinite(src[i]), -float(angles[i])) >= MASK_ON
+            on[i] = turn_mask(src[i] if is_mask else np.isfinite(src[i]), -float(angles[i])) >= MASK_ON
     run_blocks(block, frame_blocks(n, threads), threads)
     cnt = on.sum(axis=0)
     part = cnt < n

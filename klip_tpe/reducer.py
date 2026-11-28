@@ -31,7 +31,7 @@ from .injection import (InjectionModel, _check_float32_headroom, add_crop, cube_
 from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_by_groups, bin_frames,
                    bin_groups, bin_values, bins_with_data, coverage_map, derotate, destripe, frame_blocks,
                    frame_selection_mask, group_bounds, group_mean, highpass_stack, klip_annular, nw_ang_comb,
-                   residual_counts, residual_noise, run_blocks, zone_indices)
+                   residual_masks, residual_noise, run_blocks, zone_indices)
 from .metrics import Source
 from .space import Config
 
@@ -2771,8 +2771,11 @@ class KLIPReducer(Reducer):
         dnorth = self.truenorth if north is None else np.asarray(north, float)
         wang = bang if north is None else np.asarray(bang, float) + (dnorth - self.truenorth)
 
-        # the noise-weighted combination's variance over the frames with data (RunConfig.nw_var)
+        # the noise-weighted combination's variance over the frames with data (RunConfig.nw_var), where the
+        # residual frames lack data inside the zone (masks below), so that the zone's own edge is not a
+        # lack of data and a zone without NaN combines as before (a user's note of 2026-11-28)
         nan_var = _nw_var(p, bool(getattr(self, "has_nan", False)))
+        masks: Optional[np.ndarray] = None
 
         def _hp(rc: np.ndarray) -> np.ndarray:
             return highpass_stack(rc, filt, nan_aware=True, threads=nth) if post_hp else rc
@@ -2785,7 +2788,8 @@ class KLIPReducer(Reducer):
                 return np.nanmedian(dr, axis=0)
             if ct == "mean":
                 return np.nanmean(dr, axis=0)
-            return nw_ang_comb(dr, wang, ref_cube=ref, threads=nth, nan_var=nan_var)
+            on_data = nan_var and masks is not None
+            return nw_ang_comb(dr, wang, ref_cube=ref, threads=nth, nan_var=on_data, data=masks if on_data else None)
 
         # the residual frames with data at each pixel and their noise per frame, which the partitions'
         # per-pixel weights and the expected noise take (a user's note of 2026-11-27)
@@ -2795,7 +2799,7 @@ class KLIPReducer(Reducer):
         fm_img = None
         if req.k_scan:
             first = _hp(res[0])
-            counts, n_frames = residual_counts(first, bang, dnorth, zone=zone, threads=nth)
+            masks, n_frames = residual_masks(first, bang, dnorth, zone=zone, threads=nth)
             imgs, noise = [], []
             for kk in range(res.shape[0]):
                 dr = derotate(first, bang, dnorth, threads=nth) if kk == 0 else _post(res[kk])
@@ -2805,13 +2809,14 @@ class KLIPReducer(Reducer):
             noise = np.asarray(noise, float)
         else:
             rc = _hp(res)
-            counts, n_frames = residual_counts(rc, bang, dnorth, zone=zone, threads=nth)
+            masks, n_frames = residual_masks(rc, bang, dnorth, zone=zone, threads=nth)
             dr = derotate(rc, bang, dnorth, threads=nth)
             img = _combine(dr)
             noise = residual_noise(dr)
             if fm_res is not None:
                 # FM frames post-processed like the data, combined with the SCIENCE weights (nw_ang_comb_ref)
                 fm_img = np.asarray(_combine(_post(fm_res), ref=dr), np.float32)
+        counts = None if masks is None else masks.sum(axis=0, dtype=np.int32).astype(np.float32)
         info["_counts"], info["_n_frames"], info["_frame_noise"] = counts, n_frames, noise
         return img, fm_img, info
 

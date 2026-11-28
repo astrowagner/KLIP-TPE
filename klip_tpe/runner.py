@@ -263,11 +263,13 @@ class RunConfig:
     nw_var
         over which frames the noise-weighted combination takes each pixel's variance
         (:func:`klip_tpe.klip.nw_ang_comb`'s ``nan_var``).  ``"data"`` (the default since 2026-11-28, a
-        user's note of 2026-11-27) takes it over the frames that hold data at the pixel when the frames
-        hold NaN.  ``"all"`` takes it over every frame with NaN as 0, which comes out about f times too
+        user's note of 2026-11-27) takes it over the frames that hold data at the pixel where the residual
+        frames lack data inside the reduction zone, whose own edge does not count (a user's note of
+        2026-11-28).  ``"all"`` takes it over every frame with NaN as 0, which comes out about f times too
         small where a fraction f of the frames hold data, so those frames' edge pixels were weighted up.
-        Frames without NaN combine the same way either way.  A run saved before 2026-11-28 resumes with
-        ``"all"``.  Every request carries it.
+        A zone whose residual frames hold no NaN combines the same way either way, whatever NaN the frames
+        hold elsewhere, unless it reaches past the frame's inscribed circle.  A run saved before 2026-11-28
+        resumes with ``"all"``.  Every request carries it.
     verify_position
         where the verify, the stitched verify, the tile verify, the final grid's readings, the
         contrast grid's matched S/N and the candidate search read a source.  ``"given"`` (the default): a known companion or an injection

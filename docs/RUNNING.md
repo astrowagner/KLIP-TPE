@@ -992,15 +992,23 @@ the frames hold data the variance came out about f times too small and those fra
 weighted up.  Since 2026-11-28 (a user's note of 2026-11-27) a new run on frames that hold NaN takes it
 over the frames that hold data there (`RunConfig.nw_var = "data"`).
 
-- A frame holds data at a pupil pixel when its finite pixels, turned back with it, cover the pixel's
+- A frame holds data at a pupil pixel when its residuals, turned north up and back, cover the pixel's
   whole bilinear stencil (a turned mask of at least 1 - 1e-3).  The variance is
   `sum (A - m)^2 / (count - 1)` over those frames, with `m` their mean.
+- The residuals' NaN inside the reduction zone count, as they do for the partitions' weights
+  (`klip.residual_masks`), and the zone's own edge does not.  So a zone whose residual frames hold no
+  NaN combines as before, to the bit, whatever NaN the frames hold elsewhere.  Where such a zone
+  reaches past the frame's inscribed circle, the corners a turn brings in lack data, as NaN do, and the
+  rule takes them out.  Until a user's note of 2026-11-28 the rule took the frames' finite pixels,
+  which end at the zone's edge too, so one NaN anywhere in the frames changed the image within a few
+  pixels of each zone's edges, by up to 1.2 times the image's scatter on RX J0534.
 - A pixel with fewer than 3 such frames takes the median variance of the others.  Before, a pixel
   outside every frame's data had 0, floored at 1e-6 of the median, and the turned variance near the
-  data's edge interpolated toward that floor.
-- The floor, the frames turned back and forth, and the weights are as before, and so is every pixel
-  where all the frames hold data.  The KLIP-FM frames take the science frames' variance, as before, and
-  the card takes the same rule.  Frames without NaN combine as before, to the bit.
+  data's edge interpolated toward that floor.  Along the zone's own edge it still does.
+- The floor, which comes from the variance over every frame, the frames turned back and forth, and the
+  weights are as before, and so is every pixel where all the frames hold data.  The KLIP-FM frames take
+  the science frames' variance, as before, and the card takes the same rule.  Frames without NaN
+  combine as before, to the bit.
 - On the note's Procyon annulus it took the median 5 sigma contrast from 0.68 to 0.61 of the run's, on
   top of the partitions' per-pixel weights.
 - `--nw-var all` keeps the variance over every frame, as runs made before 2026-11-28 and

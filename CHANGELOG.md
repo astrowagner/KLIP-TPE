@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the variance rule leaves out the reduction zone's own edge)
+
+- **The noise-weighted combination's variance over the frames with data (`nw_var = "data"`) no longer
+  takes the reduction zone's own edge for a lack of data.**  A user's note of 2026-11-28 found that it
+  took each frame's finite pixels, which end at the zone's edge too, and that one NaN anywhere in the
+  frames turned the rule on.  On RX J0534 one NaN pixel at a radius of 137 px changed the image of a zone
+  of 16.6 to 58.3 px within about 5 px of its edges, by up to 1.2 times the image's scatter.  The
+  reducers now pass the masks the partitions' counts come from (`klip.residual_masks`,
+  `klip_gpu.residual_masks`, `nw_ang_comb(data=)`), where the residuals' NaN inside the zone count and
+  the zone's edge does not.  A zone whose residual frames hold no NaN combines as before, to the bit, on
+  the CPU and the card, unless it reaches past the frame's inscribed circle, where the corners a turn
+  brings in lack data as NaN do.
+- The variance's floor comes from the variance over every frame, as it did before the rule, so pixels
+  where every frame holds data keep their weights to the bit.
+- `nw_var = "data"` keeps its name, so a run saved under the rule of earlier on 2026-11-28 resumes under
+  this one.
+- Docs: RUNNING.md ("The noise-weighted combination's variance").  Tests: `tests/test_nw_variance.py`.
+
 ## Unreleased — 2026-11-28 (the masked fit's card test on CuPy where there is a card)
 
 - `tests/test_masked_klip_fit.py` compares the card's masked fit with the CPU's on CuPy as well as on

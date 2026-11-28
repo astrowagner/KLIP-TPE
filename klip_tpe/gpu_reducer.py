@@ -321,7 +321,8 @@ class GPUKLIPReducer(KLIPReducer):
             zm = np.zeros(res.shape[1:], bool)
             zm.reshape(-1)[zone_indices(res.shape[1:], inrad, outrad, 0.0, 360.0, zc, zkey[-1])] = True
             zmasks[zkey] = zm
-        counts, n_frames = kg.residual_counts(be, res, dang, zmasks[zkey])
+        masks, n_frames = kg.residual_masks(be, res, dang, zmasks[zkey])
+        counts = None if masks is None else be.asnumpy(masks.sum(axis=0)).astype(np.float32)
         dr = kg.rotate(be, res, dang, cval=np.nan).astype(xp.float32)
         del res
         noise = kg.residual_noise(be, dr)
@@ -333,9 +334,12 @@ class GPUKLIPReducer(KLIPReducer):
                 warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns outside the zone
                 img = xp.nanmedian(dr, axis=0) if ct == "median" else xp.nanmean(dr, axis=0)
         else:
+            # the variance over the frames with data where they lack it inside the zone, as
+            # KLIPReducer._subtract takes it (a user's note of 2026-11-28)
+            on_data = _nw_var(p, bool(getattr(self, "has_nan", False))) and masks is not None
             img = kg.nw_ang_comb(be, dr, bang if bnorth is None else bang + (bnorth - self.truenorth),
-                                 nan_var=_nw_var(p, bool(getattr(self, "has_nan", False))))
-        del dr
+                                 nan_var=on_data, data=masks if on_data else None)
+        del dr, masks
         lap("combine")
         out = be.asnumpy(img).astype(np.float32)
         lap("download")

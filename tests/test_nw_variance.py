@@ -5,16 +5,22 @@ took each pixel's variance over every frame, so where a fraction f of the frames
 came out about f times too small and those frames' edge pixels were weighted up.  ``nan_var`` takes it
 over the frames whose data, turned back, cover the pixel's whole bilinear stencil, and a pixel with fewer
 than 3 such frames takes the median variance of the others.
+
+A user's note of 2026-11-28 found that the frames' finite pixels end at the reduction zone's own edge too,
+so one NaN anywhere in the frames turned the rule on there.  The reducers now pass the masks of
+``klip.residual_masks``, which leave the zone's edge out, as the partitions' counts do.
 """
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from conftest import build_synthetic_run
 from klip_tpe import RunConfig, Runner
 from klip_tpe.injection import GaussianPSF
-from klip_tpe.klip import _var_on_data, nw_ang_comb, rotate_ccw
+from klip_tpe.klip import (MASK_ON, _var_on_data, derotate, nw_ang_comb, residual_counts, residual_masks,
+                            rotate_ccw, turn_mask)
 from klip_tpe.reducer import Dataset, KLIPReducer, ReductionRequest
 from klip_tpe.synthetic import synthetic_klip_dataset
 
@@ -145,3 +151,96 @@ def test_new_runs_take_the_variance_over_the_frames_with_data_and_saved_runs_kee
     r.ia = 0
     r._reduce(r.space.decode(r.space.default_vector()), None)
     assert seen and set(seen) == {"data"}
+
+
+def _annulus(n=16, size=48, inrad=6.0, outrad=18.0, seed=5, north=0.0):
+    """Residual frames NaN outside an annulus, turned by angles that are not quarter turns.
+
+    Every third frame lacks the pupil's left strip inside the annulus, as a detector's edge would.
+    Returns the pupil frames, their copies derotated by the angles and ``north``, the angles and the
+    zone.
+    """
+    rng = np.random.default_rng(seed)
+    angles = np.linspace(0.0, 75.0, n)
+    yy, xx = np.mgrid[0:size, 0:size]
+    r = np.hypot(xx - (size - 1) / 2, yy - (size - 1) / 2)
+    zone = (r >= inrad) & (r <= outrad)
+    res = rng.normal(size=(n, size, size))
+    res[:, ~zone] = np.nan
+    res[::3, :, :12] = np.nan
+    return res, derotate(res, angles, north), angles, zone
+
+
+def _back(dr, angles):
+    """The derotated frames turned back to the pupil with NaN as 0, as nw_ang_comb turns them."""
+    return np.stack([np.nan_to_num(rotate_ccw(np.where(np.isfinite(dr[i]), dr[i], 0.0), -float(angles[i]), cval=0.0))
+                     for i in range(dr.shape[0])])
+
+
+@pytest.mark.parametrize("north", [0.0, 1.3])
+def test_the_reduction_zones_own_edge_is_not_a_lack_of_data(north):
+    # with a true north the frames turn back by their angles alone, as the reducers turn them, and the
+    # variance's floor reaches the zone's edge
+    res, dr, angles, zone = _annulus(north=north)
+    n, size = res.shape[0], res.shape[-1]
+    masks, nf = residual_masks(res, angles, north, zone=zone)
+    assert masks is not None and masks.shape == res.shape and masks.dtype == bool and nf == n
+    np.testing.assert_array_equal(masks.sum(axis=0), residual_counts(res, angles, north, zone=zone)[0])
+    np.testing.assert_array_equal(residual_masks(res, angles, north, zone=zone, threads=3)[0], masks)
+    V = _back(dr, angles)
+    old = np.var(V, axis=0, ddof=1)
+    got = _var_on_data(V, masks, angles, old)
+    # the pupil pixels near the zone where the strip leaves some frames without data
+    on = np.stack([turn_mask(masks[i], -float(angles[i])) >= MASK_ON for i in range(n)])
+    near = ndimage.binary_dilation(zone, iterations=3)
+    part = (on.sum(axis=0) < n) & near
+    xx = np.mgrid[0:size, 0:size][1]
+    assert part.any() and not (part & (xx >= 24)).any()             # on the strip's side alone
+    np.testing.assert_array_equal(got[near & ~part], old[near & ~part])
+    inner = ndimage.binary_erosion(zone, iterations=3) & part
+    assert np.median(old[inner] / got[inner]) < 0.95                 # the strip's lack of data still counts
+    # the image, away from the sky pixels the strip's variance reaches, is as before to the bit, where the
+    # frames' finite pixels, which end at the zone's edge too, changed it along the edge
+    reach = ndimage.binary_dilation(np.any([turn_mask(part, float(a)) > 0 for a in angles], axis=0))
+    img_old = nw_ang_comb(dr, angles)
+    img_new = nw_ang_comb(dr, angles, nan_var=True, data=masks)
+    img_fin = nw_ang_comb(dr, angles, nan_var=True)
+    clear = np.isfinite(img_old) & ~reach
+    assert clear.sum() > 200
+    np.testing.assert_array_equal(img_new[clear], img_old[clear])
+    rim = clear & ~ndimage.binary_erosion(np.isfinite(img_old), iterations=2)
+    assert rim.sum() > 50 and np.mean(img_fin[rim] != img_old[rim]) > 0.3
+
+
+def test_a_zone_whose_frames_hold_no_nan_combines_as_before_whatever_nan_lie_outside_it():
+    from klip_tpe.gpu_reducer import GPUKLIPReducer
+    ds = synthetic_klip_dataset(nframes=24, size=64, pa_span=90, seed=4)
+    cube = np.array(ds.cube, np.float32)
+    cube[5, 2, 2] = np.nan                                           # one pixel, far outside the zone
+    red = KLIPReducer(Dataset(cube, ds.angles, ds.tags, texp=ds.texp, name="stray", meta=dict(ds.meta or {})),
+                      PX, LAM, 8.2, injection_model=GaussianPSF(4.0, star_flux=1e4), outrad_cap=30)
+    assert red.has_nan
+    new = red.reduce(ReductionRequest(dict(PARAMS), None))
+    old = red.reduce(ReductionRequest(dict(PARAMS, nw_var="all"), None))
+    assert new.counts is None
+    np.testing.assert_array_equal(new.image, old.image)
+    g = GPUKLIPReducer.from_cpu(red)
+    g.backend_name = "numpy"
+    np.testing.assert_array_equal(g.reduce(ReductionRequest(dict(PARAMS), None)).image,
+                                  g.reduce(ReductionRequest(dict(PARAMS, nw_var="all"), None)).image)
+
+
+def test_the_card_finds_the_same_frames_with_data_and_takes_the_same_variance():
+    from klip_tpe import klip_gpu as kg
+    be = kg.Backend("numpy")
+    res, dr, angles, zone = _annulus(seed=6)
+    m_cpu, n_cpu = residual_masks(res, angles, zone=zone)
+    m_dev, n_dev = kg.residual_masks(be, res, angles, zone)
+    np.testing.assert_array_equal(be.asnumpy(m_dev), m_cpu)
+    assert n_dev == n_cpu
+    assert kg.residual_masks(be, np.where(zone, 1.0, np.nan)[None].repeat(3, 0), angles[:3], zone) == (None, 3)
+    a = nw_ang_comb(dr, angles, nan_var=True, data=m_cpu)
+    b = kg.nw_ang_comb(be, dr, angles, nan_var=True, data=m_dev)
+    np.testing.assert_array_equal(np.isnan(a), np.isnan(b))
+    np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-9, equal_nan=True)
+    assert not np.allclose(a, nw_ang_comb(dr, angles, nan_var=True), equal_nan=True)
