@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the paper's two check scripts in `paper_runs/`)
+
+- **`paper_runs/check_companion_refit.py`** fits a paper companion again by negative injection, with the
+  bilinear or a spline placement, and **`paper_runs/check_despike_nircam.py`** reads injected sources'
+  S/N with and without the metric's despike on a paper run.  The paper quotes both scripts' numbers (the
+  spline refits beside the bilinear fits, and what the despike does at NIRCam's sampling), and they sat
+  untracked in `paper_runs/`.  They are the paper audit's scripts of 2026-11-24, unchanged apart from a
+  Returns section in each `main`'s docstring, and take `--code`, `--runs` and `--scratch`, so they run
+  from anywhere.  No package code changes.
+
 ## Unreleased — 2026-11-28 (the liveness test's process tables clear of pytest's own pid)
 
 - `tests/test_liveness_scan.py`'s two tests whose process tables count on small pids give the scanner a
