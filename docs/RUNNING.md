@@ -1034,6 +1034,17 @@ noise over its median before the matched filter (`RunConfig.snr_noise`).
 - `--snr-noise off` keeps one noise per radius alone, as runs made before 2026-11-28 and
   `--from-idl-setup` runs do, and a resume keeps the run's choice.
 
+### A finished run under the new rules
+
+A run made before 2026-11-28 keeps one weight per partition, the zero-filled fit, the variance over
+every frame and one noise per radius, on a resume and on a reread.  `rereduce`, `elect` and `rescore`
+take `--partition-combine`, `--klip-nan-fit`, `--nw-var`, `--snr-noise` and `--snr-min-coverage` for their
+own reductions and products, as they take `--stitch-blend`, and leave the run as it is:
+
+```
+klip-tpe rereduce --run-dir RUN --partition-combine coverage --klip-nan-fit masked --nw-var data --snr-noise on
+```
+
 ## A finished run's winners on other frames (`klip-tpe rereduce`)
 
 `klip-tpe rereduce --run-dir RUN` reduces each annulus' winning configuration again and

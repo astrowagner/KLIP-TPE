@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (rereduce, elect and rescore take the NaN rules)
+
+- **`rereduce`, `elect` and `rescore` take `--partition-combine`, `--klip-nan-fit`, `--nw-var`,
+  `--snr-noise` and `--snr-min-coverage`** for their own reductions and products (`cli._nan_rules_for_run`),
+  as they take `--stitch-blend`, so a run made before 2026-11-28, which keeps the old rules on a reread,
+  can be reread under the new ones.  Without them the run's own apply.  After a user's note of 2026-11-27,
+  which asks for the NOMIC run's winners to be reduced again.
+- Docs: RUNNING.md ("A finished run under the new rules"), CLI.md.  Tests:
+  `tests/test_nan_rules_rereduce.py`.
+
 ## Unreleased — 2026-11-28 (a test of the sampler on a coverage mask wider than its sources' spacing)
 
 - A user's note of 2026-11-27 found two of six sources of a NOMIC run at coverages of 0.41 and 0.12,

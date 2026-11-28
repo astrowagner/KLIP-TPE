@@ -193,7 +193,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -967,7 +969,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -1695,7 +1699,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2069,7 +2075,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2442,7 +2450,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2756,7 +2766,9 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--run-dir RUN_DIR] [--verify-sources FILE]
                          [--stitch-blend {mosaic,own,weighted}]
                          [--stitch-injections {all,own}] [--overlap-pads |
-                         --no-overlap-pads] [--no-verify]
+                         --no-overlap-pads] [--klip-nan-fit {masked,zero}]
+                         [--nw-var {data,all}] [--snr-noise {on,off}]
+                         [--snr-min-coverage SNR_MIN_COVERAGE] [--no-verify]
                          [--verify-snr {search,idl}]
                          [--verify-position {given,peak}]
                          [--base-winners FILE] [--out DIR] [--overwrite]
@@ -2841,7 +2853,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2966,6 +2980,19 @@ options:
   --no-overlap-pads     no pads between overlapping annuli, the default for a
                         new run. For a run that had them, the stitch is then
                         not the run's
+  --klip-nan-fit {masked,zero}
+                        how the command's KLIP fits treat NaN, as near --klip-
+                        nan-fit (default: the run's, zero for a run made
+                        before 2026-11-28)
+  --nw-var {data,all}   over which frames the noise-weighted combination takes
+                        each pixel's variance, as near --nw-var (default: the
+                        run's, all for a run made before 2026-11-28)
+  --snr-noise {on,off}  whether the command's S/N maps take each image's
+                        expected noise, as near --snr-noise (default: the
+                        run's, off for a run made before 2026-11-28)
+  --snr-min-coverage SNR_MIN_COVERAGE
+                        least fraction of the residual frames with data for an
+                        S/N map's pixel (default: the run's)
   --no-verify           the stitch and its S/N map only
   --verify-snr {search,idl}
                         how the verify and the S/N map measure (default: as
@@ -3188,6 +3215,9 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--sources-per-tile N] [--clear-fwhm F]
                         [--window WINDOW] [--overlap-pads | --no-overlap-pads]
                         [--stitch-blend {mosaic,own,weighted}]
+                        [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
+                        [--snr-noise {on,off}]
+                        [--snr-min-coverage SNR_MIN_COVERAGE]
                         [--verify-snr {search,idl}]
                         [--verify-position {given,peak}] [--out DIR] [--card]
                         [--plan]
@@ -3272,7 +3302,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -3422,6 +3454,19 @@ options:
                         rereduce --stitch-blend (default: the base run's:
                         weighted for a run made before 2026-11-25, own for one
                         made to 2026-11-27)
+  --klip-nan-fit {masked,zero}
+                        how the command's KLIP fits treat NaN, as near --klip-
+                        nan-fit (default: the run's, zero for a run made
+                        before 2026-11-28)
+  --nw-var {data,all}   over which frames the noise-weighted combination takes
+                        each pixel's variance, as near --nw-var (default: the
+                        run's, all for a run made before 2026-11-28)
+  --snr-noise {on,off}  whether the command's S/N maps take each image's
+                        expected noise, as near --snr-noise (default: the
+                        run's, off for a run made before 2026-11-28)
+  --snr-min-coverage SNR_MIN_COVERAGE
+                        least fraction of the residual frames with data for an
+                        S/N map's pixel (default: the run's)
   --verify-snr {search,idl}
                         how each source is measured (default: as the base
                         run's verify)
@@ -3634,8 +3679,10 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--verify-position {given,peak}]
                       [--stitch-blend {mosaic,own,weighted}]
                       [--stitch-injections {all,own}] [--overlap-pads |
-                      --no-overlap-pads] [--window WINDOW] [--card]
-                      [--no-products] [--plan]
+                      --no-overlap-pads] [--klip-nan-fit {masked,zero}]
+                      [--nw-var {data,all}] [--snr-noise {on,off}]
+                      [--snr-min-coverage SNR_MIN_COVERAGE] [--window WINDOW]
+                      [--card] [--no-products] [--plan]
 
 options:
   -h, --help            show this help message and exit
@@ -3717,7 +3764,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -3866,6 +3915,19 @@ options:
   --no-overlap-pads     no pads between overlapping annuli, the default for a
                         new run. For a run that had them, the stitch is then
                         not the run's
+  --klip-nan-fit {masked,zero}
+                        how the command's KLIP fits treat NaN, as near --klip-
+                        nan-fit (default: the run's, zero for a run made
+                        before 2026-11-28)
+  --nw-var {data,all}   over which frames the noise-weighted combination takes
+                        each pixel's variance, as near --nw-var (default: the
+                        run's, all for a run made before 2026-11-28)
+  --snr-noise {on,off}  whether the command's S/N maps take each image's
+                        expected noise, as near --snr-noise (default: the
+                        run's, off for a run made before 2026-11-28)
+  --snr-min-coverage SNR_MIN_COVERAGE
+                        least fraction of the residual frames with data for an
+                        S/N map's pixel (default: the run's)
   --window WINDOW       reductions in flight (default: enough to fill the
                         reducer's workers)
   --card                the injected reductions may go to the card workers, as
@@ -4159,7 +4221,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -4602,7 +4666,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -4984,7 +5050,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -5364,7 +5432,9 @@ options:
                         also weights partitions without NaN and can favor an
                         over-subtracted one. 'scalar' takes one weight per
                         partition, as runs made before 2026-11-28 do.
-                        --weighting multiplies in. A resumed run keeps its own
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference

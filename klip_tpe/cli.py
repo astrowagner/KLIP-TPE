@@ -784,6 +784,61 @@ def _stitch_blend_for_run(a, r) -> None:
         r.cfg.stitch_blend = str(v)
 
 
+def _nan_rule_args(p) -> None:
+    """Add the NaN rules of a user's note of 2026-11-27 to a command that reads a finished run.
+
+    They are ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise`` and ``--snr-min-coverage``; ``--partition-combine``
+    comes with the data arguments.  Each defaults to the run's own.
+
+    Parameters
+    ----------
+    p : argparse.ArgumentParser
+        The command's parser (``rereduce``, ``elect``, ``rescore``).
+    """
+    p.add_argument("--klip-nan-fit", default=None, choices=["masked", "zero"],
+                   help="how the command's KLIP fits treat NaN, as near --klip-nan-fit (default: the run's, zero for a "
+                        "run made before 2026-11-28)")
+    p.add_argument("--nw-var", default=None, choices=["data", "all"],
+                   help="over which frames the noise-weighted combination takes each pixel's variance, as near "
+                        "--nw-var (default: the run's, all for a run made before 2026-11-28)")
+    p.add_argument("--snr-noise", default=None, choices=["on", "off"],
+                   help="whether the command's S/N maps take each image's expected noise, as near --snr-noise "
+                        "(default: the run's, off for a run made before 2026-11-28)")
+    p.add_argument("--snr-min-coverage", type=float, default=None,
+                   help="least fraction of the residual frames with data for an S/N map's pixel (default: the run's)")
+
+
+def _nan_rules_for_run(a, r) -> None:
+    """Apply the NaN rules given to a resumed run's configuration, for a command that only reads the run.
+
+    They are ``--partition-combine``, ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise`` and ``--snr-min-coverage``.
+    Without them the run keeps its own, so a run made before 2026-11-28 reduces as it did.  With any, the
+    reducer takes the new rules at once (``Runner._install_partition_combine``, ``Runner._install_nan_fit``).
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The command's arguments.
+    r : Runner
+        The resumed run, whose ``cfg`` changes in memory only.
+    """
+    changed = False
+    for opt, key, conv in (("partition_combine", "partition_combine", str), ("klip_nan_fit", "klip_nan_fit", str),
+                           ("nw_var", "nw_var", str), ("snr_noise", "snr_noise", lambda v: str(v) == "on"),
+                           ("snr_min_coverage", "snr_min_coverage", float)):
+        v = getattr(a, opt, None)
+        if v is None:
+            continue
+        new, old = conv(v), getattr(r.cfg, key, None)
+        if new != old:
+            print(f"  --{opt.replace('_', '-')} {v}, the run's own is {old}")
+            setattr(r.cfg, key, new)
+            changed = True
+    if changed:
+        r._install_partition_combine()
+        r._install_nan_fit()
+
+
 def _verify_position_for_run(a, r) -> None:
     """Apply ``--verify-position`` to a resumed run's configuration, for a command that only reads the run.
 
@@ -1657,7 +1712,8 @@ def _add_near_args(p):
                         "'inverse_variance' weights it by its frames there over its noise per frame, which also "
                         "weights partitions without NaN and can favor an over-subtracted one. 'scalar' takes "
                         "one weight per partition, as runs made before 2026-11-28 do. --weighting multiplies "
-                        "in. A resumed run keeps its own")
+                        "in. A resumed run keeps its own, and rereduce, elect and rescore take it for their "
+                        "reductions")
     p.add_argument("--fast", action="store_true", help="single-basis KLIP (angsep/anglemax not searched)")
     p.add_argument("--klip-gram", default="target", choices=["target", "zone"],
                    help="how the per-target KLIP forms each target's reference covariance. 'target' "
@@ -2747,6 +2803,7 @@ def cmd_rereduce(a):
         r.cfg.verify_snr = a.verify_snr
     _stitch_blend_for_run(a, r)
     _verify_position_for_run(a, r)
+    _nan_rules_for_run(a, r)
     try:
         r.rereduce(out, verify_sources=vs, verify=not a.no_verify,
                    stitch_injections=getattr(a, "stitch_injections", None),
@@ -2792,6 +2849,7 @@ def cmd_rescore(a):
         r.cfg.verify_snr = a.verify_snr
     _stitch_blend_for_run(a, r)
     _verify_position_for_run(a, r)
+    _nan_rules_for_run(a, r)
     logf = None
     if not a.plan:
         os.makedirs(out, exist_ok=True)
@@ -2867,6 +2925,7 @@ def cmd_elect(a):
     r = Runner.resume(a.run_dir, red, objective, sampler, project=guard, throughput_fn=thr, same_frames=False)
     _stitch_blend_for_run(a, r)
     _verify_position_for_run(a, r)
+    _nan_rules_for_run(a, r)
     logf = None
     if not a.plan:
         os.makedirs(out, exist_ok=True)
@@ -3610,6 +3669,7 @@ def _build_parser():
                         "them in every annulus' injected reduction (default: the winners' validation injections, "
                         "as the run stitched them, see --stitch-injections)")
     _stitch_args(p, rerun=True)
+    _nan_rule_args(p)
     p.add_argument("--no-verify", action="store_true", help="the stitch and its S/N map only")
     p.add_argument("--verify-snr", default=None, choices=["search", "idl"],
                    help="how the verify and the S/N map measure (default: as the run did, idl for a run saved "
@@ -3685,6 +3745,7 @@ def _build_parser():
     p.add_argument("--stitch-blend", choices=("mosaic", "own", "weighted"), default=None,
                    help="how the stitch treats an edge two annuli share, as rereduce --stitch-blend (default: the "
                         "base run's: weighted for a run made before 2026-11-25, own for one made to 2026-11-27)")
+    _nan_rule_args(p)
     p.add_argument("--verify-snr", default=None, choices=["search", "idl"],
                    help="how each source is measured (default: as the base run's verify)")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],
@@ -3734,6 +3795,7 @@ def _build_parser():
                    help="where the grid's points and the verify read a source, as rereduce --verify-position "
                         "(default: as the run did, peak for a run made before 2026-11-25)")
     _stitch_args(p, rerun=True)
+    _nan_rule_args(p)
     p.add_argument("--window", type=int, default=None,
                    help="reductions in flight (default: enough to fill the reducer's workers)")
     p.add_argument("--card", action="store_true",
