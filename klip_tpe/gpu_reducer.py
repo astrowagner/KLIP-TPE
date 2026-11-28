@@ -274,8 +274,8 @@ class GPUKLIPReducer(KLIPReducer):
             cube = kg.highpass(be, cube, filt, nan_aware=hp_nan, dtype=self.frames_dtype)
         lap("highpass")
         if bin_ > 1:
-            Bm = xp.asarray(kg.bin_matrix(grp).astype(np.float64 if hp_binned else self.frames_dtype))
-            bc = (Bm @ cube.reshape(cube.shape[0], -1).astype(Bm.dtype)).reshape(Bm.shape[0], *cube.shape[1:])
+            # each bin NaN only where one of its own frames is (kg.bin_cube), as the CPU's bins
+            bc = kg.bin_cube(be, cube, grp, np.float64 if hp_binned else self.frames_dtype)
         else:
             bc = cube
         if filt > 1 and hp_binned:

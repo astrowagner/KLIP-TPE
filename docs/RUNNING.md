@@ -874,6 +874,12 @@ from the frames to the image:
 - **KLIP** takes NaN as 0 in the projection, and a target's NaN pixels come out NaN again
   (`KLIPParams.keep_nan`, the reducer's `keep_target_nan`, on the GPU path too).  Before, they came
   out as minus the PSF model and were combined as data.
+- **The bins** are NaN only where one of their own frames is.  Since 2026-11-28 the card bins as the
+  CPU does (`klip_gpu.bin_cube`).  Before, it averaged with a matrix whose zeros times NaN are NaN, so
+  a pixel NaN in any frame was NaN in every bin.  On frames whose edge moves, as NOMIC's does by up to
+  10 px, a run that reduced its clean draws on the CPU and its injected draws on the card compared two
+  different reductions near the edge: on a synthetic cube with a moving edge and bins of 2 the two
+  images differed by up to 5 times the noise there, and now agree to 4e-5 of it.
 - **The combination** takes each sky pixel from the frames that hold data there.  The noise-weighted
   combination, the mean and the median all leave NaN out, and a pixel no frame covers is NaN.
 - **The coverage map.**  The run writes `coverage.fits`, the fraction of the frames that hold data at

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the card's bins of frames that hold NaN, as the CPU's)
+
+Found while testing the masked KLIP fit of a user's note of 2026-11-27.
+
+- **The card's bins are NaN only where one of their own frames is** (`klip_gpu.bin_cube`, used by
+  `GPUKLIPReducer`).  The card averaged each bin with a matrix whose zeros times NaN are NaN, so a pixel
+  NaN in any frame was NaN in every bin, while the CPU's bins (`klip.bin_by_groups`) lose only what one
+  of their own frames lacks.  On frames whose edge moves from frame to frame, as NOMIC's does, a run
+  that reduced its clean draws on the CPU and its injected draws on the card compared two different
+  reductions near the edge.  On a synthetic cube with a moving edge and bins of 2 the two images
+  differed by up to 5 times the noise, and now agree to 4e-5 of it.  Frames without NaN, and bins of
+  1, are as before.
+- Docs: RUNNING.md ("Frames that hold NaN beyond their edge").  Tests: `tests/test_card_bins_nan.py`.
+
 ## Unreleased — 2026-11-28 (the partitions combined pixel by pixel by their frames with data)
 
 After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.

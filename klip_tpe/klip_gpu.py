@@ -527,6 +527,46 @@ def bin_matrix(grp: np.ndarray) -> np.ndarray:
     return B / B.sum(axis=1, keepdims=True)
 
 
+def bin_cube(be: Backend, cube_dev, grp: np.ndarray, dtype=np.float32):
+    """Average each group's frames into a bin on the device, as ``klip.bin_by_groups`` does.
+
+    A pixel without data in one of a group's frames is NaN in that group's bin and in no other.  The
+    averaging matrix (:func:`bin_matrix`) alone would carry it into every bin, since its zeros times NaN
+    are NaN, and frames whose edges move, as NOMIC's do, would lose in every bin what any frame lacks.
+
+    Parameters
+    ----------
+    be : Backend
+        The backend.
+    cube_dev : array, shape (n, ny, nx)
+        The frames.
+    grp : ndarray of int, shape (n,)
+        Each frame's group, from 0.
+    dtype : numpy dtype, default numpy.float32
+        Precision of the means.
+
+    Returns
+    -------
+    binned : array, shape (ng, ny, nx)
+        The bins, in ``dtype``.
+
+    Notes
+    -----
+    Until 2026-11-28 the card took the matrix alone, and a pixel NaN in any frame was NaN in every bin.
+    The CPU reducer's bins, and the card's for frames without NaN, are as before.
+    """
+    xp = be.xp
+    Bm = xp.asarray(bin_matrix(grp).astype(dtype))
+    flat = cube_dev.reshape(cube_dev.shape[0], -1)
+    bad = ~xp.isfinite(flat)
+    if bool(bad.any()):
+        out = Bm @ xp.where(bad, 0.0, flat).astype(Bm.dtype)
+        out[((Bm > 0).astype(Bm.dtype) @ bad.astype(Bm.dtype)) > 0] = xp.nan
+    else:
+        out = Bm @ flat.astype(Bm.dtype)
+    return out.reshape(Bm.shape[0], *cube_dev.shape[1:])
+
+
 ROTATE_CHUNK = 192     # frames per gather: keeps the coordinate arrays at ~100 MB
 
 
