@@ -1649,6 +1649,15 @@ def _add_near_args(p):
                         "with its own workers and share. Default: what the run has been using (card.json), "
                         "else CUDA_VISIBLE_DEVICES, which is then recorded, so a resume keeps the card")
     p.add_argument("--weighting", default="equal", choices=["equal", "sqrt_texp"])
+    p.add_argument("--partition-combine", choices=("coverage", "inverse_variance", "scalar"), default=None,
+                   help="how the partitions' images are combined (RunConfig.partition_combine). 'coverage' "
+                        "(the default for new runs) weights each partition at each pixel by the fraction of "
+                        "its residual frames with data there, so a partition's coverage edge draws no line "
+                        "and frames without NaN combine as before, but where a turn brings in a frame's corner. "
+                        "'inverse_variance' weights it by its frames there over its noise per frame, which also "
+                        "weights partitions without NaN and can favor an over-subtracted one. 'scalar' takes "
+                        "one weight per partition, as runs made before 2026-11-28 do. --weighting multiplies "
+                        "in. A resumed run keeps its own")
     p.add_argument("--fast", action="store_true", help="single-basis KLIP (angsep/anglemax not searched)")
     p.add_argument("--klip-gram", default="target", choices=["target", "zone"],
                    help="how the per-target KLIP forms each target's reference covariance. 'target' "
@@ -2076,6 +2085,7 @@ def _protocol_config(a) -> dict:
                 n_remeasure=max(int(getattr(a, "n_remeasure", 1) or 1), 1),
                 write_setup_files=a.write_setup_files, legacy_stitch=a.legacy_stitch,
                 partition_weighting=a.weighting, fm_curve=a.fm_curve, fm_preview=a.fm_preview,
+                **({"partition_combine": a.partition_combine} if getattr(a, "partition_combine", None) else {}),
                 **({"sidelobes": a.sidelobes} if getattr(a, "sidelobes", None) else {}),
                 pair_area_midpoint=not getattr(a, "ladder_pair", False),
                 liveness_check=getattr(a, "liveness_check", "warn"),

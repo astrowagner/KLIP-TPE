@@ -309,11 +309,21 @@ class GPUKLIPReducer(KLIPReducer):
         if post_hp:
             res = kg.highpass(be, res, filt, nan_aware=True, dtype=self.frames_dtype)
         lap("post highpass")
-        if bnorth is None:
-            dr = kg.rotate(be, res, bang + self.truenorth, cval=np.nan).astype(xp.float32)
-        else:
-            dr = kg.rotate(be, res, bang + bnorth, cval=np.nan).astype(xp.float32)
+        dang = bang + (self.truenorth if bnorth is None else bnorth)
+        # the residual frames with data per pixel, for the partitions' weights and the expected noise
+        # (a user's note of 2026-11-27), as KLIPReducer._subtract counts them
+        from klip_tpe.klip import zone_indices
+        zc = _zone_center(p)
+        zkey = (res.shape[1], res.shape[2], float(inrad), float(outrad), zc, str(p.get("zone_angles") or "ccw"))
+        zmasks = self.__dict__.setdefault("_zone_masks", {})
+        if zkey not in zmasks:
+            zm = np.zeros(res.shape[1:], bool)
+            zm.reshape(-1)[zone_indices(res.shape[1:], inrad, outrad, 0.0, 360.0, zc, zkey[-1])] = True
+            zmasks[zkey] = zm
+        counts, n_frames = kg.residual_counts(be, res, dang, zmasks[zkey])
+        dr = kg.rotate(be, res, dang, cval=np.nan).astype(xp.float32)
         del res
+        noise = kg.residual_noise(be, dr)
         lap("derotate")
         ct = str(p.get("comb_type", "nwadi"))
         if ct in ("median", "mean"):
@@ -337,7 +347,8 @@ class GPUKLIPReducer(KLIPReducer):
         if self.profile:
             lap("meta")
             self.last_steps = steps
-        return ReductionResult(np.asarray(out, np.float32), self.partition_weight(), meta)
+        return ReductionResult(np.asarray(out, np.float32), self.partition_weight(), meta, counts=counts,
+                               n_frames=n_frames, frame_noise=noise)
 
 
 def wrap_partitions(pr, **kw) -> Dict[Any, GPUKLIPReducer]:

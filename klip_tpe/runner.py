@@ -60,7 +60,7 @@ from .contrast_grid import ContrastGridConfig
 from .final_grid import FinalGridConfig
 from .optimizers import GridSearch, History, Optimizer, RandomSearch, TPE
 from .positions import PositionSampler, n_sources_rule
-from .reducer import EvalImages, PartitionedReducer, Reducer, ReductionRequest
+from .reducer import COMBINE_MODES, EvalImages, PartitionedReducer, Reducer, ReductionRequest
 from .space import Config, SearchSpace
 
 __all__ = ["RunConfig", "CalibrationConfig", "ValidationConfig", "EvalRecord", "AnnulusResult", "Runner", "RunCallback",
@@ -306,6 +306,16 @@ class RunConfig:
         with ``"sync"``.  The k-scan modes always use ``"sync"``.
     partition_weighting
         ``'equal'`` | ``'sqrt_texp'`` pass-through to a :class:`PartitionedReducer`.
+    partition_combine
+        How a :class:`PartitionedReducer` combines its partitions' images
+        (:func:`klip_tpe.reducer.pixel_weights`).  ``"coverage"`` (the default since 2026-11-28, a user's
+        note of 2026-11-27) weights each partition at each pixel by the fraction of its residual frames
+        with data there, so a partition's coverage edge, where few of its frames reach, no longer draws a
+        line in frames that hold NaN.  Frames without NaN combine as before.  ``"inverse_variance"``
+        weights it by its frames there over its noise per frame, which also weights partitions without
+        NaN by their frames and noise, and up-weights an over-subtracted partition (the IDL predecessor's
+        ``near2m_pnweights``).  ``"scalar"`` takes one weight per partition, as runs saved before do.
+        ``partition_weighting`` multiplies in.
     fm_curve
         KLIP-FM cross-check curve (A §9.1): after validation one clean forward-model
         pass at the winner config on the golden-angle test spiral -> ``AnnulusResult.
@@ -536,6 +546,7 @@ class RunConfig:
     #: records it, and a resume keeps it.  None in a run recorded before 2026-11-10: scipy.
     rotation: Optional[str] = None
     partition_weighting: Optional[str] = None
+    partition_combine: str = "coverage"   # "coverage" | "inverse_variance" | "scalar" (one weight per partition)
     fm_curve: bool = True
     fm_preview: bool = True              # live KLIP-FM preview at each new best (IDL: 'after 1st best')
     fm_one_at_a_time: bool = False       # the cross-check's test sources each on its own FM pass
@@ -685,6 +696,8 @@ class RunConfig:
         d.setdefault("klip_eig_cut", "absolute")
         d.setdefault("sampler_fallback", False)
         d.setdefault("ee_aperture", "whole")
+        # and one saved before 2026-11-28 its one weight per partition
+        d.setdefault("partition_combine", "scalar")
         return _from_dict_filtered(cls, d)
 
 
@@ -1417,8 +1430,35 @@ class Runner:
             self.log("annuli by center, zone (tile) px: " + ", ".join(
                 f"{k + 1}: {z[0]:g}-{z[1]:g}" + ("" if tuple(z) == tuple(t) else f" ({t[0]:.2f}-{t[1]:.2f})")
                 for k, (z, t) in enumerate(zip(zs, ts))))
-        if self.cfg.partition_weighting and isinstance(self.reducer, PartitionedReducer):
+        self._install_partition_combine()
+
+    def _install_partition_combine(self) -> None:
+        """Give a partitioned reducer the run's combination of its partitions.
+
+        That is ``RunConfig.partition_combine`` (:attr:`klip_tpe.reducer.PartitionedReducer.combine`) and,
+        when the run set it, ``partition_weighting``.  A resume adopts the checkpoint's, so a run keeps the
+        combination it began with.
+
+        Raises
+        ------
+        ValueError
+            If ``partition_combine`` is unknown.
+        """
+        if not isinstance(self.reducer, PartitionedReducer):
+            return
+        if self.cfg.partition_weighting:
             self.reducer.weighting = self.cfg.partition_weighting
+        mode = str(getattr(self.cfg, "partition_combine", "scalar") or "scalar").lower()
+        if mode not in COMBINE_MODES:
+            raise ValueError(f"partition_combine is one of {COMBINE_MODES}, not {mode!r}")
+        self.reducer.combine = mode
+        said = getattr(self, "_combine_said", None)
+        if mode != "coverage" and said != mode and len(self.reducer.partitions()) > 1:
+            self._combine_said = mode
+            self.log("  partitions: " + ("one weight each, as runs made before 2026-11-28 combine them"
+                                         if mode == "scalar" else
+                                         "each weighted at each pixel by its frames with data there over its "
+                                         "noise per frame") + f" (RunConfig.partition_combine {mode})")
 
     def _emit(self, event: str, *args) -> None:
         for cb in self.callbacks:
@@ -2681,7 +2721,9 @@ class Runner:
         res = self.reducer.reduce(ReductionRequest(cfg2.params, sources, k_scan, tag, fm_sources=fm_sources,
                                                    extras=extras))
         return EvalImages(res.image, None, None, None, res.meta, fm_image=getattr(res, "fm_image", None),
-                          nosub=getattr(res, "nosub", None), cadi=getattr(res, "cadi", None))
+                          nosub=getattr(res, "nosub", None), cadi=getattr(res, "cadi", None),
+                          counts=[getattr(res, "counts", None)], n_frames=[getattr(res, "n_frames", None)],
+                          frame_noise=[getattr(res, "frame_noise", None)])
 
     # -- KLIP-FM (A §9.1 / §9.3) -------------------------------------------------
     def _fm_pass(self, cfg: Config, zone: Tuple[float, float], contrast: float, tag: str,
@@ -3200,11 +3242,13 @@ class Runner:
         return num / np.where(den > 0, den, np.nan)
 
     def _pnkpick(self, stack: np.ndarray, weights: Optional[np.ndarray], sources: Sequence[Source],
-                 cstack: Optional[np.ndarray] = None) -> Tuple[List[int], Dict[str, Any]]:
+                 cstack: Optional[np.ndarray] = None, scan: Optional[EvalImages] = None,
+                 cscan: Optional[EvalImages] = None) -> Tuple[List[int], Dict[str, Any]]:
         """``near2m_pnkpick``: per-partition k over a ``(npart, nk, ny, nx)`` scan cube.
         Init = each partition's standalone argmax, then two passes of greedy coordinate
         ascent on the combined image's median raw metric.  Returns 1-based k per
-        partition and the S/N-vs-k curves."""
+        partition and the S/N-vs-k curves.  With ``scan`` (and ``cscan``), each partition
+        takes its weight at each pixel at its k (:meth:`EvalImages.partition_weights`)."""
         npart, nk = stack.shape[:2]
         w = np.ones(npart) if weights is None else np.asarray(weights, float)
 
@@ -3221,15 +3265,20 @@ class Runner:
                 snrk[j, k] = med(stack[j, k], None if cstack is None else cstack[j, k])
             kk.append(int(np.nanargmax(snrk[j])) if np.any(np.isfinite(snrk[j])) else nk // 2)
 
-        def comb(kidx, cube):
-            return self._nanmean_stack(np.stack([cube[j, kidx[j]] for j in range(npart)]), w)
+        def comb(kidx, cube, ev=None):
+            imgs = np.stack([cube[j, kidx[j]] for j in range(npart)])
+            if ev is None or ev.weight_maps is None:
+                return self._nanmean_stack(imgs, w)
+            from .reducer import combine_stack
+            return combine_stack(imgs, np.stack([np.broadcast_to(np.asarray(ev.partition_weights(j, kidx[j]), float),
+                                                                 imgs.shape[1:]) for j in range(npart)]))
 
         for _ in range(2):
             for j in range(npart):
                 bk, bs = kk[j], -np.inf
                 for k in range(nk):
                     kk[j] = k
-                    s = med(comb(kk, stack), None if cstack is None else comb(kk, cstack))
+                    s = med(comb(kk, stack, scan), None if cstack is None else comb(kk, cstack, cscan))
                     if np.isfinite(s) and s > bs:
                         bs, bk = s, k
                 kk[j] = bk
@@ -3254,7 +3303,8 @@ class Runner:
         stack = scan.stack
         if (self.cfg.k_mode == "scan" and stack is not None and stack.ndim == 4 and stack.shape[0] >= 1
                 and scan.partitions is not None):
-            kk, extra = self._pnkpick(stack, scan.weights, sources, None if cscan is None else cscan.stack)
+            kk, extra = self._pnkpick(stack, scan.weights, sources, None if cscan is None else cscan.stack,
+                                      scan=scan, cscan=cscan)
             kmap = {str(p): int(k) for p, k in zip(scan.partitions, kk)}
             cfg = self._with_k_map(cfg, kmap)
             k_used: Any = {str(p): kmap[str(p)] for p in cfg.selected if str(p) in kmap}
@@ -6538,7 +6588,8 @@ class Runner:
             ids = [str(p) for p in (ev_c.partitions or list(range(stack.shape[0])))]
             rows, maps = verify_candidates(stack, ids, list(known), self.fwhm, self.pxscale, known=known,
                                            injected=(istack, src), n_boot=int(self.cfg.verify_n_boot), rng=rng,
-                                           weights=ev_c.weights, angle_convention=self.reducer.angle_convention,
+                                           weights=ev_c.weights if getattr(ev_c, "weight_maps", None) is None
+                                           else ev_c.weight_maps, angle_convention=self.reducer.angle_convention,
                                            excl_fwhm=self._excl_fwhm(), return_maps=True,
                                            combined=ev_c.image, combined_inj=ev_i.image,
                                            path_a="the annulus' combined image (best_clean.fits, injected best_inj.fits)",
@@ -8049,6 +8100,7 @@ class Runner:
         self._install_rotation(from_checkpoint=True)
         self._install_eig_cut()
         self._install_ee_aperture()
+        self._install_partition_combine()
         self.space = SearchSpace.from_dict(
             st["space"], project=project if project is not None else getattr(self.space, "project", None))
         self.rng.bit_generator.state = st["rng_state"]

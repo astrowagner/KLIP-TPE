@@ -900,6 +900,45 @@ detector in the target but on it in some references kept minus the model, and th
 noise apertures that were partly off the data stayed in with their zeros.  Here none of that
 happens.
 
+### The partitions combined pixel by pixel (`--partition-combine`)
+
+Since 2026-11-28 (a user's note of 2026-11-27) a new run combines its partitions' images with a
+weight per partition and pixel (`RunConfig.partition_combine = "coverage"`).  Partition p weighs
+`n_p(x) / N_p` at pixel x, the fraction of its residual frames that hold data there, times its own
+weight (`--weighting`, equal by default).  With one weight per partition, as before, a partition's
+image entered at full weight where only a few of its frames reach, its coverage edge, and on NOMIC's
+Procyon_3 and 4 every partition's edge drew a bright or dark line across the combined image.
+
+- **What counts.**  A residual frame has data at a pixel when its residuals, turned north up as the
+  derotation turns them, cover the pixel's whole bilinear stencil (`klip.residual_counts`, a turned
+  mask of at least 1 - 1e-3).  The frame's own NaN count, and so do the pixels a turn brings in from
+  outside the frame and what the masked KLIP fit leaves out.  The edge of the reduction zone does not
+  count, and a target KLIP drops is not among the frames.
+- **Frames without NaN combine as before**, to the bit, wherever every turn keeps the pixel inside
+  the frame.  Where a zone reaches past the frame's inscribed circle, the corners a turn brings in
+  count as frames without data, as NaN do.
+- **`--partition-combine inverse_variance`** weighs partition p by `n_p(x) / s_p^2`, its frames with
+  data over its noise per frame, 1.4826 times the median absolute deviation of its derotated
+  residual frames where all of them hold data (`klip.residual_noise`).  It also weights partitions
+  without NaN, by their frames and noise.  On the note's Procyon run, with its other changes, both
+  rules brought the median 5 sigma contrast to 0.63 of the run's, and inverse variance was the deeper
+  in every coverage group (0.83 against 0.87 where at least 0.75 of the frames hold data, 0.47
+  against 0.54 from 0.4 to 0.75, 0.65 against 0.68 below 0.4).  The IDL predecessor rejected it
+  for its nights (`near2m_pnweights`): an over-subtracted night is quiet and keeps little of a
+  source, so 1/sigma^2 lets the weakest night dominate, which a search over each night's k reaches
+  often.  So it is not the default.  Each pass, clean or injected, weighs by its own noise, so the
+  combination does not depend on which pass finishes first.  The note's prototype took the clean
+  pass' noise for the injected one and found the S/N within 0.1 % either way.
+- **`--partition-combine scalar`** keeps one weight per partition, as runs made before
+  2026-11-28 combine them.  A run keeps the combination it began with on a resume, and
+  `--from-idl-setup` takes `scalar`, as the IDL predecessor did.
+- **The rest of the run follows.**  The KLIP-FM images take the science frames' weights, the
+  per-partition k of `--k-mode scan` combines the partitions with their weights at each k, and the
+  verify's subsets of nights and night-STIM map take each night's map
+  (`EvalImages.weight_maps`).  The reference images without KLIP (`nosub`, `cadi`) keep one weight
+  per partition.  A backend that does not count its frames, such as pyKLIP's or VIP's, combines with
+  one weight each, and the log says so once.
+
 ## A finished run's winners on other frames (`klip-tpe rereduce`)
 
 `klip-tpe rereduce --run-dir RUN` reduces each annulus' winning configuration again and

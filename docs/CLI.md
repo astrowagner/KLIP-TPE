@@ -46,8 +46,9 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--gpu-share GPU_SHARE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                        [--weighting {equal,sqrt_texp}] [--fast]
-                        [--klip-gram {target,zone}] [--no-library]
+                        [--weighting {equal,sqrt_texp}]
+                        [--partition-combine {coverage,inverse_variance,scalar}]
+                        [--fast] [--klip-gram {target,zone}] [--no-library]
                         [--no-clean-subtract] [--ladder-pair]
                         [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                         [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -178,6 +179,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -781,8 +795,9 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--gpu-share GPU_SHARE]
                      [--gpu-adapt-every GPU_ADAPT_EVERY]
                      [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                     [--weighting {equal,sqrt_texp}] [--fast]
-                     [--klip-gram {target,zone}] [--no-library]
+                     [--weighting {equal,sqrt_texp}]
+                     [--partition-combine {coverage,inverse_variance,scalar}]
+                     [--fast] [--klip-gram {target,zone}] [--no-library]
                      [--no-clean-subtract] [--ladder-pair]
                      [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                      [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -909,6 +924,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -1512,8 +1540,9 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--gpu-share GPU_SHARE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                       [--weighting {equal,sqrt_texp}] [--fast]
-                       [--klip-gram {target,zone}] [--no-library]
+                       [--weighting {equal,sqrt_texp}]
+                       [--partition-combine {coverage,inverse_variance,scalar}]
+                       [--fast] [--klip-gram {target,zone}] [--no-library]
                        [--no-clean-subtract] [--ladder-pair]
                        [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                        [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -1596,6 +1625,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -1876,8 +1918,9 @@ usage: klip-tpe extend [-h] [--instrument {near,nomic,generic,ales}]
                        [--gpu-share GPU_SHARE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                       [--weighting {equal,sqrt_texp}] [--fast]
-                       [--klip-gram {target,zone}] [--no-library]
+                       [--weighting {equal,sqrt_texp}]
+                       [--partition-combine {coverage,inverse_variance,scalar}]
+                       [--fast] [--klip-gram {target,zone}] [--no-library]
                        [--no-clean-subtract] [--ladder-pair]
                        [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                        [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -1956,6 +1999,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2231,8 +2287,9 @@ usage: klip-tpe fit-chain [-h] [--instrument {near,nomic,generic,ales}]
                           [--gpu-adapt-every GPU_ADAPT_EVERY]
                           [--gpu-workers GPU_WORKERS]
                           [--gpu-device GPU_DEVICE]
-                          [--weighting {equal,sqrt_texp}] [--fast]
-                          [--klip-gram {target,zone}] [--no-library]
+                          [--weighting {equal,sqrt_texp}]
+                          [--partition-combine {coverage,inverse_variance,scalar}]
+                          [--fast] [--klip-gram {target,zone}] [--no-library]
                           [--no-clean-subtract] [--ladder-pair]
                           [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                           [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -2315,6 +2372,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -2614,8 +2684,9 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--gpu-share GPU_SHARE]
                          [--gpu-adapt-every GPU_ADAPT_EVERY]
                          [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                         [--weighting {equal,sqrt_texp}] [--fast]
-                         [--klip-gram {target,zone}] [--no-library]
+                         [--weighting {equal,sqrt_texp}]
+                         [--partition-combine {coverage,inverse_variance,scalar}]
+                         [--fast] [--klip-gram {target,zone}] [--no-library]
                          [--no-clean-subtract] [--ladder-pair]
                          [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                          [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -2700,6 +2771,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -3027,8 +3111,9 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--gpu-share GPU_SHARE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                        [--weighting {equal,sqrt_texp}] [--fast]
-                        [--klip-gram {target,zone}] [--no-library]
+                        [--weighting {equal,sqrt_texp}]
+                        [--partition-combine {coverage,inverse_variance,scalar}]
+                        [--fast] [--klip-gram {target,zone}] [--no-library]
                         [--no-clean-subtract] [--ladder-pair]
                         [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                         [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -3117,6 +3202,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -3459,8 +3557,9 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--gpu-share GPU_SHARE]
                       [--gpu-adapt-every GPU_ADAPT_EVERY]
                       [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                      [--weighting {equal,sqrt_texp}] [--fast]
-                      [--klip-gram {target,zone}] [--no-library]
+                      [--weighting {equal,sqrt_texp}]
+                      [--partition-combine {coverage,inverse_variance,scalar}]
+                      [--fast] [--klip-gram {target,zone}] [--no-library]
                       [--no-clean-subtract] [--ladder-pair]
                       [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                       [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -3548,6 +3647,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -3884,8 +3996,9 @@ usage: klip-tpe extract [-h] [--instrument {near,nomic,generic,ales}]
                         [--gpu-share GPU_SHARE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                        [--weighting {equal,sqrt_texp}] [--fast]
-                        [--klip-gram {target,zone}] [--no-library]
+                        [--weighting {equal,sqrt_texp}]
+                        [--partition-combine {coverage,inverse_variance,scalar}]
+                        [--fast] [--klip-gram {target,zone}] [--no-library]
                         [--no-clean-subtract] [--ladder-pair]
                         [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                         [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -3976,6 +4089,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -4322,8 +4448,9 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--gpu-share GPU_SHARE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                       [--weighting {equal,sqrt_texp}] [--fast]
-                       [--klip-gram {target,zone}] [--no-library]
+                       [--weighting {equal,sqrt_texp}]
+                       [--partition-combine {coverage,inverse_variance,scalar}]
+                       [--fast] [--klip-gram {target,zone}] [--no-library]
                        [--no-clean-subtract] [--ladder-pair]
                        [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                        [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -4405,6 +4532,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -4690,8 +4830,9 @@ usage: klip-tpe replay [-h] [--instrument {near,nomic,generic,ales}]
                        [--gpu-share GPU_SHARE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                       [--weighting {equal,sqrt_texp}] [--fast]
-                       [--klip-gram {target,zone}] [--no-library]
+                       [--weighting {equal,sqrt_texp}]
+                       [--partition-combine {coverage,inverse_variance,scalar}]
+                       [--fast] [--klip-gram {target,zone}] [--no-library]
                        [--no-clean-subtract] [--ladder-pair]
                        [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                        [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -4773,6 +4914,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference
@@ -5051,8 +5205,9 @@ usage: klip-tpe compare [-h] [--instrument {near,nomic,generic,ales}]
                         [--gpu-share GPU_SHARE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
-                        [--weighting {equal,sqrt_texp}] [--fast]
-                        [--klip-gram {target,zone}] [--no-library]
+                        [--weighting {equal,sqrt_texp}]
+                        [--partition-combine {coverage,inverse_variance,scalar}]
+                        [--fast] [--klip-gram {target,zone}] [--no-library]
                         [--no-clean-subtract] [--ladder-pair]
                         [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
                         [--bin-min N] [--bin-max N] [--known RHO PA]
@@ -5139,6 +5294,19 @@ options:
                         CUDA_VISIBLE_DEVICES, which is then recorded, so a
                         resume keeps the card
   --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its own
   --fast                single-basis KLIP (angsep/anglemax not searched)
   --klip-gram {target,zone}
                         how the per-target KLIP forms each target's reference

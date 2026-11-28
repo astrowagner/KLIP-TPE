@@ -585,6 +585,88 @@ def rotate(be: Backend, imgs_dev, angles_deg: np.ndarray, cval: float, validity:
     return out
 
 
+def residual_counts(be: Backend, res_dev, angles_deg: np.ndarray, zone: np.ndarray) -> Tuple[Optional[np.ndarray], int]:
+    """Count the residual frames with data at each pixel of the north-up image, as ``klip.residual_counts`` does.
+
+    Parameters
+    ----------
+    be : Backend
+        The backend.
+    res_dev : array, shape (M, ny, nx)
+        The residual frames, as they are derotated.
+    angles_deg : ndarray, shape (M,)
+        Each frame's derotation angle, true north included, in degrees.
+    zone : ndarray of bool, shape (ny, nx)
+        The reduction zone.
+
+    Returns
+    -------
+    counts : ndarray or None
+        Number of frames with data at each pixel, on the host, in float32, or None when every pixel
+        of the image has every frame.
+    n_frames : int
+        Number of frames with a finite pixel.
+    """
+    from klip_tpe.klip import MASK_ON, _centred_grid
+    xp = be.xp
+    M, ny, nx = res_dev.shape
+    fin = xp.isfinite(res_dev)
+    frames = np.flatnonzero(be.asnumpy(fin.reshape(M, -1).any(axis=1)))
+    zone = np.asarray(zone, bool)
+    zd = xp.asarray(zone)
+    holes = be.asnumpy((~fin & zd[None]).reshape(M, -1).any(axis=1))[frames]
+    if zone.any():
+        dx, dy = _centred_grid(ny, nx)
+        reach = float(np.hypot(dx, dy)[zone].max()) + 1.5
+    else:
+        reach = 0.0
+    inside = reach <= 0.5 * (min(nx, ny) - 1)
+    if not holes.any() and inside:
+        return None, int(frames.size)
+    ang = np.asarray(angles_deg, float)
+    counts = xp.zeros((ny, nx), xp.float64)
+    for sel, masks in ((frames[holes], True), (frames[~holes], False)):
+        if not sel.size:
+            continue
+        if not masks and inside:
+            counts += float(sel.size)
+            continue
+        for lo in range(0, sel.size, ROTATE_CHUNK):
+            part = sel[lo:lo + ROTATE_CHUNK]
+            m = (fin[xp.asarray(part)] | ~zd[None]).astype(xp.float64) if masks else \
+                xp.ones((part.size, ny, nx), xp.float64)
+            counts += (rotate(be, m, ang[part], cval=0.0, validity=False) >= MASK_ON).sum(axis=0)
+    return be.asnumpy(counts).astype(np.float32), int(frames.size)
+
+
+def residual_noise(be: Backend, dr_dev) -> float:
+    """Return the noise per frame of derotated residual frames, as ``klip.residual_noise`` does.
+
+    Parameters
+    ----------
+    be : Backend
+        The backend.
+    dr_dev : array, shape (M, ny, nx)
+        The derotated residual frames.
+
+    Returns
+    -------
+    sigma : float
+        1.4826 times the median absolute deviation, NaN with fewer than 10 values.
+    """
+    from klip_tpe.klip import NOISE_VALUES
+    xp = be.xp
+    fin = xp.isfinite(dr_dev)
+    allfin = fin.all(axis=0)
+    v = dr_dev[:, allfin].ravel() if bool(allfin.any()) else dr_dev[fin]
+    if int(v.size) > NOISE_VALUES:
+        v = v[::int(np.ceil(int(v.size) / float(NOISE_VALUES)))]
+    if int(v.size) < 10:
+        return float("nan")
+    v = v.astype(xp.float64)
+    return float(1.4826 * xp.median(xp.abs(v - xp.median(v))))
+
+
 def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray):
     """Combine one derotated cube with noise weights on the device, as ``nw_ang_comb`` does.
 

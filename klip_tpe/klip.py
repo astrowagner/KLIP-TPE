@@ -1111,6 +1111,161 @@ def coverage_map(cube: np.ndarray, angles: np.ndarray, truenorth=0.0, threads: i
     return (part.sum(axis=0) / float(idx.size)).astype(np.float32)
 
 
+#: The least fraction of a turned mask's bilinear stencil a frame must hold for it to count as having
+#: data at a pixel (:func:`residual_counts`, :func:`nw_ang_comb`), after a user's note of 2026-11-27
+MASK_ON = 1.0 - 1e-3
+
+
+def turn_mask(mask: np.ndarray, angle_deg: float) -> np.ndarray:
+    """Turn a frame's data mask counter-clockwise about the star, as :func:`rotate_ccw` turns its frame.
+
+    The turn is bilinear, and pixels whose sample falls outside the frame take 0.  It always goes
+    through scipy, whatever :func:`rotation_backend` says, so the CPU and the card
+    (:func:`klip_tpe.klip_gpu.rotate`) count the same frames at every pixel.
+
+    Parameters
+    ----------
+    mask : ndarray of bool or float, shape (ny, nx)
+        The mask, 1 or True where the frame holds data.
+    angle_deg : float
+        Rotation angle, counter-clockwise, in degrees.  0 returns the mask as float.
+
+    Returns
+    -------
+    turned : ndarray, shape (ny, nx)
+        The turned mask, from 0 to 1, in float64.  A pixel counts as covered where it is at least
+        :data:`MASK_ON`.
+    """
+    m = np.asarray(mask, float)
+    if angle_deg == 0.0:
+        return m.copy()
+    ny, nx = m.shape
+    a = np.deg2rad(angle_deg)
+    xs, ys = _rotation_coords(ny, nx, np.cos(a), np.sin(a))
+    out = ndimage.map_coordinates(m, [ys, xs], order=1, mode="constant", cval=0.0)
+    out[~((xs >= 0) & (xs <= nx - 1) & (ys >= 0) & (ys <= ny - 1))] = 0.0
+    return out
+
+
+def residual_counts(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Optional[np.ndarray] = None,
+                    threads: int = 1) -> Tuple[Optional[np.ndarray], int]:
+    """Count the residual frames that hold data at each pixel of the north-up image.
+
+    A frame holds data at a pixel when its residuals, turned north up as :func:`derotate` turns them,
+    cover the pixel's whole bilinear stencil (:func:`turn_mask`, :data:`MASK_ON`).  The residuals'
+    NaN inside the reduction zone count, which are the frame's own NaN and what the masked KLIP fit
+    leaves out, and so does the part of the frame a turn brings in from outside it.  The zone's own
+    edge does not count, so frames without NaN in the zone hold data across it and on the pixel
+    around it.  A frame without a finite pixel, such as a target dropped for too few references,
+    counts nowhere and is not among the frames.
+
+    Parameters
+    ----------
+    res : ndarray, shape (n, ny, nx)
+        The residual frames, as they are derotated, NaN outside the zone.
+    angles : ndarray, shape (n,)
+        Parallactic angle of each frame, in degrees.
+    truenorth : float or ndarray, default 0.0
+        True-north offset added to each frame's angle, in degrees.  One value, or one per frame.
+    zone : ndarray of bool or None, default None
+        The reduction zone, True inside, in the frames' geometry.  None counts every NaN.
+    threads : int, default 1
+        Number of threads the frames are spread over.
+
+    Returns
+    -------
+    counts : ndarray or None
+        Number of frames with data at each pixel, shape (ny, nx), in float32.  None when every frame
+        holds data over the whole zone and every turn keeps the zone and a pixel around it inside the
+        frame, so that each pixel the image has counts every frame.
+    n_frames : int
+        Number of frames with a finite pixel.
+
+    Notes
+    -----
+    It gives the partitions' coverage weights and expected noise (:func:`klip_tpe.reducer.pixel_weights`),
+    after a user's note of 2026-11-27.
+    """
+    res = np.asarray(res)
+    n, ny, nx = res.shape
+    fin = np.isfinite(res)
+    has = fin.reshape(n, -1).any(axis=1)
+    frames = np.flatnonzero(has)
+    if zone is None:
+        zone = np.ones((ny, nx), bool)
+    zone = np.asarray(zone, bool)
+    holes = (~fin[frames] & zone[None]).reshape(frames.size, -1).any(axis=1)
+    per = np.ndim(truenorth) > 0
+    tn = np.asarray(truenorth, float).ravel() if per else None
+    if per and tn.shape[0] != n:
+        raise ValueError(f"residual_counts: {tn.shape[0]} true-north values for {n} frames")
+    ang = np.asarray(angles, float) + (tn if per else float(truenorth))
+    if zone.any():
+        dx, dy = _centred_grid(ny, nx)
+        reach = float(np.hypot(dx, dy)[zone].max()) + 1.5
+    else:
+        reach = 0.0
+    inside = reach <= 0.5 * (min(nx, ny) - 1)
+    if not holes.any() and inside:
+        return None, int(frames.size)
+    blocks = frame_blocks(frames.size, threads)
+    part = np.zeros((max(len(blocks), 1), ny, nx), np.float32)
+    slot = {b: k for k, b in enumerate(blocks)}
+    ones = np.ones((ny, nx))
+
+    def block(lo, hi):
+        acc = part[slot[(lo, hi)]]
+        for j in range(lo, hi):
+            t = int(frames[j])
+            m = (fin[t] | ~zone) if holes[j] else ones
+            if not holes[j] and inside:
+                acc += 1.0
+                continue
+            acc += turn_mask(m, float(ang[t])) >= MASK_ON
+    run_blocks(block, blocks, threads)
+    return part.sum(axis=0).astype(np.float32), int(frames.size)
+
+
+#: Most values :func:`residual_noise` takes its median from, spread evenly over the frames and pixels
+NOISE_VALUES = 1 << 20
+
+
+def residual_noise(dr: np.ndarray, max_values: int = NOISE_VALUES) -> float:
+    """Return a partition's noise per frame, from its derotated residual frames.
+
+    It is 1.4826 times the median absolute deviation of the frames' values at the pixels where every
+    frame holds data, or at every finite value when no pixel has all of them.  A sample of at most
+    ``max_values`` values, taken at a fixed stride, gives the median.
+
+    Parameters
+    ----------
+    dr : ndarray, shape (n, ny, nx)
+        The derotated residual frames.
+    max_values : int, default NOISE_VALUES
+        Most values the median is taken from.
+
+    Returns
+    -------
+    sigma : float
+        The noise per frame, NaN with fewer than 10 values.
+
+    Notes
+    -----
+    It gives the inverse-variance partition weights and the expected noise
+    (:func:`klip_tpe.reducer.pixel_weights`), after a user's note of 2026-11-27.
+    """
+    dr = np.asarray(dr)
+    fin = np.isfinite(dr)
+    allfin = fin.all(axis=0)
+    v = dr[:, allfin].ravel() if allfin.any() else dr[fin]
+    if v.size > max_values:
+        v = v[::int(np.ceil(v.size / float(max_values)))]
+    if v.size < 10:
+        return float("nan")
+    v = v.astype(np.float64)
+    return float(1.4826 * np.median(np.abs(v - np.median(v))))
+
+
 # ----------------------------------------------------------------------------
 # noise-weighted ADI combination (nw_ang_comb.pro)
 # ----------------------------------------------------------------------------

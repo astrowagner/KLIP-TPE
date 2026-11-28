@@ -31,7 +31,7 @@ from .injection import (InjectionModel, _check_float32_headroom, add_crop, cube_
 from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_by_groups, bin_frames,
                    bin_groups, bin_values, bins_with_data, coverage_map, derotate, destripe, frame_blocks,
                    frame_selection_mask, group_bounds, group_mean, highpass_stack, klip_annular, nw_ang_comb,
-                   run_blocks)
+                   residual_counts, residual_noise, run_blocks, zone_indices)
 from .metrics import Source
 from .space import Config
 
@@ -243,6 +243,15 @@ class ReductionResult:
         Derotated median stack without PSF subtraction, of the clean pass with ``extras``.
     cadi : ndarray or None, default None
         Classical ADI reference image of the injected pass with ``extras``.
+    counts : ndarray or None, default None
+        Number of residual frames with data at each pixel, shape (ny, nx)
+        (:func:`klip_tpe.klip.residual_counts`), the same for every number of KL modes.  None when every
+        pixel of the image has all ``n_frames``, or when the backend does not count.
+    n_frames : int or None, default None
+        Number of residual frames with data, None when the backend does not count.
+    frame_noise : float or ndarray or None, default None
+        Noise per residual frame (:func:`klip_tpe.klip.residual_noise`), one per number of KL modes with
+        ``k_scan``, None when the backend does not measure it.
     """
     image: np.ndarray                # (ny, nx) or (nk, ny, nx) when k_scan
     weight: float = 1.0
@@ -250,6 +259,9 @@ class ReductionResult:
     fm_image: Optional[np.ndarray] = None    # KLIP-FM forward-modeled planet response (ny, nx)
     nosub: Optional[np.ndarray] = None       # derotate + median stack, no PSF subtraction (clean pass, extras=True)
     cadi: Optional[np.ndarray] = None        # classical ADI reference (injected pass, extras=True)
+    counts: Optional[np.ndarray] = None      # residual frames with data per pixel (None: all of them everywhere)
+    n_frames: Optional[int] = None           # residual frames with data
+    frame_noise: Any = None                  # noise per residual frame (one per k with k_scan)
 
 
 class Reducer:
@@ -2587,13 +2599,16 @@ class KLIPReducer(Reducer):
                                        np.float32)
         if self.mask_fn is not None:
             img = np.stack([self.mask_fn(im) for im in img]) if req.k_scan else self.mask_fn(img)
+        # the residual frames with data per pixel and their noise (a backend's own _subtract may not count)
+        counts, n_frames, noise = info.pop("_counts", None), info.pop("_n_frames", None), info.pop("_frame_noise", None)
         meta.update(info)
         if adi_point is not None:
             meta["library_as_adi"] = True
         meta.update(n_kept=int(keep.sum()), n_binned=int(bcube.shape[0]), inrad=inrad, outrad=outrad,
                     params=p, tag=req.tag)
         return ReductionResult(np.asarray(img, np.float32), self.partition_weight(), meta,
-                               fm_image=fm_img, nosub=nosub, cadi=cadi)
+                               fm_image=fm_img, nosub=nosub, cadi=cadi, counts=counts, n_frames=n_frames,
+                               frame_noise=noise)
 
     def _library_at_adi_point(self, p: Dict[str, Any], n_binned: int) -> Optional[Dict[str, int]]:
         """Return a searched library's counts when they leave only the rotating sequence itself.
@@ -2700,10 +2715,11 @@ class KLIPReducer(Reducer):
         dnorth = self.truenorth if north is None else np.asarray(north, float)
         wang = bang if north is None else np.asarray(bang, float) + (dnorth - self.truenorth)
 
+        def _hp(rc: np.ndarray) -> np.ndarray:
+            return highpass_stack(rc, filt, nan_aware=True, threads=nth) if post_hp else rc
+
         def _post(rc: np.ndarray) -> np.ndarray:
-            if post_hp:
-                rc = highpass_stack(rc, filt, nan_aware=True, threads=nth)
-            return derotate(rc, bang, dnorth, threads=nth)
+            return derotate(_hp(rc), bang, dnorth, threads=nth)
 
         def _combine(dr: np.ndarray, ref: Optional[np.ndarray] = None) -> np.ndarray:
             if ct == "median":
@@ -2712,15 +2728,32 @@ class KLIPReducer(Reducer):
                 return np.nanmean(dr, axis=0)
             return nw_ang_comb(dr, wang, ref_cube=ref, threads=nth)
 
+        # the residual frames with data at each pixel and their noise per frame, which the partitions'
+        # per-pixel weights and the expected noise take (a user's note of 2026-11-27)
+        zone = np.zeros(bcube.shape[1:], bool)
+        zone.reshape(-1)[zone_indices(bcube.shape[1:], kp.inrad, kp.outrad, 0.0, 360.0, kp.zone_center,
+                                      kp.zone_angles)] = True
         fm_img = None
         if req.k_scan:
-            img = np.stack([_combine(_post(res[kk])) for kk in range(res.shape[0])])
+            first = _hp(res[0])
+            counts, n_frames = residual_counts(first, bang, dnorth, zone=zone, threads=nth)
+            imgs, noise = [], []
+            for kk in range(res.shape[0]):
+                dr = derotate(first, bang, dnorth, threads=nth) if kk == 0 else _post(res[kk])
+                imgs.append(_combine(dr))
+                noise.append(residual_noise(dr))
+            img = np.stack(imgs)
+            noise = np.asarray(noise, float)
         else:
-            dr = _post(res)
+            rc = _hp(res)
+            counts, n_frames = residual_counts(rc, bang, dnorth, zone=zone, threads=nth)
+            dr = derotate(rc, bang, dnorth, threads=nth)
             img = _combine(dr)
+            noise = residual_noise(dr)
             if fm_res is not None:
                 # FM frames post-processed like the data, combined with the SCIENCE weights (nw_ang_comb_ref)
                 fm_img = np.asarray(_combine(_post(fm_res), ref=dr), np.float32)
+        info["_counts"], info["_n_frames"], info["_frame_noise"] = counts, n_frames, noise
         return img, fm_img, info
 
     def describe(self) -> Dict[str, Any]:
@@ -2786,6 +2819,18 @@ class EvalImages:
         The combined reference image without subtraction, of the clean pass with ``extras``.
     cadi : ndarray or None, default None
         The combined classical-ADI reference image, of the injected pass with ``extras``.
+    weight_maps : ndarray or None, default None
+        The partitions' weights at each pixel (:func:`pixel_weights`), which broadcast against
+        :attr:`stack`, or None when the combination took :attr:`weights`.
+    counts : list of ndarray or None, default None
+        Each partition's residual frames with data at each pixel (:attr:`ReductionResult.counts`), or
+        the one image's for a reducer without partitions.
+    n_frames : list of int or None, default None
+        Each partition's residual frames with data.
+    frame_noise : list or None, default None
+        Each partition's noise per residual frame.
+    combine : str, default "scalar"
+        How the partitions were combined (:data:`COMBINE_MODES`).
     """
 
     image: np.ndarray                              # combined injected (or clean) image
@@ -2797,6 +2842,33 @@ class EvalImages:
     fm_stack: Optional[np.ndarray] = None          # (npart, ny, nx) per-partition FM images
     nosub: Optional[np.ndarray] = None             # extras: combined no-subtraction reference (clean pass)
     cadi: Optional[np.ndarray] = None              # extras: combined classical-ADI reference (injected pass)
+    weight_maps: Optional[np.ndarray] = None       # per-pixel partition weights (pixel_weights), None: ``weights``
+    counts: Optional[List[Optional[np.ndarray]]] = None    # each partition's (or the image's) frames with data
+    n_frames: Optional[List[Optional[int]]] = None         # each partition's frames with data
+    frame_noise: Optional[List[Any]] = None                # each partition's noise per frame
+    combine: str = "scalar"                        # how the partitions were combined (COMBINE_MODES)
+
+    def partition_weights(self, j: int, k: Optional[int] = None) -> Any:
+        """Return one partition's weight in the combination, a number or a map.
+
+        Parameters
+        ----------
+        j : int
+            Index of the partition in :attr:`stack`.
+        k : int or None, default None
+            Index of the number of KL modes, for a scan.
+
+        Returns
+        -------
+        weight : float or ndarray
+            The partition's weight, a map of shape (ny, nx) under per-pixel weights.
+        """
+        if self.weight_maps is None:
+            return 1.0 if self.weights is None else float(np.asarray(self.weights, float)[j])
+        w = np.asarray(self.weight_maps)[j]
+        if w.ndim == 3:                                     # a scan's: one plane per number of KL modes
+            w = w[0 if (k is None or w.shape[0] == 1) else k]
+        return w
 
 
 def combine_stack(stack: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -2806,25 +2878,116 @@ def combine_stack(stack: np.ndarray, weights: np.ndarray) -> np.ndarray:
     ----------
     stack : ndarray, shape (m, ...)
         The m images.
-    weights : ndarray, shape (m,)
-        Weight of each image.
+    weights : ndarray, shape (m,) or (m, ...)
+        Weight of each image, one number each, or an array per image that broadcasts against it, such
+        as a map per image (:func:`pixel_weights`).
 
     Returns
     -------
     mean : ndarray
-        The weighted mean of the finite values, NaN where none is finite.
+        The weighted mean of the finite values, NaN where none is finite or their weights are 0.
 
     Notes
     -----
-    It does what ``near2m_avg`` and ``near2m_pncombine`` do in the IDL predecessor.
+    It does what ``near2m_avg`` and ``near2m_pncombine`` do in the IDL predecessor.  Weights per pixel
+    date from 2026-11-28 (a user's note of 2026-11-27).
     """
     stack = np.asarray(stack, float)
-    w = np.asarray(weights, float).reshape((-1,) + (1,) * (stack.ndim - 1))
+    w = np.asarray(weights, float)
+    if w.ndim <= 1:
+        w = w.reshape((-1,) + (1,) * (stack.ndim - 1))
+    elif w.ndim < stack.ndim:
+        w = w.reshape(w.shape[:1] + (1,) * (stack.ndim - w.ndim) + w.shape[1:])
     fin = np.isfinite(stack)
     num = np.nansum(np.where(fin, stack, 0.0) * w, axis=0)
     den = np.sum(fin * w, axis=0)
     out = num / np.where(den > 0, den, np.nan)
     return out
+
+
+#: How :class:`PartitionedReducer` combines its partitions' images (:func:`pixel_weights`,
+#: ``RunConfig.partition_combine``)
+COMBINE_MODES = ("coverage", "inverse_variance", "scalar")
+
+
+def pixel_weights(mode: str, scalar: Sequence[float], counts: Sequence[Optional[np.ndarray]],
+                  n_frames: Sequence[Optional[int]], noise: Sequence[Any],
+                  shape: Tuple[int, ...]) -> Optional[np.ndarray]:
+    """Return the partitions' weights at each pixel of their combination.
+
+    Partition p weighs ``n_p(x) / N_p`` at pixel x under ``"coverage"``, the fraction of its residual
+    frames with data there, and ``n_p(x) / s_p^2`` under ``"inverse_variance"``, with ``s_p`` its noise
+    per frame, each times its ``scalar`` weight (equal, or ``sqrt_texp``).
+
+    Parameters
+    ----------
+    mode : {"coverage", "inverse_variance", "scalar"}
+        The combination.
+    scalar : sequence of float
+        Each partition's own weight (:meth:`PartitionedReducer.partition_weight`).
+    counts : sequence of ndarray or None
+        Each partition's frames with data at each pixel (:attr:`ReductionResult.counts`), None where it
+        has all its frames everywhere.
+    n_frames : sequence of int or None
+        Each partition's frames with data (:attr:`ReductionResult.n_frames`).
+    noise : sequence of float or ndarray
+        Each partition's noise per frame, one per number of KL modes in a scan
+        (:attr:`ReductionResult.frame_noise`).
+    shape : tuple of int
+        Shape of the stack, ``(m, ny, nx)`` or ``(m, nk, ny, nx)``.
+
+    Returns
+    -------
+    weights : ndarray or None
+        The weights, which broadcast against the stack: shape ``(m, ny, nx)`` (``(m, 1, ny, nx)`` for a
+        scan) under ``"coverage"``, and ``(m, ny, nx)`` or ``(m, nk, ny, nx)`` under
+        ``"inverse_variance"``, or ``(m, 1, 1)`` or ``(m, nk, 1, 1)`` when every partition has all its
+        frames everywhere.  None when they are the scalar ones: under ``"scalar"``, under ``"coverage"``
+        when every partition has all its frames everywhere, and when a partition did not count its
+        frames or measure its noise.
+
+    Notes
+    -----
+    After a user's note of 2026-11-27.  One weight per partition draws lines along each partition's
+    coverage edge in frames that hold NaN, where its image comes from a few frames and enters at full
+    weight.  Inverse-variance weights also weight partitions without NaN, by their frames and noise,
+    and up-weight an over-subtracted partition, which is quiet and keeps little of a source, as the
+    IDL predecessor's ``near2m_pnweights`` warns.  So ``"coverage"`` is the default.
+    """
+    mode = str(mode or "scalar").lower()
+    if mode not in COMBINE_MODES:
+        raise ValueError(f"partition_combine is one of {COMBINE_MODES}, not {mode!r}")
+    m = len(scalar)
+    if mode == "scalar" or m == 0 or any(n is None or int(n) <= 0 for n in n_frames):
+        return None
+    full = all(c is None for c in counts)
+    if mode == "coverage" and full:
+        return None
+    scan = len(shape) == 4
+    ny, nx = shape[-2:]
+    nk = int(shape[1]) if scan else 1
+    if mode == "coverage":
+        w = np.stack([(np.ones((ny, nx)) if c is None else np.asarray(c, float) / float(n))
+                      for c, n in zip(counts, n_frames)])
+        w *= np.asarray(scalar, float)[:, None, None]
+        return w[:, None] if scan else w
+    # inverse variance: the noise per frame, one per number of KL modes in a scan
+    s2 = []
+    for v in noise:
+        a = np.atleast_1d(np.asarray(v if v is not None else np.nan, float))
+        if a.size == 1:
+            a = np.repeat(a, nk)
+        if a.size != nk or not np.all(np.isfinite(a)) or np.any(a <= 0):
+            return None
+        s2.append(a ** 2)
+    s2 = np.asarray(s2)                                                    # (m, nk)
+    if full:
+        w = np.asarray(n_frames, float)[:, None] / s2 * np.asarray(scalar, float)[:, None]
+        return w[:, :, None, None] if scan else w[:, 0, None, None]
+    c = np.stack([(np.full((ny, nx), float(n)) if cj is None else np.asarray(cj, float))
+                  for cj, n in zip(counts, n_frames)])                       # (m, ny, nx)
+    w = c[:, None] / s2[:, :, None, None] * np.asarray(scalar, float)[:, None, None, None]
+    return w if scan else w[:, 0]
 
 
 def _run_one(args):
@@ -2870,8 +3033,8 @@ class PartitionedReducer(Reducer):
     reducers : dict
         The reducer of each partition, ``{partition_id: Reducer}``.
     weighting : {"equal", "sqrt_texp"}, default "equal"
-        Weights of the combination.  "equal" takes the uniform mean, the production per-night
-        combination, and "sqrt_texp" each reducer's :meth:`Reducer.partition_weight`.
+        Each partition's own weight in the combination.  "equal" takes the uniform mean, the production
+        per-night combination, and "sqrt_texp" each reducer's :meth:`Reducer.partition_weight`.
     max_workers : int or str, default 1
         The thread budget (:func:`klip_tpe.parallel.resolve_workers`).  More than 1 sends partition
         jobs to forked worker processes, or to a thread pool when forking is unavailable.
@@ -2890,6 +3053,11 @@ class PartitionedReducer(Reducer):
 
     Attributes
     ----------
+    combine : {"scalar", "coverage", "inverse_variance"}
+        How the partitions' images are combined (:func:`pixel_weights`): one weight per partition, the
+        class default and that of runs made before 2026-11-28, or each partition at each pixel by the
+        fraction of its frames with data there or by its frames there over its noise per frame, times
+        its own weight.  The runner sets it from ``RunConfig.partition_combine``.
     injection_scale : dict or None
         Factor on each partition's injected contrasts (:meth:`set_injection_spectrum`), or None for
         the contrast given in every partition.
@@ -2933,7 +3101,7 @@ class PartitionedReducer(Reducer):
     Notes
     -----
     Inverse-variance weights are pathological here, because an over-subtracted night has low scatter
-    and low throughput.  On patrick, 48 jobs of 2 threads at a budget of 96 reduced NEAR2's nights
+    and low throughput, so ``combine`` "coverage" is the default of new runs.  On patrick, 48 jobs of 2 threads at a budget of 96 reduced NEAR2's nights
     1.25x faster than 48 jobs of 4 at 192.  Capping the threads (``cap_threads``) took a six-night
     reduction from 0.205 s to 0.339 s there, since the few jobs sent first took 8 threads each and
     nearly every later one ran on 1.
@@ -2942,6 +3110,9 @@ class PartitionedReducer(Reducer):
     name = "partitioned"
     # class defaults, so an instance made without __init__ still works; __init__ sets its own
     threads_per_job = 2
+    #: how the partitions' images are combined (:func:`pixel_weights`); "scalar", one weight per
+    #: partition, is the combination of runs made before 2026-11-28
+    combine: str = "scalar"
     #: hold the threads of the jobs running together to ``max_workers``
     #: (:meth:`klip_tpe.parallel.ProcessPool._fit`).  Off: on patrick (96 / 2 / batch 4,
     #: NEAR2's annulus 5) it took a six-night reduction from 0.205 s to 0.339 s, 1.65x
@@ -3786,19 +3957,34 @@ class PartitionedReducer(Reducer):
                 shared.release()
         stack = np.stack([r.image for r in results])
         w = np.array([self.partition_weight(pid) for pid in sel], float)
-        img = combine_stack(stack, w)
+        counts = [getattr(r, "counts", None) for r in results]
+        n_frames = [getattr(r, "n_frames", None) for r in results]
+        noise = [getattr(r, "frame_noise", None) for r in results]
+        mode = str(getattr(self, "combine", "scalar") or "scalar").lower()
+        # each partition at each pixel by its frames with data there (a user's note of 2026-11-27)
+        wmap = pixel_weights(mode, w, counts, n_frames, noise, stack.shape)
+        took = mode if (mode == "coverage" and all(n is not None and int(n) > 0 for n in n_frames)) \
+            or wmap is not None else "scalar"
+        if took != mode and not getattr(self, "_combine_said", False):
+            self._combine_said = True
+            self._log(f"  partitions: combined with one weight each, not by {mode}, since a partition's reducer "
+                      f"does not count its frames with data or measure its noise (PartitionedReducer.combine)")
+        img = combine_stack(stack, w if wmap is None else wmap)
         meta = {str(pid): r.meta for pid, r in zip(sel, results)}
-        ev = EvalImages(img, stack, w, sel, meta)
+        ev = EvalImages(img, stack, w, sel, meta, weight_maps=wmap, counts=counts, n_frames=n_frames,
+                        frame_noise=noise, combine=took)
 
-        def _comb(attr):
+        def _comb(attr, maps=True):
             ims = [getattr(r, attr) for r in results]
             if any(im is None for im in ims):
                 return None, None
             st = np.stack(ims)
-            return combine_stack(st, w), st
+            return combine_stack(st, w if (wmap is None or not maps) else wmap), st
+        # the KLIP-FM frames take the science frames' NaN, so their weights; the reference images
+        # without KLIP keep one weight per partition
         ev.fm_image, ev.fm_stack = _comb("fm_image")
-        ev.nosub, _ = _comb("nosub")
-        ev.cadi, _ = _comb("cadi")
+        ev.nosub, _ = _comb("nosub", maps=False)
+        ev.cadi, _ = _comb("cadi", maps=False)
         return ev
 
     def reduce(self, req: ReductionRequest) -> ReductionResult:
@@ -3873,7 +4059,8 @@ class PartitionedReducer(Reducer):
             and the injected spectrum, data edits, SDI lenders and card share when set.
         """
         d = super().describe()
-        d.update(weighting=self.weighting, max_workers=self.max_workers, threads_per_job=self.threads_per_job,
+        d.update(weighting=self.weighting, combine=str(getattr(self, "combine", "scalar")),
+                 max_workers=self.max_workers, threads_per_job=self.threads_per_job,
                  representative=str(getattr(self, "representative", next(iter(self.reducers)))),
                  partition_label=getattr(self, "partition_label", "night"),
                  provenance=getattr(self, "provenance", None),

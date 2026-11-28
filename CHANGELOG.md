@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the partitions combined pixel by pixel by their frames with data)
+
+After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.
+
+- **A new run weights each partition at each pixel by the fraction of its residual frames that hold
+  data there** (`RunConfig.partition_combine = "coverage"`, `PartitionedReducer.combine`,
+  `reducer.pixel_weights`), times its own weight (`--weighting`).  With one weight per partition a
+  partition's image entered at full weight where only a few of its frames reach, and in frames that
+  hold NaN each partition's coverage edge drew a bright or dark line.  Frames without NaN combine as
+  before, to the bit, wherever every turn keeps the pixel inside the frame.
+- A residual frame has data at a pixel when its residuals, turned north up, cover the pixel's whole
+  bilinear stencil (`klip.residual_counts`, `klip.turn_mask`, `klip.MASK_ON`).  Its own NaN count, and
+  so do the corners a turn brings in from outside the frame.  The reduction zone's edge does not.  The
+  CPU and GPU reducers return the counts, the number of frames and the noise per frame with each
+  image (`ReductionResult.counts`, `n_frames`, `frame_noise`, the noise from `klip.residual_noise`), and
+  `EvalImages` keeps them with the weights used (`weight_maps`, `combine`).
+- `"inverse_variance"` weighs a partition by its frames with data over its noise per frame squared.
+  It is not the default: the IDL predecessor rejected inverse-variance night weights because an
+  over-subtracted night is quiet and keeps little of a source.  `"scalar"` keeps one weight per
+  partition, as runs saved before 2026-11-28 and `--from-idl-setup` runs do.  A resume keeps the run's
+  combination, and its `partition_weighting` too, which a resume used to take from the command line.
+- The KLIP-FM images, the per-partition k of `--k-mode scan` and the verify's subsets of nights and
+  night-STIM map take the same weights (`combine_stack`, `verify.combine_nights` and
+  `verify.night_stim` take a map per image).  A backend that does not count its frames combines with
+  one weight each, and the log says so.  `--partition-combine` on the run commands.
+- Docs: RUNNING.md ("The partitions combined pixel by pixel"), CLI.md.  Tests:
+  `tests/test_partition_pixel_weights.py`.
+
 ## Unreleased — 2026-11-28 (the seams weighted by each annulus' response over its noise, the linear mosaic)
 
 Kevin's choice of 2026-11-28, after the seam rules were compared on the paper's beta Pic run.

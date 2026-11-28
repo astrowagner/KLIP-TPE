@@ -1318,8 +1318,8 @@ def combine_nights(stack: np.ndarray, weights: np.ndarray, idx: Sequence[int]) -
     ----------
     stack : ndarray, shape (n, ny, nx)
         The images of the ``n`` nights.
-    weights : ndarray, shape (n,)
-        Weight of each night.
+    weights : ndarray, shape (n,) or (n, ny, nx)
+        Weight of each night, one number or one map each (:func:`klip_tpe.reducer.pixel_weights`).
     idx : sequence of int
         Indices of the nights combined.
 
@@ -1355,7 +1355,7 @@ def night_stim(stack: np.ndarray, weights: Optional[np.ndarray] = None) -> np.nd
     stack : ndarray, shape (n, ny, nx)
         The images of the ``n`` nights.
     weights : ndarray or None, default None
-        Weight of each night.  None weighs them equally.
+        Weight of each night, shape (n,), or one map each, shape (n, ny, nx).  None weighs them equally.
 
     Returns
     -------
@@ -1373,10 +1373,16 @@ def night_stim(stack: np.ndarray, weights: Optional[np.ndarray] = None) -> np.nd
     w = np.ones(nn) if weights is None else np.asarray(weights, float)
     fin = np.isfinite(stack)
     z = np.where(fin, stack, 0.0)
-    wt = np.tensordot(w, fin.astype(float), axes=(0, 0))
-    mn = np.tensordot(w, z, axes=(0, 0)) / np.maximum(wt, 1e-12)
-    d = np.where(fin, stack - mn[None], 0.0)
-    vr = np.tensordot(w, d * d, axes=(0, 0))
+    if w.ndim <= 1:
+        wt = np.tensordot(w, fin.astype(float), axes=(0, 0))
+        mn = np.tensordot(w, z, axes=(0, 0)) / np.maximum(wt, 1e-12)
+        d = np.where(fin, stack - mn[None], 0.0)
+        vr = np.tensordot(w, d * d, axes=(0, 0))
+    else:                                         # a weight per pixel (partition_combine)
+        wt = (w * fin).sum(axis=0)
+        mn = (w * z).sum(axis=0) / np.maximum(wt, 1e-12)
+        d = np.where(fin, stack - mn[None], 0.0)
+        vr = (w * d * d).sum(axis=0)
     sdv = np.sqrt(vr / np.maximum(wt, 1e-12))
     gd = np.isfinite(sdv) & (sdv > 0)
     sfloor = float(np.median(sdv[gd])) if gd.any() else 1.0
@@ -1480,8 +1486,8 @@ def bootstrap_nights(stack: np.ndarray, weights: np.ndarray, rho: float, theta: 
     ----------
     stack : ndarray, shape (n, ny, nx)
         The images of the ``n`` nights.
-    weights : ndarray, shape (n,)
-        Weight of each night.
+    weights : ndarray, shape (n,) or (n, ny, nx)
+        Weight of each night, one number or one map each.
     rho : float
         Separation of the source, in arcsec.
     theta : float
@@ -1569,7 +1575,7 @@ def verify_maps(stack: np.ndarray, weights: Optional[np.ndarray] = None, fwhm: O
     stack : ndarray, shape (n, ny, nx)
         The images of the ``n`` nights.
     weights : ndarray or None, default None
-        Weight of each night.  None weighs them equally.
+        Weight of each night, shape (n,), or one map each, shape (n, ny, nx).  None weighs them equally.
     fwhm : float or None, default None
         FWHM of the PSF, in pixels.  None makes no ``mf`` maps.
     flatten : bool, default False
@@ -1696,8 +1702,10 @@ def verify_candidates(stack: np.ndarray, angles_or_night_ids: Optional[Sequence[
         Number of bootstrap draws.  0 skips the bootstrap, as the IDL predecessor's ``/lite`` does.
     rng : numpy.random.Generator or None, default None
         Generator of the bootstrap.  None seeds one with 42, the IDL predecessor's seed.
-    weights : sequence of float or None, default None
-        Weight of each night, ``sqrt(texp)`` in the IDL predecessor.  None weighs them equally.
+    weights : sequence of float or ndarray or None, default None
+        Weight of each night, ``sqrt(texp)`` in the IDL predecessor, or one map each, shape (n, ny, nx), as
+        the partitions were combined (:attr:`klip_tpe.reducer.EvalImages.weight_maps`).  None weighs them
+        equally.
     excl_fwhm : float, default 1.5
         Radius of the keep-outs, in FWHM.
     fap_list : sequence of float, default DEFAULT_FAP_LIST
@@ -1891,8 +1899,9 @@ def verify_injections(inj_stack: np.ndarray, sources: Sequence[Tuple[float, floa
         Plate scale, in arcsec per pixel.
     known : sequence of tuple of 2 floats, default ()
         Known companions, as ``(rho_arcsec, theta_deg)``.
-    weights : sequence of float or None, default None
-        Weight of each night, of which the first ``n`` are taken.  None weighs them equally.
+    weights : sequence of float or ndarray or None, default None
+        Weight of each night, or one map each, of which the first ``n`` are taken.  None weighs them
+        equally.
     drift_px : float or None, default None
         Radius of the peak search, in pixels.  None reads each injection at its position
         (:func:`search_px`), or within 1.5 px for a run saved before 2026-11-25.
