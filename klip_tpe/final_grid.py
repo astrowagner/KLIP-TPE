@@ -1058,7 +1058,9 @@ class FinalGrid:
         """Read the readings kept in the state directory, or start it afresh.
 
         A directory started on another stitch, other frames or another measure is moved aside to
-        ``state_<time>`` and the stage starts afresh, saying so.
+        ``state_<time>`` and the stage starts afresh, saying so.  Under the linear mosaic the seams'
+        responses are kept there too (``stitch_mosaic.json``, :meth:`klip_tpe.runner.Runner.keep_mosaic`),
+        so a stage started again measures none of them twice, though the run records none.
         """
         if not self.state_dir:
             return
@@ -1084,11 +1086,17 @@ class FinalGrid:
         self.readings = _Readings(os.path.join(self.state_dir, "readings.jsonl"))
         if self.readings.n_loaded:
             self.log(f"  final grid: {self.readings.n_loaded} readings kept from the last start")
+        if self.sc.mosaic_on:
+            n = self.r.keep_mosaic(os.path.join(self.state_dir, "stitch_mosaic.json"))
+            if n:
+                self.log(f"  final grid: the responses at {n} seam{'s' if n != 1 else ''} kept from the last start")
 
     def close(self) -> None:
-        """Close the readings' file.
+        """Close the readings' file, and stop keeping the seams' responses beside them.
         """
         self.readings.close()
+        if self.state_dir and self.sc.mosaic_on:
+            self.r.keep_mosaic(None)
 
     # ---------------------------------------------------------------- reductions
     def _window(self) -> int:

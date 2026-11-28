@@ -451,7 +451,9 @@ of the beta Pic run's seams on 2 cores.  The log gives each seam's line:
 resume, `rereduce`, `elect`, `rescore`, `chainfit` and the final grid take them as measured for the
 same annulus, configuration and seam.  A configuration the final grid assigns that the run did not
 measure is measured then, and `rescore` weights every stitch as the base winners' stitch, as it takes
-the base run's weights.  A seam whose annuli have no calibrated contrast, or with fewer than 3 angles
+the base run's weights.  The final grid keeps the responses it measures beside its readings
+(`state/stitch_mosaic.json`), so a stage started again, such as `paper_runs/fig8_curve.py` read in
+chunks on a run made before the mosaic, measures none of them twice.  A seam whose annuli have no calibrated contrast, or with fewer than 3 angles
 clear, is weighed equally, and the log says so.  The running stitch, a preview, blends its bands with
 equal weights.
 

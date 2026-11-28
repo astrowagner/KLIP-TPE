@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the final grid keeps the seams' responses beside its readings)
+
+- **Under the linear mosaic a final grid keeps the seams' responses it measures in its state directory
+  (`state/stitch_mosaic.json`), and a stage started again takes them as measured**
+  (`Runner.keep_mosaic`).  A user's note of 2026-11-28 found that `paper_runs/fig8_curve.py
+  --stitch-blend mosaic`, read in chunks of under three minutes on the paper's runs, measured their
+  seams again at every start, for 20 to 76 s a seam, almost half of each chunk on run C.  Those runs
+  were made before the mosaic, so `final_results.json` records no responses, and the stage writes
+  nothing to a run.  The run's own record still comes first.
+- `runner.py`'s docstrings gave 1.19 times the best rule's contrast, the prototype's figure, where the
+  package came within 1.28 times it, as this file and RUNNING.md say.
+- `fig8_curve.py`'s docstring adds what exact apertures did to the paper's curves under the mosaic, after
+  the same note: 3 to 4 % in the median, and up to 37 % at one separation, whose contrast is the median
+  over 8 to 12 angles.
+- Docs: RUNNING.md ("The seams between annuli"), `paper_runs/fig8_curve.py`.  Tests:
+  `tests/test_stitch_mosaic.py`.
+
 ## Unreleased — 2026-11-28 (the paper's two check scripts in `paper_runs/`)
 
 - **`paper_runs/check_companion_refit.py`** fits a paper companion again by negative injection, with the

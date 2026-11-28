@@ -237,6 +237,42 @@ def test_the_final_grid_weights_its_backgrounds_by_the_mosaic(mosaic_run, tmp_pa
     assert any("each pixel of a band weighted by the two annuli' responses" in ln for ln in lines)
 
 
+def test_a_final_grid_started_again_measures_each_seam_once(mosaic_run, tmp_path):
+    # a run made before the mosaic records no responses, and the stage that reads it in chunks writes
+    # nothing to it, so it keeps them beside its readings (a user's note of 2026-11-28)
+    import shutil
+    from klip_tpe.final_grid import FinalGridConfig, run_final_grid
+    d, (red, space, obj, samp), _, _ = mosaic_run
+    run = str(tmp_path / "run")
+    shutil.copytree(d, run)
+    fp = os.path.join(run, "final_results.json")
+    fr = json.load(open(fp))
+    fr.pop("stitch_mosaic")
+    with open(fp, "w") as f:
+        json.dump(fr, f)
+    fc = FinalGridConfig(mode="on", n_pa=2, curve_snr="off", finalists=1)
+    out = str(tmp_path / "fg")
+    keep = Runner._seam_response
+    calls, lines = [], []
+    Runner._seam_response = lambda self, *a, **k: calls.append(1) or keep(self, *a, **k)
+    try:
+        r1 = Runner.resume(run, red, obj, samp, same_frames=False, log=QUIET)
+        first = run_final_grid(r1, out, config=fc, log=QUIET)
+        n_first = len(calls)
+        r2 = Runner.resume(run, red, obj, samp, same_frames=False, log=QUIET)
+        again = run_final_grid(r2, out, config=fc, log=lines.append)
+    finally:
+        Runner._seam_response = keep
+    assert n_first == 4 and len(calls) == 4                  # two seams, each annulus' response measured once
+    kept = json.load(open(os.path.join(out, "state", "stitch_mosaic.json")))
+    assert sorted(sm["edge"] for sm in kept) == [20.0, 30.0]
+    assert any("the responses at 2 seams kept from the last start" in ln for ln in lines)
+    # the same seams and responses either way, NaN where a radius lies outside an annulus' data
+    assert json.dumps(first["stitch"]["mosaic"], sort_keys=True) == json.dumps(again["stitch"]["mosaic"], sort_keys=True)
+    assert getattr(r2, "_mosaic_keep", None) is None          # nothing more is written once the stage ends
+    assert "stitch_mosaic" not in json.load(open(fp))          # and nothing to the run
+
+
 def test_a_failed_measurement_leaves_the_seam_to_equal_weights(mosaic_run, tmp_path):
     import shutil
     d, (red, space, obj, samp), _, _ = mosaic_run

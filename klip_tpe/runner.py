@@ -883,6 +883,26 @@ class AnnulusResult:
         return _from_dict_filtered(cls, d)
 
 
+def _mosaic_key(sm: Dict[str, Any]) -> Optional[Tuple[Tuple[int, ...], Tuple[str, ...], float]]:
+    """Return what tells a recorded seam apart, its two annuli, their configurations and its edge.
+
+    Parameters
+    ----------
+    sm : dict
+        A seam as :func:`mosaic_record` keeps it.
+
+    Returns
+    -------
+    key : tuple or None
+        The annuli, the configuration ids and the edge rounded to 1e-3 px, None for a record without them.
+    """
+    try:
+        return (tuple(int(v) for v in sm["annuli"]), tuple(str(v) for v in sm["config_ids"]),
+                round(float(sm["edge"]), 3))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def mosaic_record(seams: Optional[Sequence[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
     """Return the seams of the linear mosaic as the records keep them (``final_results.json``, ``stitch_mosaic``).
 
@@ -1656,7 +1676,7 @@ class Runner:
         zone.  ``"own"`` in turn lost the other side of that seam, where the aperture and the noise ring
         reach into the inner annulus' noisier image.  Of the rules compared on that run (2026-11-28) only
         ``"mosaic"`` left no separation without a contrast on either side of either seam, and it came
-        within 1.19 times the best rule's contrast at every radius.
+        within 1.28 times the best rule's contrast at every radius.
         """
         over = [False] * len(zones)
         if annuli is not None and len(annuli) == len(zones) and not getattr(self.cfg, "stitch_overlap_pads", True):
@@ -6141,7 +6161,8 @@ class Runner:
         """Return the responses measured so far, by annulus, configuration and seam.
 
         The first call reads those the run recorded (``final_results.json``, ``stitch_mosaic``), so a
-        resumed run and the commands that read it measure only what changed.  Nothing is written.
+        resumed run and the commands that read it measure only what changed.  Nothing is written to the
+        run.  A file :meth:`keep_mosaic` names adds its seams and takes each new measurement.
 
         Returns
         -------
@@ -6159,6 +6180,75 @@ class Runner:
             except (OSError, ValueError, TypeError):
                 pass
         return self._mosaic_cache
+
+    def keep_mosaic(self, path: Optional[str]) -> int:
+        """Keep the seams' responses in a file of their own as well, read now and written after each measurement.
+
+        A stage that reads a run without writing to it keeps what it measures beside its readings, so
+        that a stage started again, such as a final grid read in chunks on a run made before the mosaic,
+        measures each seam once (:meth:`_mosaic_seams`).
+
+        Parameters
+        ----------
+        path : str or None
+            The JSON file of seams as :func:`mosaic_record` keeps them, written whole after each
+            measurement.  None keeps nothing more.
+
+        Returns
+        -------
+        n_seams : int
+            Number of seams the file held.
+
+        Notes
+        -----
+        After a user's note of 2026-11-28.  The paper's Fig. 8, read in chunks of under three minutes,
+        measured the paper runs' seams again at every start, for 20 to 76 s a seam.
+        """
+        self._mosaic_store()                       # the run's own record first, as a resume reads it
+        self._mosaic_keep = path or None
+        self._mosaic_kept: Dict[Tuple[Tuple[int, ...], Tuple[str, ...], float], Dict[str, Any]] = {}
+        self._mosaic_keep_lock = threading.Lock()
+        if not path:
+            return 0
+        try:
+            with open(path) as f:
+                seams = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(seams, list):
+            return 0
+        self._mosaic_absorb(seams)
+        for sm in seams:
+            k = _mosaic_key(sm) if isinstance(sm, dict) else None
+            if k is not None:
+                self._mosaic_kept[k] = sm
+        return len(self._mosaic_kept)
+
+    def _mosaic_write(self, seams: Sequence[Dict[str, Any]], log: Callable[[str], None]) -> None:
+        """Add seams measured to the file :meth:`keep_mosaic` names, and write it.
+
+        Parameters
+        ----------
+        seams : sequence of dict
+            Seams as :meth:`_mosaic_seams` returns them.
+        log : callable
+            Function that takes a line saying the file could not be written.
+        """
+        path = getattr(self, "_mosaic_keep", None)
+        if not path or not seams:
+            return
+        with self._mosaic_keep_lock:
+            for sm in mosaic_record(seams) or []:
+                k = _mosaic_key(sm)
+                if k is not None:
+                    self._mosaic_kept[k] = sm
+            tmp = path + ".tmp"
+            try:
+                with open(tmp, "w") as f:
+                    json.dump(list(self._mosaic_kept.values()), f, indent=1, default=float)
+                os.replace(tmp, path)
+            except OSError as exc:
+                log(f"  stitch: the seams' responses were not kept in {path} ({exc})")
 
     def _mosaic_absorb(self, seams: Optional[Sequence[Dict[str, Any]]]) -> None:
         """Take a recorded set of seams' responses into the store (:meth:`_mosaic_store`).
@@ -6332,7 +6422,7 @@ class Runner:
         contrast, its zone's NaN counting as no flux.  Its noise is :meth:`_seam_noise` of the clean image.
         :func:`klip_tpe.stitch.seam_weight_maps` weights the band by response over noise variance.  A
         measurement :meth:`_mosaic_store` holds for the same annulus, configuration and edge is taken as it
-        is.
+        is, and the seams measured go to a file :meth:`keep_mosaic` names.
 
         Parameters
         ----------
@@ -6359,7 +6449,7 @@ class Runner:
         On the paper's beta Pic run the 12 px seam lies where annulus 2's winner keeps 0.1 to 0.3 % of a
         source's flux in the aperture and annulus 1's padding 5 to 9 %, at 10 to 15 times annulus 2's
         noise.  The 1/sigma^2 blend gave the band to annulus 2 and lost every position at 11.5 and 12 px,
-        and ownership lost those at 13.5 px.  These weights stayed within 1.19 times the best rule's
+        and ownership lost those at 13.5 px.  These weights stayed within 1.28 times the best rule's
         contrast at every radius of both seams (2026-11-28).
         """
         from .refine import config_key
@@ -6422,6 +6512,7 @@ class Runner:
                 f"{ta / tb if tb > 0 else float('inf'):.3g} times annulus {b['annulus'] + 1}'s flux of a source at "
                 f"{ga / gb if gb > 0 else float('inf'):.3g} times its noise, weights {wa / max(wa + wb, 1e-300):.2f} : "
                 f"{wb / max(wa + wb, 1e-300):.2f}")
+        self._mosaic_write([sm for sm in out if any(sm["measured"])], log)
         return out
 
     def _seam_response(self, m: Dict[str, Any], radii: Sequence[float], angles: Sequence[float],

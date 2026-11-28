@@ -40,12 +40,14 @@ stitch they were made on.
 ``--cg-aperture whole`` sums the whole pixels whose centers lie inside each aperture, as the paper's
 curves were read.  The default since 2026-11-25 sums each pixel by its exact area inside it, as the IDL
 predecessor's contrast generators do (``ContrastGridConfig.aperture``), which moves each point's S/N
-by a few percent.
+by a few percent.  On the paper's runs under the mosaic that moved the curves by 3 to 4 % in the median
+and one separation's contrast, the median over its 8 to 12 angles, by up to 37 % (D2, 2026-11-28).
 
 Outputs, in ``--out``: ``<run>_fig8/`` (the stage's ``election.*``, ``winners.txt``,
 ``curve.json``, ``curve.txt`` and its readings under ``state/``, from which a stage started
 again resumes), ``fig8_<stage>.json`` (the curve, the check and the provenance) and
-``<stage>.log``.
+``<stage>.log``.  Under ``--stitch-blend mosaic`` the seams' responses are kept in ``state/`` too, so
+each chunk after the first measures none of them again.
 """
 import argparse
 import json
