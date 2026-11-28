@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the liveness test's process tables clear of pytest's own pid)
+
+- `tests/test_liveness_scan.py`'s two tests whose process tables count on small pids give the scanner a
+  pid above Linux's largest.  `registry.processes_for` leaves its own pid out, and in a container
+  pytest's pid can be one of a table's, such as 27 (a user's note of 2026-11-28).  No code changes.
+
 ## Unreleased — 2026-11-28 (the variance rule leaves out the reduction zone's own edge)
 
 - **The noise-weighted combination's variance over the frames with data (`nw_var = "data"`) no longer

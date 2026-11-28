@@ -28,6 +28,16 @@ def _own_registry(tmp_path, monkeypatch):
     monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
 
 
+@pytest.fixture
+def scanner_clear_of_the_table(monkeypatch):
+    """Give the scanner a pid no table here holds, since it leaves its own pid out.
+
+    In a container pytest's own pid can be small, such as 27, which a table counts on (a user's note of
+    2026-11-28).  Linux's pids stay below 4194305.
+    """
+    monkeypatch.setattr(registry.os, "getpid", lambda: 4194305)
+
+
 def _p(pid, argv, cwd="/home/k", ppid=1):
     return Proc(pid, " ".join(argv), tuple(argv), cwd, ppid)
 
@@ -47,7 +57,7 @@ def test_what_names_the_run_without_running_it_does_not_count():
     assert processes_for(RUN, table) == []
 
 
-def test_a_klip_tpe_process_of_the_run_and_its_workers_count():
+def test_a_klip_tpe_process_of_the_run_and_its_workers_count(scanner_clear_of_the_table):
     table = [
         _p(21, ["/usr/bin/python3", "/usr/local/bin/klip-tpe", "resume", "--run-dir", RUN]),
         _p(22, ["/usr/bin/python3", "/usr/local/bin/klip-tpe", "resume", "--run-dir", RUN], ppid=21),   # a worker
@@ -83,7 +93,7 @@ def test_a_run_a_script_started_counts_by_its_recorded_pid():
     assert processes_for(d, reused) == []
 
 
-def test_a_hand_built_table_of_command_lines_still_reads():
+def test_a_hand_built_table_of_command_lines_still_reads(scanner_clear_of_the_table):
     assert processes_for(RUN, [(41, f"/usr/bin/python3 /usr/local/bin/klip-tpe near --run-dir {RUN}"),
                                (42, f"tee -a {RUN}.log")]) == [41]
 
