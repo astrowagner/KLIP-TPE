@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (the noise-weighted combination's variance over the frames with data)
+
+After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.
+
+- **On frames that hold NaN, a new run's noise-weighted combination takes each pixel's variance over
+  the frames that hold data there** (`RunConfig.nw_var = "data"`, `klip.nw_ang_comb(nan_var=)`, the
+  request's `nw_var`).  It took it over every frame with NaN as 0, so where a fraction f of the frames
+  hold data the variance came out about f times too small and those frames' edge pixels were weighted
+  up.  A frame holds data at a pupil pixel when its finite pixels, turned back with it, cover the
+  pixel's whole stencil, and a pixel with fewer than 3 such frames takes the median variance of the
+  others.  The floor, the turns and the weights are as before, and so is every pixel where all the
+  frames hold data.  On the note's Procyon annulus the median 5 sigma contrast went from 0.68 to 0.61
+  of the run's, on top of the per-pixel partition weights.
+- The KLIP-FM frames take the science frames' variance, and the card takes the same rule
+  (`klip_gpu.nw_ang_comb(nan_var=)`).  Frames without NaN combine as before, to the bit.  `"all"` keeps
+  the variance over every frame, as runs saved before 2026-11-28 and `--from-idl-setup` runs do, and a
+  resume keeps the run's rule (`reducer.set_nw_var`).  `--nw-var` on the run commands.
+- Docs: RUNNING.md ("The noise-weighted combination's variance"), CLI.md.  Tests:
+  `tests/test_nw_variance.py`.
+
 ## Unreleased — 2026-11-28 (the masked KLIP fit)
 
 After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.

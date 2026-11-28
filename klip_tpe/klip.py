@@ -1270,7 +1270,7 @@ def residual_noise(dr: np.ndarray, max_values: int = NOISE_VALUES) -> float:
 # noise-weighted ADI combination (nw_ang_comb.pro)
 # ----------------------------------------------------------------------------
 def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[np.ndarray] = None,
-                threads: int = 1) -> np.ndarray:
+                threads: int = 1, nan_var: bool = False) -> np.ndarray:
     """Combine derotated frames into one image, each pixel weighted by its inverse variance.
 
     This is the noise-weighted ADI combination.  Each pixel's variance over time is measured in the
@@ -1290,11 +1290,23 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
         variance.
     threads : int, default 1
         Number of threads for the rotations.
+    nan_var : bool, default False
+        Whether each pixel's variance is taken over the frames with data there alone.  A frame has data
+        at a pupil pixel when its finite pixels, turned back with it, cover the pixel's whole bilinear
+        stencil (:func:`turn_mask`, :data:`MASK_ON`), and a pixel with fewer than 3 such frames takes
+        the median variance of the others.  False takes it over every frame with NaN as 0, as runs made
+        before 2026-11-28 do, which comes out about f times too small where a fraction f of the frames
+        hold data, so those frames' edge pixels were weighted up.
 
     Returns
     -------
     image : ndarray, shape (ny, nx)
         Combined image, NaN where no frame has data.  A single frame comes back as it is.
+
+    Notes
+    -----
+    The variance over the frames with data dates from 2026-11-28 (a user's note of 2026-11-27).  Where
+    every frame has data it is the variance of before, to the bit.
     """
     n = derot_cube.shape[0]
     if n == 1:
@@ -1316,6 +1328,8 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
         run_blocks(back(src, V), frame_blocks(n, threads), threads)
         V[~np.isfinite(V)] = 0.0
     var = np.var(V, axis=0, ddof=1)
+    if nan_var:
+        var = _var_on_data(V, src, angles, var, threads)
     pos = var[var > 0]
     vfloor = float(np.median(pos)) * 1e-6 if pos.size else 1e-30
     var = np.maximum(var, vfloor)
@@ -1353,6 +1367,51 @@ def nw_ang_comb(derot_cube: np.ndarray, angles: np.ndarray, ref_cube: Optional[n
                 den += winv[j]
     out = num / np.maximum(den, 1e-30)
     out[den <= 0] = np.nan
+    return out
+
+
+def _var_on_data(V: np.ndarray, src: np.ndarray, angles: np.ndarray, var: np.ndarray, threads: int = 1) -> np.ndarray:
+    """Return each pupil pixel's variance over the frames that hold data there, for :func:`nw_ang_comb`.
+
+    Parameters
+    ----------
+    V : ndarray, shape (n, ny, nx)
+        The frames turned back to the pupil, NaN as 0.
+    src : ndarray, shape (n, ny, nx)
+        The derotated frames they came from, NaN where a frame has no data.
+    angles : ndarray, shape (n,)
+        Each frame's angle, in degrees.
+    var : ndarray, shape (ny, nx)
+        The variance over every frame, kept where every frame has data.
+    threads : int, default 1
+        Number of threads for the turns.
+
+    Returns
+    -------
+    var : ndarray, shape (ny, nx)
+        The variance over the frames with data, ``(sum (V - m)^2) / (count - 1)`` with ``m`` their mean,
+        and the median of the others' where fewer than 3 frames have data.
+    """
+    n = V.shape[0]
+    on = np.empty(V.shape, bool)
+
+    def block(lo, hi):
+        for i in range(lo, hi):
+            on[i] = turn_mask(np.isfinite(src[i]), -float(angles[i])) >= MASK_ON
+    run_blocks(block, frame_blocks(n, threads), threads)
+    cnt = on.sum(axis=0)
+    part = cnt < n
+    if not part.any():
+        return var
+    out = var.copy()
+    Vp, op, cp = V[:, part], on[:, part], cnt[part]
+    mean = (Vp * op).sum(axis=0) / np.maximum(cp, 1)
+    vp = (((Vp - mean) ** 2) * op).sum(axis=0) / np.maximum(cp - 1, 1)
+    out[part] = vp
+    few = cnt < 3
+    good = ~few & (out > 0)
+    if few.any():
+        out[few] = float(np.median(out[good])) if good.any() else 0.0
     return out
 
 

@@ -249,6 +249,14 @@ class RunConfig:
         step to 0 in the basis and a target pixel outside some references' data a biased model.
         Frames without NaN get the same fit either way.  A run saved before 2026-11-28 resumes with
         ``"zero"``.  Every request carries it.
+    nw_var
+        over which frames the noise-weighted combination takes each pixel's variance
+        (:func:`klip_tpe.klip.nw_ang_comb`'s ``nan_var``).  ``"data"`` (the default since 2026-11-28, a
+        user's note of 2026-11-27) takes it over the frames that hold data at the pixel when the frames
+        hold NaN.  ``"all"`` takes it over every frame with NaN as 0, which comes out about f times too
+        small where a fraction f of the frames hold data, so those frames' edge pixels were weighted up.
+        Frames without NaN combine the same way either way.  A run saved before 2026-11-28 resumes with
+        ``"all"``.  Every request carries it.
     verify_position
         where the verify, the stitched verify, the tile verify, the final grid's readings, the
         contrast grid's matched S/N and the candidate search read a source.  ``"given"`` (the default): a known companion or an injection
@@ -546,6 +554,7 @@ class RunConfig:
     verify_position: str = "given"        # "given" (sources at their positions) | "peak" (within 1.5 px)
     klip_eig_cut: str = "relative"        # "relative" (the round-off floor) | "absolute" (1e-6, the IDL)
     klip_nan_fit: str = "masked"          # "masked" (each target where it and its references hold data) | "zero"
+    nw_var: str = "data"                  # "data" (each pixel's variance over the frames with data) | "all"
     sampler_fallback: bool = True         # a draw that breaks the sampler's rules placed one source at a time
     ee_aperture: str = "exact"            # "exact" (each pixel by its area) | "whole": the stamps' normalization
     stitch_overlap_pads: bool = False     # pad the stitch's tile edges between overlapping annuli
@@ -708,6 +717,7 @@ class RunConfig:
         # and one saved before 2026-11-28 its one weight per partition and its zero-filled fit
         d.setdefault("partition_combine", "scalar")
         d.setdefault("klip_nan_fit", "zero")
+        d.setdefault("nw_var", "all")
         return _from_dict_filtered(cls, d)
 
 
@@ -2706,6 +2716,11 @@ class Runner:
         params["klip_nan_fit"] = nan_fit
         for dd in per.values():
             dd["klip_nan_fit"] = nan_fit
+        # and the noise-weighted combination's variance rule (RunConfig.nw_var)
+        nw_var = str(getattr(self.cfg, "nw_var", "all") or "all").lower()
+        params["nw_var"] = nw_var
+        for dd in per.values():
+            dd["nw_var"] = nw_var
         # and the stamps' normalization aperture (RunConfig.ee_aperture)
         ee = str(getattr(self.cfg, "ee_aperture", "exact") or "exact").lower()
         params["ee_aperture"] = ee
@@ -8267,13 +8282,16 @@ class Runner:
         The setting goes into each KLIP reducer's defaults (:func:`klip_tpe.reducer.set_nan_fit`), for a
         reduction made in this process outside :meth:`_reduce`, and a run on frames that hold NaN that
         keeps the zero-filled fit says so in its log.  Every request :meth:`_reduce` makes carries it.
+        :attr:`RunConfig.nw_var` goes in the same way (:func:`klip_tpe.reducer.set_nw_var`).
         """
-        from .reducer import set_nan_fit
+        from .reducer import set_nan_fit, set_nw_var
         mode = str(getattr(self.cfg, "klip_nan_fit", "zero") or "zero").lower()
         if (set_nan_fit(self.reducer, mode) and mode == "zero" and bool(getattr(self.reducer, "has_nan", False))
                 and not getattr(self, "_nan_fit_said", False)):
             self._nan_fit_said = True
             self.log("  KLIP: NaN enter the fit as 0, as in runs made before 2026-11-28 (RunConfig.klip_nan_fit)")
+        # and the noise-weighted combination's variance rule (RunConfig.nw_var), which the same runs keep
+        set_nw_var(self.reducer, str(getattr(self.cfg, "nw_var", "all") or "all").lower())
 
     def _install_ee_aperture(self) -> List[Any]:
         """Normalize the reducer's injection models as the run does (:attr:`RunConfig.ee_aperture`).

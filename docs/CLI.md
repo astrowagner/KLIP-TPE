@@ -93,7 +93,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--score-floor S] [--verify-snr {search,idl}]
                         [--ee-aperture {exact,whole}]
                         [--klip-eig-cut {relative,absolute}]
-                        [--klip-nan-fit {masked,zero}]
+                        [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
                         [--verify-position {given,peak}] [--fmmf-fm-apertures]
                         [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
                         [--pv-divmin PV_DIVMIN] [--candidates]
@@ -513,6 +513,13 @@ options:
                         as runs made before 2026-11-28 do, which gives a
                         reference's NaN edge a step to 0 in the basis. Frames
                         without NaN get the same fit either way
+  --nw-var {data,all}   over which frames the noise-weighted combination takes
+                        each pixel's variance (default data: the frames that
+                        hold data at the pixel, when the frames hold NaN). all
+                        takes it over every frame with NaN as 0, as runs made
+                        before 2026-11-28 do, which weights up the edge pixels
+                        of frames that cover a pixel in part. Frames without
+                        NaN combine the same either way
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
@@ -848,7 +855,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--score-floor S] [--verify-snr {search,idl}]
                      [--ee-aperture {exact,whole}]
                      [--klip-eig-cut {relative,absolute}]
-                     [--klip-nan-fit {masked,zero}]
+                     [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
                      [--verify-position {given,peak}] [--fmmf-fm-apertures]
                      [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
                      [--pv-divmin PV_DIVMIN] [--candidates]
@@ -1267,6 +1274,13 @@ options:
                         as runs made before 2026-11-28 do, which gives a
                         reference's NaN edge a step to 0 in the basis. Frames
                         without NaN get the same fit either way
+  --nw-var {data,all}   over which frames the noise-weighted combination takes
+                        each pixel's variance (default data: the frames that
+                        hold data at the pixel, when the frames hold NaN). all
+                        takes it over every frame with NaN as 0, as runs made
+                        before 2026-11-28 do, which weights up the edge pixels
+                        of frames that cover a pixel in part. Frames without
+                        NaN combine the same either way
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion

@@ -35,8 +35,8 @@ from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdi
 from .metrics import Source
 from .space import Config
 
-__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_nan_fit", "set_zone_center", "KLIP_GRAM_MODES",
-           "EIG_CUT_MODES", "NAN_FIT_MODES",
+__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_nan_fit", "set_nw_var", "set_zone_center",
+           "KLIP_GRAM_MODES", "EIG_CUT_MODES", "NAN_FIT_MODES", "NW_VAR_MODES",
            "ReductionRequest", "ReductionResult", "Reducer", "Dataset", "KLIPReducer",
            "PartitionedReducer", "EvalImages"]
 
@@ -772,6 +772,34 @@ def _nan_fit(p: Dict[str, Any]) -> str:
     return mode
 
 
+def _nw_var(p: Dict[str, Any], has_nan: bool) -> bool:
+    """Return whether a request's noise-weighted combination takes each pixel's variance over the frames with data.
+
+    Parameters
+    ----------
+    p : dict
+        The request's parameters, whose ``nw_var`` is "data", the default, or "all", the rule of runs made
+        before 2026-11-28 (:func:`klip_tpe.klip.nw_ang_comb`'s ``nan_var``).
+    has_nan : bool
+        Whether the reducer's frames hold NaN.  Frames without NaN take the variance over every frame, as
+        before, since every frame has data wherever the image does.
+
+    Returns
+    -------
+    nan_var : bool
+        True for "data" on frames that hold NaN.
+
+    Raises
+    ------
+    ValueError
+        If ``nw_var`` is neither.
+    """
+    mode = str(p.get("nw_var") or "data").lower()
+    if mode not in NW_VAR_MODES:
+        raise ValueError(f"nw_var is one of {NW_VAR_MODES}, not {mode!r}")
+    return mode == "data" and bool(has_nan)
+
+
 def _zone_center(p: Dict[str, Any]) -> Optional[Tuple[float, float]]:
     """Return a request's ``zone_center`` as an ``(x, y)`` pixel, or None.
 
@@ -971,7 +999,7 @@ class KLIPReducer(Reducer):
                          "use_rdi": False, "rdi_mode": "ardi", "do_destripe": False, "destripe_clip": 0.0,
                          "fm_selfsub": True, "hp_nan_aware": False, "prep_fused": True,
                          "klip_gram": "target", "inject_interp": "linear", "klip_eig_cut": "relative",
-                         "klip_nan_fit": "masked"}
+                         "klip_nan_fit": "masked", "nw_var": "data"}
         self.defaults.update(defaults or {})
         #: whether the frames hold NaN, pixels without data beyond a detector's or a registration's edge
         self.has_nan = _holds_nan(data.cube)
@@ -2743,6 +2771,9 @@ class KLIPReducer(Reducer):
         dnorth = self.truenorth if north is None else np.asarray(north, float)
         wang = bang if north is None else np.asarray(bang, float) + (dnorth - self.truenorth)
 
+        # the noise-weighted combination's variance over the frames with data (RunConfig.nw_var)
+        nan_var = _nw_var(p, bool(getattr(self, "has_nan", False)))
+
         def _hp(rc: np.ndarray) -> np.ndarray:
             return highpass_stack(rc, filt, nan_aware=True, threads=nth) if post_hp else rc
 
@@ -2754,7 +2785,7 @@ class KLIPReducer(Reducer):
                 return np.nanmedian(dr, axis=0)
             if ct == "mean":
                 return np.nanmean(dr, axis=0)
-            return nw_ang_comb(dr, wang, ref_cube=ref, threads=nth)
+            return nw_ang_comb(dr, wang, ref_cube=ref, threads=nth, nan_var=nan_var)
 
         # the residual frames with data at each pixel and their noise per frame, which the partitions'
         # per-pixel weights and the expected noise take (a user's note of 2026-11-27)
@@ -4116,6 +4147,8 @@ KLIP_GRAM_MODES = ("target", "zone")
 EIG_CUT_MODES = ("relative", "absolute")
 #: the fit's NaN rules (:func:`set_nan_fit`, :attr:`klip_tpe.klip.KLIPParams.nan_fit`)
 NAN_FIT_MODES = ("masked", "zero")
+#: the noise-weighted combination's variance rules (:func:`set_nw_var`, :func:`klip_tpe.klip.nw_ang_comb`)
+NW_VAR_MODES = ("data", "all")
 
 
 def set_zone_center(reducer: Reducer, center: Optional[Sequence[float]], angles: Optional[str] = None) -> List[Any]:
@@ -4269,13 +4302,62 @@ def set_nan_fit(reducer: Reducer, mode: str) -> List[Any]:
     mode = str(mode or "masked").lower()
     if mode not in NAN_FIT_MODES:
         raise ValueError(f"klip_nan_fit is one of {NAN_FIT_MODES}, not {mode!r}")
+    return _set_klip_default(reducer, "klip_nan_fit", mode)
+
+
+def set_nw_var(reducer: Reducer, mode: str) -> List[Any]:
+    """Set ``nw_var`` as the default of every KLIP reducer in a reducer.
+
+    Set it before the worker pool starts, since the workers keep the reducers they were forked with.
+
+    Parameters
+    ----------
+    reducer : Reducer
+        A :class:`PartitionedReducer`, whose partitions are set, or a single reducer.
+    mode : {"data", "all"}
+        Over which frames the noise-weighted combination takes each pixel's variance
+        (:func:`klip_tpe.klip.nw_ang_comb`'s ``nan_var``).  None or empty takes "data".
+
+    Returns
+    -------
+    done : list
+        The partitions it was set on, or ``[None]`` for a single reducer.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is unknown.
+    """
+    mode = str(mode or "data").lower()
+    if mode not in NW_VAR_MODES:
+        raise ValueError(f"nw_var is one of {NW_VAR_MODES}, not {mode!r}")
+    return _set_klip_default(reducer, "nw_var", mode)
+
+
+def _set_klip_default(reducer: Reducer, key: str, value: Any) -> List[Any]:
+    """Set one default of every built-in KLIP reducer in a reducer, those with a ``klip_gram`` default.
+
+    Parameters
+    ----------
+    reducer : Reducer
+        A :class:`PartitionedReducer`, whose partitions are set, or a single reducer.
+    key : str
+        The default.
+    value : object
+        Its value.
+
+    Returns
+    -------
+    done : list
+        The partitions it was set on, or ``[None]`` for a single reducer.
+    """
     subs = getattr(reducer, "reducers", None)
     items = list(subs.items()) if isinstance(subs, dict) and subs else [(None, reducer)]
     done = []
     for pid, r in items:
         d = getattr(r, "defaults", None)
         if isinstance(d, dict) and "klip_gram" in d:
-            d["klip_nan_fit"] = mode
+            d[key] = value
             done.append(pid)
     return done
 

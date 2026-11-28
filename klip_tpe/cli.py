@@ -1782,6 +1782,11 @@ def _protocol_args(p):
                         "pixels where it and every one of its references hold data, the zone's other pixels NaN for "
                         "it). zero takes NaN as 0, as runs made before 2026-11-28 do, which gives a reference's NaN "
                         "edge a step to 0 in the basis. Frames without NaN get the same fit either way")
+    p.add_argument("--nw-var", default=None, choices=["data", "all"],
+                   help="over which frames the noise-weighted combination takes each pixel's variance (default "
+                        "data: the frames that hold data at the pixel, when the frames hold NaN). all takes it over "
+                        "every frame with NaN as 0, as runs made before 2026-11-28 do, which weights up the edge "
+                        "pixels of frames that cover a pixel in part. Frames without NaN combine the same either way")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],
                    help="where the verify, the final grid and the candidate search read a source (default given: a "
                         "known companion or an injection at its given position, so its FAP holds, and a candidate "
@@ -2108,6 +2113,7 @@ def _protocol_config(a) -> dict:
                 **({"verify_position": a.verify_position} if getattr(a, "verify_position", None) else {}),
                 **({"klip_eig_cut": a.klip_eig_cut} if getattr(a, "klip_eig_cut", None) else {}),
                 **({"klip_nan_fit": a.klip_nan_fit} if getattr(a, "klip_nan_fit", None) else {}),
+                **({"nw_var": a.nw_var} if getattr(a, "nw_var", None) else {}),
                 **({"ee_aperture": a.ee_aperture} if getattr(a, "ee_aperture", None) else {}),
                 **({"fmmf_fm_apertures": True} if getattr(a, "fmmf_fm_apertures", False) else {}),
                 **({"stitch_injections": a.stitch_injections} if getattr(a, "stitch_injections", None) else {}),

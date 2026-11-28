@@ -37,7 +37,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from klip_tpe.reducer import (KLIPReducer, ReductionRequest, ReductionResult, _eig_tol, _flag, _nan_fit,
-                              _zone_center, _zone_ext)
+                              _nw_var, _zone_center, _zone_ext)
 
 try:
     from . import klip_gpu as kg          # as klip_tpe.gpu_reducer, next to klip_tpe/klip_gpu.py
@@ -333,7 +333,8 @@ class GPUKLIPReducer(KLIPReducer):
                 warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns outside the zone
                 img = xp.nanmedian(dr, axis=0) if ct == "median" else xp.nanmean(dr, axis=0)
         else:
-            img = kg.nw_ang_comb(be, dr, bang if bnorth is None else bang + (bnorth - self.truenorth))
+            img = kg.nw_ang_comb(be, dr, bang if bnorth is None else bang + (bnorth - self.truenorth),
+                                 nan_var=_nw_var(p, bool(getattr(self, "has_nan", False))))
         del dr
         lap("combine")
         out = be.asnumpy(img).astype(np.float32)

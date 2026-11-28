@@ -983,6 +983,29 @@ before, to the bit.
 - `--klip-nan-fit zero` keeps the zero fill, as runs made before 2026-11-28 and `--from-idl-setup` runs
   do, and a resume keeps the run's rule.
 
+### The noise-weighted combination's variance (`--nw-var`)
+
+The noise-weighted combination (`klip.nw_ang_comb`) turns each derotated frame back to the pupil,
+takes each pixel's variance over the frames, and weights each frame's pixel by the inverse of it.  It
+turned the frames back with NaN as 0 and took the variance over every frame, so where a fraction f of
+the frames hold data the variance came out about f times too small and those frames' edge pixels were
+weighted up.  Since 2026-11-28 (a user's note of 2026-11-27) a new run on frames that hold NaN takes it
+over the frames that hold data there (`RunConfig.nw_var = "data"`).
+
+- A frame holds data at a pupil pixel when its finite pixels, turned back with it, cover the pixel's
+  whole bilinear stencil (a turned mask of at least 1 - 1e-3).  The variance is
+  `sum (A - m)^2 / (count - 1)` over those frames, with `m` their mean.
+- A pixel with fewer than 3 such frames takes the median variance of the others.  Before, a pixel
+  outside every frame's data had 0, floored at 1e-6 of the median, and the turned variance near the
+  data's edge interpolated toward that floor.
+- The floor, the frames turned back and forth, and the weights are as before, and so is every pixel
+  where all the frames hold data.  The KLIP-FM frames take the science frames' variance, as before, and
+  the card takes the same rule.  Frames without NaN combine as before, to the bit.
+- On the note's Procyon annulus it took the median 5 sigma contrast from 0.68 to 0.61 of the run's, on
+  top of the partitions' per-pixel weights.
+- `--nw-var all` keeps the variance over every frame, as runs made before 2026-11-28 and
+  `--from-idl-setup` runs do, and a resume keeps the run's rule.
+
 ## A finished run's winners on other frames (`klip-tpe rereduce`)
 
 `klip-tpe rereduce --run-dir RUN` reduces each annulus' winning configuration again and

@@ -707,7 +707,7 @@ def residual_noise(be: Backend, dr_dev) -> float:
     return float(1.4826 * xp.median(xp.abs(v - xp.median(v))))
 
 
-def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray):
+def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray, nan_var: bool = False):
     """Combine one derotated cube with noise weights on the device, as ``nw_ang_comb`` does.
 
     Parameters
@@ -718,6 +718,9 @@ def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray):
         The derotated cube.
     angles : ndarray, shape (M,)
         The frames' angles, in degrees.
+    nan_var : bool, default False
+        Whether each pixel's variance is taken over the frames with data there alone, as
+        ``klip.nw_ang_comb``'s ``nan_var``.
 
     Returns
     -------
@@ -732,6 +735,21 @@ def nw_ang_comb(be: Backend, dr_dev, angles: np.ndarray):
     A = rotate(be, xp.where(fin, dr_dev, 0.0), -np.asarray(angles, float), cval=0.0)
     A = xp.where(xp.isfinite(A), A, 0.0)
     var = xp.var(A, axis=0, ddof=1)
+    if nan_var:
+        # the variance over the frames whose data, turned back, cover the pixel's stencil
+        from klip_tpe.klip import MASK_ON
+        on = rotate(be, fin.astype(xp.float64), -np.asarray(angles, float), cval=0.0, validity=False) >= MASK_ON
+        cnt = on.sum(axis=0)
+        part = cnt < M
+        if bool(part.any()):
+            Ap, op, cp = A[:, part], on[:, part], cnt[part]
+            mean = (Ap * op).sum(axis=0) / xp.maximum(cp, 1)
+            var = var.copy()
+            var[part] = (((Ap - mean) ** 2) * op).sum(axis=0) / xp.maximum(cp - 1, 1)
+            few = cnt < 3
+            good = ~few & (var > 0)
+            if bool(few.any()):
+                var[few] = float(xp.median(var[good])) if bool(good.any()) else 0.0
     pos = var[var > 0]
     vfloor = float(xp.median(pos)) * 1e-6 if int(pos.size) else 1e-30
     var = xp.maximum(var, vfloor)
