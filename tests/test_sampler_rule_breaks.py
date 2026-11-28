@@ -98,3 +98,25 @@ def test_a_run_turns_the_fallback_on_and_an_old_run_keeps_it_off(tmp_path):
         line = r._sampler_note(0)
         assert line in log and "3 draw(s) placed one source at a time" in line and "1 draw(s) injected" in line
         assert r._sampler_note(1) is None                                  # each annulus its own count
+
+
+@pytest.mark.parametrize("width", [80.0, 150.0, 280.0])
+def test_a_coverage_mask_wider_than_the_sources_spacing_takes_them_one_at_a_time(width):
+    """A forbidden_mask, as ``min_coverage`` makes it, over a sector wider than 360/n (a user's note of 2026-11-27).
+
+    The NOMIC archive session found two of a Procyon run's six sources at coverage 0.41 and 0.12, below the
+    run's floor of 0.5, under code from before the fallback.  With it every draw keeps clear of the mask.
+    """
+    px, n = 0.05, 101
+    yy, xx = np.mgrid[0:n, 0:n]
+    cx = cy = (n - 1) / 2.0
+    pa = np.degrees(np.arctan2(-(xx - cx), yy - cy)) % 360.0            # east of north, as the sampler's "pa"
+    mask = np.abs((pa - 200.0 + 180.0) % 360.0 - 180.0) <= width / 2.0     # one sector of this width
+    s = PositionSampler(fwhm_as=0.2, forbidden_mask=mask, mask_pxscale=px, mask_angle_convention="pa")
+    draws, said = _draw(s, 6)
+    assert not any(_bad(s, d) for d in draws)
+    assert s.n_rule_breaks == 0 and s.n_fallbacks == 20 and len(said) == 1
+    old = PositionSampler(fwhm_as=0.2, forbidden_mask=mask, mask_pxscale=px, mask_angle_convention="pa",
+                          fallback=False)
+    draws, _ = _draw(old, 6)
+    assert all(_bad(old, d) for d in draws) and old.n_rule_breaks == 20

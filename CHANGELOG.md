@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 2026-11-28 (a test of the sampler on a coverage mask wider than its sources' spacing)
+
+- A user's note of 2026-11-27 found two of six sources of a NOMIC run at coverages of 0.41 and 0.12,
+  below the run's floor of 0.5, under code from before the sampler's fallback of 2026-11-25
+  (`RunConfig.sampler_fallback`).  The fallback covers it, and
+  `tests/test_sampler_rule_breaks.py` now checks it on a `forbidden_mask` over a sector of 80 to 280
+  degrees, as `min_coverage` makes one, where six evenly spaced sources cannot all miss it.  No code
+  changes.
+
 ## Unreleased — 2026-11-28 (the S/N maps' noise map, from the residual frames' counts)
 
 After a user's note of 2026-11-27, on the edge-of-frame artifacts of NOMIC's Procyon_3 and 4.
