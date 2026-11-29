@@ -779,7 +779,11 @@ its own, its jobs going to the CPU workers.  `card.json` records every card and 
 
 The log says when each card is up, with its name and driver, and when it is left out.  If a card
 cannot start, a worker dies, or 3 jobs fail on it, its jobs go back to the CPU workers and the
-run goes on without it.  `final_results.json` and `bench_summary.txt` give the cards' jobs and
+run goes on without it.  Each worker, card or CPU, sends its results through a pipe of its own
+(`ProcessPool._spawn`), so a worker the kernel's OOM killer or a CUDA crash ends in the middle of a
+result ends only its own pipe.  A card worker's then takes its card out at once, and a CPU worker's
+fails the evaluation with the message to resume.  Under the one result queue the workers shared
+before 2026-11-29, the run could wait on the broken message for good.  `final_results.json` and `bench_summary.txt` give the cards' jobs and
 the fraction of the time their workers were busy, from which to set the next run's share.  Each
 record in `results.jsonl` lists the nights the cards reduced (`meta.card`, and `meta.draw_card`
 draw by draw, with `meta.card_index` and `meta.draw_card_index` on several cards).  After each

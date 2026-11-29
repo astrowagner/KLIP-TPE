@@ -42,13 +42,12 @@ def test_queues_retry_a_partially_initialized_synchronize(monkeypatch):
     class FlakyCtx:
         def Queue(self):
             calls.append(1)
-            if len(calls) <= 2:            # both queues of the first attempt fail
+            if len(calls) <= 2:            # the first two attempts fail
                 raise ImportError("cannot import name 'SEM_VALUE_MAX' from partially "
                                   "initialized module 'multiprocessing.synchronize'")
             return f"q{len(calls)}"
 
-    a, b = ProcessPool._queues(FlakyCtx())
-    assert (a, b) == ("q3", "q4")
+    assert ProcessPool._job_queue(FlakyCtx()) == "q3"
 
 
 def test_queues_give_up_with_the_real_error_after_the_retries(monkeypatch):
@@ -57,19 +56,18 @@ def test_queues_give_up_with_the_real_error_after_the_retries(monkeypatch):
             raise ImportError("no working sem_open on this platform")
 
     with pytest.raises(ImportError, match="sem_open"):
-        ProcessPool._queues(BrokenCtx(), tries=2)
+        ProcessPool._job_queue(BrokenCtx(), tries=2)
 
 
 def test_queues_are_built_for_real_from_a_fork_context():
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("no fork start method")
-    a, b = ProcessPool._queues(mp.get_context("fork"))
+    a = ProcessPool._job_queue(mp.get_context("fork"))
     try:
         a.put(("hello", 1))
         assert a.get(timeout=5) == ("hello", 1)
     finally:
-        for q in (a, b):
-            q.close()
+        a.close()
 
 
 def test_a_concurrent_importer_cannot_break_queue_creation():
@@ -90,8 +88,7 @@ def test_a_concurrent_importer_cannot_break_queue_creation():
     try:
         ctx = mp.get_context("fork")
         for _ in range(8):
-            a, b = ProcessPool._queues(ctx)
-            a.close(); b.close()
+            ProcessPool._job_queue(ctx).close()
     finally:
         stop.set()
         t.join(timeout=2)

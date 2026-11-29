@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (each worker sends its results through a pipe of its own)
+
+- **A worker that dies in the middle of a result no longer hangs the run.**  The CPU and card workers
+  shared one result queue, written by a feeder thread under one lock.  A worker that died while its result
+  was being written left the collector reading the rest of the message for good, since the other workers
+  kept the pipe open, and could leave the lock held against every other worker.  The audit of 2026-11-25
+  saw `tests/test_card_worker.py`'s `Dies` case hang 41 minutes that way, and CI's slow job twice stalled
+  until its limit.  A user's note of 2026-11-28 asked for the fix.
+- **Each worker now sends through a one-way pipe of its own** (`ProcessPool._spawn`), whose write end only
+  it holds, made just before its fork and closed in the parent just after.  The collector waits on every
+  pipe at once (`multiprocessing.connection.wait`) and takes each message whole.  A worker's death ends its
+  own pipe alone: a card worker's leaves its card out at once, its jobs going to the CPU workers, and a
+  CPU worker's fails the evaluation with the message to resume, as a dead CPU worker did before.  A result
+  goes whole into the pipe before the worker takes its next job.
+- `ProcessPool._queues` is `_job_queue`, the CPU workers' one queue of jobs.
+- Docs: RUNNING.md.  Tests: `tests/test_pool_pipes.py` (a CPU worker and a card worker dying mid-message,
+  results of 32 MB from several workers at once), `tests/test_pool_mode.py`.
+
 ## Unreleased — 2026-11-29 (a search no longer tells apart configurations that reduce identically)
 
 - **A new run records each proposal at one point of the configurations that reduce identically**

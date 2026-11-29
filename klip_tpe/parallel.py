@@ -420,7 +420,6 @@ def describe(workers: int, n_partitions: int, procs: Optional[int] = None,
 import heapq
 import multiprocessing as _mp
 import pickle
-import queue as _queue
 import sys
 
 # ``multiprocessing.Queue.__init__`` finishes with a *lazy* import -- CPython's own comment
@@ -475,11 +474,26 @@ def _watch_parent(ppid: int, period: float = 2.0) -> None:
     threading.Thread(target=watch, name="klip-parent-watch", daemon=True).start()
 
 
-def _worker_main(reducers, inq, outq, ppid: Optional[int] = None):
+def _post(out, item) -> None:
+    """Send a worker's message to the parent, through its own result pipe (or a queue, as tests may give).
+
+    Parameters
+    ----------
+    out : multiprocessing.connection.Connection or queue
+        The write end of the worker's result pipe.
+    item : tuple
+        The message.
+    """
+    send = getattr(out, "send", None)
+    (send if callable(send) else out.put)(item)
+
+
+def _worker_main(reducers, inq, out, ppid: Optional[int] = None):
     """Run a worker's loop, ``(job_id, pid, request)`` in and ``(job_id, result or exception, seconds)`` out.
 
     The worker ignores SIGINT, since the parent owns the interrupt and the workers stop when it tells
-    them to, or when the watchdog sees it gone.  A None job ends the loop.
+    them to, or when the watchdog sees it gone.  A None job ends the loop.  Each result goes whole into
+    the worker's own pipe before it takes the next job.
 
     Parameters
     ----------
@@ -487,8 +501,8 @@ def _worker_main(reducers, inq, outq, ppid: Optional[int] = None):
         The reducers, by partition id.
     inq : multiprocessing.Queue
         Queue of the jobs.
-    outq : multiprocessing.Queue
-        Queue of the results.
+    out : multiprocessing.connection.Connection
+        The write end of the worker's own result pipe, which only this process holds.
     ppid : int or None, default None
         The parent's process id, for the watchdog (:func:`_watch_parent`).
     """
@@ -516,9 +530,9 @@ def _worker_main(reducers, inq, outq, ppid: Optional[int] = None):
             res = exc
         dt = time.perf_counter() - t0     # the reduction alone, for the parent's split of busy time
         try:
-            outq.put((job_id, res, dt))
-        except Exception as exc:         # unpicklable result
-            outq.put((job_id, RuntimeError(f"worker result not picklable: {exc!r}"), dt))
+            _post(out, (job_id, res, dt))
+        except Exception as exc:         # unpicklable result, pickled before a byte is sent
+            _post(out, (job_id, RuntimeError(f"worker result not picklable: {exc!r}"), dt))
 
 
 # ----------------------------------------------------------------------------
@@ -989,7 +1003,7 @@ def _is_out_of_memory(exc: BaseException) -> bool:
                                             and "memory" in str(exc).lower())
 
 
-def _card_worker_main(reducers, inq, outq, ppid: Optional[int] = None, index: int = 0, workers: int = 1,
+def _card_worker_main(reducers, inq, out, ppid: Optional[int] = None, index: int = 0, workers: int = 1,
                       device: Optional[str] = None, card: int = 0):
     """Run a card worker's loop.
 
@@ -1007,8 +1021,8 @@ def _card_worker_main(reducers, inq, outq, ppid: Optional[int] = None, index: in
         The card reducers, by partition id.
     inq : multiprocessing.Queue
         Queue of the card's jobs.
-    outq : multiprocessing.Queue
-        Queue of the results, shared with the CPU workers.
+    out : multiprocessing.connection.Connection
+        The write end of the worker's own result pipe, which only this process holds.
     ppid : int or None, default None
         The parent's process id, for the watchdog.
     index : int, default 0
@@ -1045,10 +1059,10 @@ def _card_worker_main(reducers, inq, outq, ppid: Optional[int] = None, index: in
                     for v in info.values():
                         v["memory_cap_gb"] = round(cap / 1e9, 2)
                 break
-        outq.put(("card-ready", index, info))
+        _post(out, ("card-ready", index, info))
     except BaseException as exc:          # noqa: BLE001 - no card, no CuPy, no memory: CPU-only
         try:
-            outq.put(("card-failed", index, f"{type(exc).__name__}: {exc}"))
+            _post(out, ("card-failed", index, f"{type(exc).__name__}: {exc}"))
         except Exception:
             pass
         return
@@ -1077,9 +1091,9 @@ def _card_worker_main(reducers, inq, outq, ppid: Optional[int] = None, index: in
                 pass
         dt = time.perf_counter() - t
         try:
-            outq.put(("card", job_id, res, dt, index))
+            _post(out, ("card", job_id, res, dt, index))
         except Exception as exc:
-            outq.put(("card", job_id, RuntimeError(f"card result not picklable: {exc!r}"), dt, index))
+            _post(out, ("card", job_id, RuntimeError(f"card result not picklable: {exc!r}"), dt, index))
 
 
 class _Card:
@@ -1234,11 +1248,13 @@ class ProcessPool:
         if sys.platform == "darwin":
             os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
         pin_blas()                      # no BLAS thread pools alive across the fork
-        self.inq, self.outq = self._queues(ctx)
+        self.inq = self._job_queue(ctx)
         me = os.getpid()
-        self.procs = [ctx.Process(target=_worker_main, args=(reducers, self.inq, self.outq, me),
-                                  name=f"klip-worker-{i}", daemon=True) for i in range(self.n)]
-        # the card workers: a queue for each card, the same result queue
+        #: each worker's result pipe, its read end to ("cpu", worker) or ("card", card worker)
+        self._readers: Dict[Any, Tuple[str, int]] = {}
+        self.procs = [self._spawn(ctx, f"klip-worker-{i}", _worker_main, (reducers, self.inq), (me,), ("cpu", i))
+                      for i in range(self.n)]
+        # the card workers: a queue for each card, a result pipe for each worker
         shares = list(getattr(card, "shares", None) or [getattr(card, "share", 0.0)]) if card is not None else []
         self.card = card if (card is not None and card.reducers and max(shares) > 0) else None
         self.card_procs: list = []
@@ -1261,16 +1277,14 @@ class ProcessPool:
                 c = _Card(k, dev, sh, self.card.workers, "card" if len(devs) == 1 else f"card {k}")
                 c.inq = ctx.Queue()
                 for j in range(self.card.workers):
-                    c.procs.append(ctx.Process(target=_card_worker_main,
-                                               args=(self.card.reducers, c.inq, self.outq, me, g, self.card.workers,
-                                                     dev, k),
-                                               name=f"klip-card-{g}", daemon=True))
                     self._card_worker[g] = (c, j)
+                    c.procs.append(self._spawn(ctx, f"klip-card-{g}", _card_worker_main, (self.card.reducers, c.inq),
+                                               (me, g, self.card.workers, dev, k), ("card", g)))
                     g += 1
                 self._cards.append(c)
                 self.card_procs.extend(c.procs)
-        for p in self.procs + self.card_procs:
-            p.start()
+        # made after every fork, so no worker holds it: close() writes to it to wake the collector
+        self._wake_r, self._wake_w = ctx.Pipe(duplex=False)
         # belt and braces: a clean exit, a SIGTERM or an unhandled exception all reap the
         # pool; the watchdog in each worker covers SIGKILL, which no handler can catch
         atexit.register(self.close)
@@ -1289,9 +1303,48 @@ class ProcessPool:
         self._collector = threading.Thread(target=self._collect, name="klip-pool-results", daemon=True)
         self._collector.start()
 
+    def _spawn(self, ctx, name: str, target, head: tuple, tail: tuple, key: Tuple[str, int]):
+        """Start one worker with a result pipe of its own, whose write end only the worker holds.
+
+        The pipe is made just before the fork and the parent's copy of its write end is closed just after, so
+        no other process holds it, not even a worker forked later.  The worker's death then ends its pipe
+        alone, in the middle of a message too, and nothing it held up stops another worker's results.  Under
+        one queue shared by every worker, a worker that died while its result was being written left the
+        collector reading the rest of it for good, the other workers keeping the pipe open, and could leave
+        the queue's lock held against every other worker (``tests/test_card_worker.py``'s ``Dies`` case hung
+        41 minutes in the audit of 2026-11-25).
+
+        Parameters
+        ----------
+        ctx : multiprocessing.context.BaseContext
+            The fork context.
+        name : str
+            The process' name.
+        target : callable
+            The worker's main function, called as ``target(*head, out, *tail)``.
+        head, tail : tuple
+            Its arguments before and after the pipe's write end.
+        key : tuple of (str, int)
+            ``("cpu", worker)`` or ``("card", card worker)``, which :meth:`_collect` reads it as.
+
+        Returns
+        -------
+        process : multiprocessing.Process
+            The worker, started.
+        """
+        r, w = ctx.Pipe(duplex=False)
+        p = ctx.Process(target=target, args=tuple(head) + (w,) + tuple(tail), name=name, daemon=True)
+        try:
+            p.start()
+        finally:
+            w.close()
+        self._readers[r] = key
+        return p
+
     @staticmethod
-    def _queues(ctx, tries: int = 3):
-        """Make the two queues, retrying the import race the comment above this section describes.
+    def _job_queue(ctx, tries: int = 3):
+        """Make the queue of the CPU workers' jobs, retrying the import race the comment above this section
+        describes.
 
         The pre-import should make the race impossible, and this is the second guard, since losing it costs
         a whole run in thread mode.
@@ -1307,8 +1360,6 @@ class ProcessPool:
         -------
         inq : multiprocessing.Queue
             Queue of the jobs.
-        outq : multiprocessing.Queue
-            Queue of the results.
 
         Raises
         ------
@@ -1318,7 +1369,7 @@ class ProcessPool:
         last = None
         for _ in range(max(tries, 1)):
             try:
-                return ctx.Queue(), ctx.Queue()
+                return ctx.Queue()
             except ImportError as exc:              # partially initialized synchronize
                 last = exc
                 try:
@@ -1328,7 +1379,7 @@ class ProcessPool:
                 except Exception:
                     pass
                 time.sleep(0.05)
-        raise last if last is not None else RuntimeError("could not create worker queues")
+        raise last if last is not None else RuntimeError("could not create the worker queue")
 
     def alive(self) -> bool:
         """Tell whether every CPU worker is alive, which the card workers are not needed for.
@@ -1754,59 +1805,122 @@ class ProcessPool:
     def _collect(self) -> None:
         """Run the collector thread, which settles each result's future.
 
-        Every outstanding job fails when a worker has died, since it can never come back, or when the pool
-        closes.  A card worker's message goes to :meth:`_card_result`.
+        It waits on every worker's result pipe at once (:meth:`_spawn`) and takes each message whole.  A
+        worker's death ends its own pipe alone (:meth:`_pipe_ended`): a CPU worker's fails every outstanding
+        job, since its job can never come back, and a card worker's leaves its card out, the card's jobs going
+        to the CPU workers.  Every outstanding job also fails when the pool closes.  A card worker's message
+        goes to :meth:`_card_result`.
         """
+        from multiprocessing.connection import wait as _wait
         last_check = time.time()
         while not self._closed:
             if self.card is not None and time.time() - last_check > 1.0:
                 last_check = time.time()
                 self._check_card()
             try:
-                item = self.outq.get(timeout=1.0)
-            except _queue.Empty:
-                try:
-                    if not self._closed and not self.alive():
-                        dead = [p.name for p in self.procs if not p.is_alive()]
-                        self._fail_all(lambda n: RuntimeError(
-                            f"klip-tpe worker(s) {', '.join(dead)} died while {n} job(s) were outstanding, "
-                            f"so this evaluation can never complete. The run checkpoints after every "
-                            f"evaluation -- restart it with  klip-tpe resume"))
-                except Exception:
-                    pass
+                ready = _wait(list(self._readers) + [self._wake_r], timeout=1.0)
+            except (OSError, ValueError):      # a pipe closed under the wait: the pool is closing
+                if self._closed:
+                    break
+                ready = []
+            if not ready:
+                self._fail_if_dead()
                 continue
-            except Exception:                  # the queue went away (interpreter exit)
-                break
-            if item is None:                   # close()
-                break
-            if isinstance(item, tuple) and item and isinstance(item[0], str):
+            for r in ready:
+                if r is self._wake_r or self._closed:
+                    continue                   # close(): the loop ends
                 try:
-                    self._card_result(item)    # a card worker's message
-                except Exception:
-                    pass
-                continue
+                    item = r.recv()
+                except (EOFError, OSError):    # the worker is gone, maybe in the middle of a message
+                    self._pipe_ended(r)
+                    continue
+                except Exception:              # a message that does not unpickle here
+                    continue
+                self._take(item)
+        for r in list(self._readers) + [self._wake_r]:
             try:
-                jid, res = item[0], item[1]
-                with self._lock:
-                    self._tick()
-                    if len(item) > 2 and item[2] is not None:
-                        self.cpu_work += float(item[2])
-                    f = self._futures.pop(jid, None)
-                    self._busy = max(self._busy - 1, 0)
-                    self._threads_running -= self._threads.pop(jid, 0)
-                    t_sent = self._sent.pop(jid, None)
-                    if t_sent is not None:
-                        self.cpu_busy += time.perf_counter() - t_sent
-                        self.cpu_jobs += 1
-                    self._dispatch()
-                if f is not None and not f.done():
-                    if isinstance(res, BaseException):
-                        f.set_exception(res)
-                    else:
-                        f.set_result(res)
+                r.close()
             except Exception:
                 pass
         self._fail_all(lambda n: RuntimeError(f"klip-tpe worker pool closed with {n} job(s) outstanding"))
+
+    def _fail_if_dead(self) -> None:
+        """Fail every outstanding job when a CPU worker has died, since its job can never come back."""
+        try:
+            if not self._closed and not self.alive():
+                dead = [p.name for p in self.procs if not p.is_alive()]
+                self._fail_all(lambda n: RuntimeError(
+                    f"klip-tpe worker(s) {', '.join(dead)} died while {n} job(s) were outstanding, "
+                    f"so this evaluation can never complete. The run checkpoints after every "
+                    f"evaluation -- restart it with  klip-tpe resume"))
+        except Exception:
+            pass
+
+    def _pipe_ended(self, r) -> None:
+        """Take the end of a worker's result pipe, its write end closed by the worker's exit or death.
+
+        Parameters
+        ----------
+        r : multiprocessing.connection.Connection
+            The pipe's read end.
+        """
+        kind, idx = self._readers.pop(r, (None, None))
+        try:
+            r.close()
+        except Exception:
+            pass
+        if self._closed or kind is None:
+            return
+        if kind == "card":
+            c, j = self._card_worker.get(idx, (None, None))
+            if c is None:
+                return
+            with self._lock:
+                if c.ok and j not in c.gone:
+                    self._card_down(c, f"card worker(s) {c.procs[j].name} died")
+            return
+        name = self.procs[idx].name if 0 <= int(idx) < len(self.procs) else f"klip-worker-{idx}"
+        dead = sorted({name} | {p.name for p in self.procs if not p.is_alive()})
+        self._fail_all(lambda n: RuntimeError(
+            f"klip-tpe worker(s) {', '.join(dead)} died while {n} job(s) were outstanding, "
+            f"so this evaluation can never complete. The run checkpoints after every "
+            f"evaluation -- restart it with  klip-tpe resume"))
+
+    def _take(self, item) -> None:
+        """Settle the future of a CPU worker's result, or hand a card worker's message to :meth:`_card_result`.
+
+        Parameters
+        ----------
+        item : tuple
+            ``(job_id, result or exception, seconds)``, or a card worker's message.
+        """
+        if isinstance(item, tuple) and item and isinstance(item[0], str):
+            try:
+                self._card_result(item)        # a card worker's message
+            except Exception:
+                pass
+            return
+        try:
+            jid, res = item[0], item[1]
+            with self._lock:
+                self._tick()
+                if len(item) > 2 and item[2] is not None:
+                    self.cpu_work += float(item[2])
+                f = self._futures.pop(jid, None)
+                self._busy = max(self._busy - 1, 0)
+                self._threads_running -= self._threads.pop(jid, 0)
+                t_sent = self._sent.pop(jid, None)
+                if t_sent is not None:
+                    self.cpu_busy += time.perf_counter() - t_sent
+                    self.cpu_jobs += 1
+                self._dispatch()
+            if f is not None and not f.done():
+                if isinstance(res, BaseException):
+                    f.set_exception(res)
+                else:
+                    f.set_result(res)
+        except Exception:
+            pass
 
     def _fail_all(self, make_exc) -> None:
         """Fail every outstanding job, and clear the waiting and the card's jobs.
@@ -1846,10 +1960,12 @@ class ProcessPool:
             p.join(timeout=5)
             if p.is_alive():
                 p.terminate()
-        try:
-            self.outq.put(None)                # wakes the collector
-        except Exception:
-            pass
+        wake = getattr(self, "_wake_w", None)
+        if wake is not None:
+            try:
+                wake.send_bytes(b"\0")        # wakes the collector
+            except Exception:
+                pass
 
     def __del__(self):
         """Close the pool, ignoring any error.
