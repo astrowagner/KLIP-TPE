@@ -543,6 +543,15 @@ class RunConfig:
     save_eval_images: bool = True         # per-eval injected/clean crops (annulusNN/evals/, IDL evalNNNN_score_inj)
     batch: int = 1                        # trials in flight (>1: another trajectory than 1, see batch_mode)
     batch_mode: str = "pipeline"          # "pipeline" (a new proposal when the oldest trial is in) | "sync"
+    #: Adjust ``batch``, the trials in flight, every ``batch_adapt_every`` trials of a pipelined search,
+    #: between ``batch_min`` and ``batch_max``, from how long the main thread waited for the oldest trial
+    #: and how idle the workers were (:meth:`Runner._batch_adapt`).  The command line's ``--batch auto``,
+    #: the default for its new runs, starts at :data:`BATCH_AUTO_START`.  The trajectory then depends on
+    #: the machine's timing.  A run saved before 2026-11-29 has none and keeps its number.
+    batch_auto: bool = False
+    batch_min: int = 8
+    batch_max: int = 64
+    batch_adapt_every: int = 25
     bench_tag: str = "none"
     notes: str = ""
     # --- protocol extensions (defaults reproduce the previous behavior) ---
@@ -941,6 +950,89 @@ def _final_score(r: "AnnulusResult") -> float:
         return float(r.winner_score)
     v = fg.get("validated_score")
     return float("nan") if v is None else float(v)
+
+
+#: where ``RunConfig.batch_auto`` starts the trials in flight of a new run (``--batch auto``)
+BATCH_AUTO_START = 16
+
+#: the main thread waited for the oldest trial at least this fraction of a stretch: more trials in flight,
+#: if the workers have room (:func:`batch_step`)
+BATCH_WAIT_MORE = 0.2
+#: ... at most this fraction: fewer, since the search goes at the main thread's pace
+BATCH_WAIT_LESS = 0.05
+#: the CPU workers sat idle with no job waiting at least this fraction of their time: they have room
+BATCH_DRY_ROOM = 0.2
+#: ... at most this fraction, with every card busy at least :data:`BATCH_CARD_FULL`: they are full
+BATCH_DRY_FULL = 0.05
+#: a card busy less than this fraction of the time has room
+BATCH_CARD_ROOM = 0.6
+#: a card busy at least this fraction of the time is full
+BATCH_CARD_FULL = 0.9
+
+
+def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = None,
+               cards: Optional[Sequence[float]] = None) -> Tuple[int, str]:
+    """Return the trials in flight for the next stretch of a pipelined search, and which way it moved.
+
+    More when the main thread waited for the oldest trial and the workers had room, since trials then came
+    back slowly while workers sat idle.  Fewer when the main thread hardly waited, since the search then goes
+    at its pace and fewer trials in flight only make the proposals fresher.  Fewer too when it waited but
+    the workers were full, since more trials would only queue.  A step up is a quarter of the number, at
+    least 2, and a step down an eighth, at least 1, so the number settles rather than swings.
+
+    Parameters
+    ----------
+    b : int
+        The trials in flight now.
+    lo : int
+        The fewest.
+    hi : int
+        The most.
+    wait : float
+        Fraction of the stretch the main thread waited for the oldest trial.
+    dry : float or None, default None
+        Fraction of the CPU workers' time they sat idle with no job waiting, None when not measured.
+    cards : sequence of float or None, default None
+        Each card's busy fraction, None without cards.
+
+    Returns
+    -------
+    b : int
+        The trials in flight from now on.
+    moved : {"more", "fewer", "same"}
+        Which way the number moved.
+    """
+    busy = [float(v) for v in (cards or []) if v is not None]
+    room = (dry is None and not busy) or (dry is not None and dry >= BATCH_DRY_ROOM) \
+        or any(v < BATCH_CARD_ROOM for v in busy)
+    full = dry is not None and dry <= BATCH_DRY_FULL and all(v >= BATCH_CARD_FULL for v in busy)
+    b, lo, hi = int(b), max(int(lo), 1), max(int(hi), 1)
+    if wait >= BATCH_WAIT_MORE and room:
+        new = b + max(2, int(round(b / 4.0)))
+    elif wait <= BATCH_WAIT_LESS or (wait >= BATCH_WAIT_MORE and full):
+        new = b - max(1, int(round(b / 8.0)))
+    else:
+        new = b
+    new = min(max(new, lo), max(hi, lo))
+    return new, ("more" if new > b else "fewer" if new < b else "same")
+
+
+def _batch_text(auto: bool, b: int) -> str:
+    """Return the trials in flight for the log, such as "16" or "auto, at 16".
+
+    Parameters
+    ----------
+    auto : bool
+        Whether the number adjusts itself (``RunConfig.batch_auto``).
+    b : int
+        The number.
+
+    Returns
+    -------
+    text : str
+        The text.
+    """
+    return f"auto, at {int(b)}" if auto else f"{int(b)}"
 
 
 def _shares_text(shares: Optional[Sequence[float]]) -> str:
@@ -1453,6 +1545,8 @@ class Runner:
         self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
         self._card_win: Optional[Dict[str, Any]] = None     # the counts at the last re-balance
         self._card_since = 0                                # search trials since then
+        self._batch_win: Optional[Dict[str, Any]] = None    # the measures at the last change of batch
+        self._batch_since = 0                               # search trials since then
         self._calib_images: Optional[Dict[str, Any]] = None
         self._k_default = int(self.cfg.defaults.get("k_klip", 10) or 10)
         self._resumed = False
@@ -2045,6 +2139,7 @@ class Runner:
         self._card_win = self._card_mark
         self._card_since = 0
         self._card_trials = []
+        self._batch_win, self._batch_since = None, 0
         self._main_acc = {"t0": time.time(), "resumed": bool(resumed), "n": 0, "wait": 0.0, "trial_wait": 0.0,
                           "score": 0.0, "record": 0.0, "propose": 0.0, "rest": 0.0,
                           "ckpt0": dict(getattr(self, "_ckpt_stats", None) or {})}
@@ -2266,6 +2361,138 @@ class Runner:
                 f.write(json.dumps(entry, default=_json_default) + "\n")
         except OSError as exc:                       # a record for the reader, never fatal
             self.log(f"  card_shares.jsonl: {exc!r}")
+
+    def _batch_measures(self) -> Dict[str, Any]:
+        """Return what :meth:`_batch_adapt` measures a stretch by, as it stands now.
+
+        Returns
+        -------
+        measures : dict
+            ``t``, ``wait`` (the main thread's wait for the oldest trial so far in this annulus' search),
+            ``cpu`` (:meth:`_cpu_counts`) and ``card`` (:meth:`_card_counts`).
+        """
+        acc = self._main_acc if isinstance(self._main_acc, dict) else {}
+        return {"t": time.time(), "wait": float(acc.get("wait", 0.0)), "cpu": self._cpu_counts(),
+                "card": self._card_counts()}
+
+    def _batch_adapt(self, ia: int) -> None:
+        """Count a search trial in, and every ``batch_adapt_every`` trials adjust the trials in flight.
+
+        Only a pipelined search on a parallel reducer under ``RunConfig.batch_auto`` adjusts them.  A
+        stretch is measured by the main thread's wait for the oldest trial, the
+        CPU workers' idle time with no job waiting and each card's busy time, and :func:`batch_step` takes
+        the next number from them.  Each change is logged and appended to ``batch.jsonl`` in the run
+        directory, and the checkpoint's configuration keeps the number.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        """
+        c = self.cfg
+        if not (getattr(c, "batch_auto", False) and self._pipelined() and self._parallel_reducer()):
+            return
+        self._batch_since += 1
+        win = self._batch_win
+        if win is None:
+            self._batch_win, self._batch_since = self._batch_measures(), 0
+            return
+        if self._batch_since < max(int(c.batch_adapt_every), 1):
+            return
+        now = self._batch_measures()
+        wall = now["t"] - win["t"]
+        if not wall > 0:
+            return
+        wait = min(max(now["wait"] - win["wait"], 0.0) / wall, 1.0)
+        dry = None
+        if now["cpu"] is not None and win["cpu"] is not None:
+            dt = max(now["cpu"]["t"] - win["cpu"]["t"], 1e-9)
+            dry = min(max(now["cpu"]["idle_dry_s"] - win["cpu"]["idle_dry_s"], 0.0)
+                      / (max(int(now["cpu"]["workers"]), 1) * dt), 1.0)
+        cards = None
+        if now["card"] is not None and win["card"] is not None \
+                and len(now["card"]["cards"]) == len(win["card"]["cards"]):
+            dt = max(now["card"]["t"] - win["card"]["t"], 1e-9)
+            cards = [min(max(c1["busy_s"] - c0["busy_s"], 0.0) / (c1["workers"] * dt), 1.0)
+                     for c1, c0 in zip(now["card"]["cards"], win["card"]["cards"]) if c1["up"]]
+        b = int(c.batch)
+        new, moved = batch_step(b, int(c.batch_min), int(c.batch_max), wait, dry, cards)
+        n_trials, self._batch_win, self._batch_since = self._batch_since, now, 0
+        if new == b:
+            return
+        c.batch = new
+        said = (f"the main thread waited {100 * wait:.0f} % of the time for the oldest trial"
+                + ("" if dry is None else f", the CPU workers sat idle with nothing queued {100 * dry:.0f} %")
+                + ("" if not cards else ", " + " and ".join(
+                    (f"card {k} busy" if len(cards) > 1 else "the card busy") + f" {100 * v:.0f} %"
+                    for k, v in enumerate(cards))))
+        self.log(f"[ann {ia+1}] trials in flight {b} -> {new}: over the last {n_trials} trials {said}")
+        self._batch_record(ia, {"batch": new, "previous": b, "auto": True, "trials": n_trials,
+                                "wait": round(wait, 4), "cpu_dry": None if dry is None else round(dry, 4),
+                                "cards_busy": None if cards is None else [round(v, 4) for v in cards]})
+
+    def _batch_record(self, ia: Optional[int], entry: Dict[str, Any]) -> None:
+        """Append a change of the trials in flight to ``batch.jsonl`` in the run directory.
+
+        Parameters
+        ----------
+        ia : int or None
+            The annulus, counted from 0, None for the run's.
+        entry : dict
+            The change, to which the annulus, the trials so far and the time are added.
+        """
+        rec = dict({"annulus": None if ia is None else int(ia) + 1,
+                    "after_trials": 0 if self.history is None else len(self.history)}, **entry)
+        rec["time"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+            with open(os.path.join(self.run_dir, "batch.jsonl"), "a") as f:
+                f.write(json.dumps(rec, default=_json_default) + "\n")
+        except OSError as exc:                       # a record for the reader, never fatal
+            self.log(f"  batch.jsonl: {exc!r}")
+
+    def set_batch(self, value) -> None:
+        """Set the trials in flight from here on, a number or ``"auto"``, as ``klip-tpe resume --batch`` does.
+
+        ``"auto"`` starts from the run's number, or from :data:`BATCH_AUTO_START` for a run that kept one
+        trial in flight, within ``RunConfig.batch_min`` and ``batch_max``, and puts the run on the pipeline
+        (``batch_mode "pipeline"``), the only search it adjusts.  A change is logged and appended to
+        ``batch.jsonl``, and the checkpoint's configuration keeps it.
+
+        Parameters
+        ----------
+        value : int or str
+            The number, at least 1, or ``"auto"``.
+
+        Raises
+        ------
+        ValueError
+            If ``value`` is neither ``"auto"`` nor a whole number from 1.
+        """
+        c = self.cfg
+        was_auto, was = bool(getattr(c, "batch_auto", False)), int(c.batch)
+        if str(value).strip().lower() == "auto":
+            auto = True
+            b = min(max(was if was > 1 else BATCH_AUTO_START, int(c.batch_min)), int(c.batch_max))
+        else:
+            try:
+                b = int(str(value).strip())
+            except ValueError:
+                raise ValueError(f"batch {value!r}: a whole number from 1, or auto") from None
+            if b < 1:
+                raise ValueError(f"batch {value!r}: a whole number from 1, or auto")
+            auto = False
+        if (auto, b) == (was_auto, was):
+            self.log(f"  trials in flight: {_batch_text(auto, b)}, as the run has been using")
+            return
+        c.batch_auto, c.batch = auto, b
+        mode = ""
+        if auto and str(getattr(c, "batch_mode", "sync")).lower() != "pipeline":
+            c.batch_mode = "pipeline"
+            mode = ", in the pipeline (it was whole batches)"
+        self.log(f"  trials in flight: {_batch_text(auto, b)} from now on (it was {_batch_text(was_auto, was)}){mode}")
+        self._batch_record(self.ia if self.history is not None else None,
+                           {"batch": b, "previous": was, "auto": auto, "previous_auto": was_auto, "set": True})
 
     def _card_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
         """Return each finished annulus' card numbers, for the run's summary.
@@ -4616,12 +4843,12 @@ class Runner:
             if self._search_pipeline(ia, n_iter, opt):
                 return self._search_annulus(ia)
             return
-        if int(c.batch) > 1:
+        if self._batch_now() > 1:
             why = " (each trial picks its k as it runs, so batches go whole)" \
                 if str(c.batch_mode).lower() == "pipeline" else ""
-            self.log(f"[ann {ia+1}] batches of {int(c.batch)} trials, each batch whole{why}")
+            self.log(f"[ann {ia+1}] batches of {self._batch_now()} trials, each batch whole{why}")
         while len(self.history) < n_iter:
-            nb = max(1, min(c.batch, n_iter - len(self.history)))
+            nb = max(1, min(self._batch_now(), n_iter - len(self.history)))
             t_loop = time.time()
             props = opt.ask(self.history, self.rng, nb)
             if nb > 1 and self._batch_concurrent():
@@ -4709,7 +4936,8 @@ class Runner:
         """Do everything after a trial enters the history.
 
         That is the cards' log lines, a step of the automatic share (:meth:`_card_adapt`), which the trials
-        dispatched next carry, the best images, the trial's files, the checkpoint, the running stitch, the
+        dispatched next carry, and of the trials in flight (:meth:`_batch_adapt`), the best images, the
+        trial's files, the checkpoint, the running stitch, the
         display and the log line.  The display comes last, so the trial is processed but for its own panel when
         the display counts its time from the dispatch.  The log line then gives the same two numbers,
         ``reduce`` from the dispatch until its last reduction was back and ``eval`` until now.  With several
@@ -4742,6 +4970,7 @@ class Runner:
         for line in getattr(self.reducer, "take_card_notes", lambda: [])():
             self.log(line)
         self._card_adapt(ia, rec)                  # the trials that go out next carry a new share
+        self._batch_adapt(ia)                      # and go out to a new number in flight
         bi, bs = self.history.best()
         if i == bi and inj.image is not None and inj.image.ndim == 2:
             self._set_best_images(rec, inj, clean)
@@ -4859,26 +5088,39 @@ class Runner:
         return True
 
     # -- pipelined batches (RunConfig.batch_mode "pipeline") ----------------------
+    def _batch_now(self) -> int:
+        """Return the trials in flight the search keeps now: ``RunConfig.batch``, but 1 under ``batch_auto``
+        on a serial reducer, where trials in flight would only make the proposals staler."""
+        c = self.cfg
+        if getattr(c, "batch_auto", False) and not self._parallel_reducer():
+            return 1
+        return max(int(c.batch), 1)
+
     def _pipelined(self) -> bool:
         """Whether this annulus search keeps ``batch`` trials in flight
-        (:meth:`_search_pipeline`).  Not in the k-scan modes, where each draw picks its own k
-        while it is evaluated, and so draws positions mid-trial."""
+        (:meth:`_search_pipeline`), as it always does under ``batch_auto`` on a parallel reducer.  Not
+        in the k-scan modes, where each draw picks its own k while it is evaluated, and so draws
+        positions mid-trial."""
         c = self.cfg
-        return (int(c.batch) > 1 and str(getattr(c, "batch_mode", "sync")).lower() == "pipeline"
+        auto = bool(getattr(c, "batch_auto", False)) and self._parallel_reducer()
+        return ((self._batch_now() > 1 or auto)
+                and str(getattr(c, "batch_mode", "sync")).lower() == "pipeline"
                 and self.SHARE_CLEAN and not self._kscan_active())
 
     def _search_pipeline(self, ia: int, n_iter: int, opt) -> bool:
         """Search an annulus with ``batch`` trials always in flight.
 
         The first ``batch`` proposals are asked together.  From then on, each time the oldest trial is scored
-        it enters the history, the next proposal is asked from that history (the pending trials count toward
-        the warm-up and the grid, but cannot train the model), its positions are drawn and its reductions go
-        out, and only then are the finished trial's files, display, log line and checkpoint done.  Every
-        generator call happens on this thread in index order, so a seed gives one run whatever the machine
-        and however the reductions finish.  The checkpoint records the trials in flight, with the shares each
-        went out with, and a resume reduces them again before it asks for anything new, so the resumed run is
-        the run that never stopped.  A re-calibration drops the trials in flight and puts the generator back
-        where it was after the trial that triggered it.
+        it enters the history, the next proposals are asked from that history (the pending trials count
+        toward the warm-up and the grid, but cannot train the model), as many as bring the trials in flight
+        back to ``batch``, their positions are drawn and their reductions go out, and only then are the
+        finished trial's files, display, log line and checkpoint done.  Every generator call happens on this
+        thread in index order, so with a fixed ``batch`` a seed gives one run whatever the machine and
+        however the reductions finish.  Under ``RunConfig.batch_auto`` the number moves with the timings
+        (:meth:`_batch_adapt`), and so does the trajectory.  The checkpoint records the trials in flight,
+        with the shares each went out with, and a resume reduces them again before it asks for anything new,
+        so the resumed run is the run that never stopped.  A re-calibration drops the trials in flight and
+        puts the generator back where it was after the trial that triggered it.
 
         Parameters
         ----------
@@ -4895,10 +5137,12 @@ class Runner:
             True when a re-calibration restarted the annulus.
         """
         c = self.cfg
-        b = int(c.batch)
+        b = self._batch_now()
+        auto = bool(getattr(c, "batch_auto", False))
         n = max(int(c.n_remeasure), 1)
         per_trial = n + (1 if self._needs_clean() else 0)
-        q = _ReductionQueue(b * per_trial if self._parallel_reducer() else 1)
+        window = max(b, int(c.batch_max)) if auto else b       # the most trials ever in flight
+        q = _ReductionQueue(window * per_trial if self._parallel_reducer() else 1)
         if not q.serial:
             self._start_workers()
         pend: collections.deque = collections.deque()
@@ -4934,7 +5178,12 @@ class Runner:
             for item in self._take_resume_pending():
                 dispatch(item)
             if not pend and len(self.history) < n_iter:
-                self.log(f"[ann {ia+1}] {b} trials in flight: the next goes out as soon as the oldest is in")
+                if auto:
+                    self.log(f"[ann {ia+1}] {b} trials in flight to start with, adjusted every "
+                             f"{int(c.batch_adapt_every)} trials between {int(c.batch_min)} and {int(c.batch_max)}: "
+                             f"the next goes out as soon as the oldest is in")
+                else:
+                    self.log(f"[ann {ia+1}] {b} trials in flight: the next goes out as soon as the oldest is in")
                 ask(min(b, n_iter - len(self.history)))
             t_loop = time.time()
             acc = self._main_acc if isinstance(self._main_acc, dict) else None
@@ -4958,8 +5207,10 @@ class Runner:
                     self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop)
                     return self._recal_apply(ia, rc)
                 t_rec = time.time()
-                if len(self.history) + len(pend) < n_iter:
-                    ask(1)                          # the pool keeps working through what follows
+                # back to the trials in flight asked for, which _batch_adapt moves under batch_auto
+                k = min(self._batch_now() - len(pend), n_iter - len(self.history) - len(pend))
+                if k > 0:
+                    ask(k)                          # the pool keeps working through what follows
                 t_ask = time.time()
                 self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop)
                 if acc is not None:

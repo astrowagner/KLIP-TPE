@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (the trials in flight adjust themselves, and a resume can set them)
+
+- **`--batch auto`, the default for a new run (it was 1), starts at 16 trials in flight and adjusts the
+  number every 25 trials between 8 and 64** (`RunConfig.batch_auto`, `batch_min`, `batch_max`,
+  `batch_adapt_every`, `runner.batch_step`, `Runner._batch_adapt`).  When the main thread waited for the
+  oldest trial at least 20 % of a stretch and the workers had room, the number goes up by a quarter.  When
+  it waited under 5 %, or the workers were full, it goes down by an eighth, a trial at a time.  Each change
+  goes to the log and to `batch.jsonl`, and the checkpoint keeps the number.  A model of NOMIC's Procyon_4
+  search at bin 1 gave 1.4 times the pace at 24 trials in flight against 16, and 1.8 times at 32, since
+  its CPU workers sat mostly idle.  A user's note of 2026-11-28 asked why the card sat idle in the searches.
+  On a serial reducer `auto` keeps one trial in flight.  Under `auto` the trajectory depends on the
+  machine's timing.
+- **`klip-tpe resume --batch N|auto`** (`Runner.set_batch`) changes a run's trials in flight from there on,
+  in the log and in `batch.jsonl`.  A run started before keeps its number until then.
+- A pipelined search now refills to the number asked after each trial, which is the old behavior for a
+  fixed number.
+- Docs: RUNNING.md ("Cores"), CLI.md.  Tests: `tests/test_batch_auto.py`.
+
 ## Unreleased — 2026-11-29 (whole trials on the card)
 
 - **A new run sends each trial wholly to a card or to the CPU workers, its clean reduction and every

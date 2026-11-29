@@ -6511,8 +6511,10 @@ class LiveDisplay(RunCallback):
             v = np.array([x for x in vals if np.isfinite(x)], float)
             return float(v.mean()) if v.size else np.nan
         last50 = tt[-50:]
+        now = getattr(runner, "_batch_now", None)          # 1 under --batch auto on a serial reducer
+        flight = now() if callable(now) else getattr(runner.cfg, "batch", 1)
         return {"avg": (mean([e for e, _ in last50]), mean([r for _, r in last50])), "last": tt[-1],
-                "every": per, "flight": max(int(getattr(runner.cfg, "batch", 1) or 1), 1)}
+                "every": per, "flight": max(int(flight or 1), 1)}
 
     def _on_eval(self, runner, record, inj, clean, is_best: bool) -> None:
         # Time every evaluation, before any gate decides whether this one gets a panel.

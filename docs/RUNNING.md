@@ -223,17 +223,38 @@ A trial of N nights at `--n-remeasure 5` is 6N partition jobs.  On patrick `--wo
 parallel: 96 workers on 96 cores (192 logical CPUs): 48 worker processes x 2 thread(s) per job (1 to 8 by the job's expected cost, longest first), 6 partitions per reduction, so 8 reduction(s) at full width at once; pool = processes
 ```
 
-`--batch B` keeps B trials in flight (default 1).  As soon as the oldest trial is in, the next
-proposal is asked from the history so far and its reductions go out, before the finished
-trial's files, display and checkpoint are written.  The trials still in flight count toward
-the warm-up and the grid.  TPE proposes from a history a few trials old, so a batched search
-follows a different trajectory from `--batch 1`, and the same seed gives the same trajectory
-on any machine.  The checkpoint records the trials in flight, and a resume reduces them again
-before it asks for anything new.  `--batch-mode sync` proposes each batch from one posterior
-and waits for all of it before the next.  It checkpoints once a batch is in, so a run stopped
-part way through a batch repeats that batch.  A run started before `--batch-mode` existed
-resumes with `sync`, and the k-scan modes always use it.  `run_setup.txt` records both
-settings.
+`--batch B` keeps B trials in flight.  As soon as the oldest trial is in, the next proposal is
+asked from the history so far and its reductions go out, before the finished trial's files,
+display and checkpoint are written.  The trials still in flight count toward the warm-up and the
+grid.  TPE proposes from a history a few trials old, so a batched search follows a different
+trajectory from `--batch 1`, and with a fixed B the same seed gives the same trajectory on any
+machine.  The checkpoint records the trials in flight, and a resume reduces them again before it
+asks for anything new.  `--batch-mode sync` proposes each batch from one posterior and waits for
+all of it before the next.  It checkpoints once a batch is in, so a run stopped part way through
+a batch repeats that batch.  A run started before `--batch-mode` existed resumes with `sync`, and
+the k-scan modes always use it.  `run_setup.txt` records both settings.
+
+`--batch auto`, the default for a new run since 2026-11-29 (it was 1), starts at 16 trials in
+flight and adjusts the number every 25 trials between 8 and 64 (`RunConfig.batch_auto`,
+`batch_min`, `batch_max`, `batch_adapt_every`).  Over each stretch it measures how long the main
+thread waited for the oldest trial, how long the CPU workers sat idle with no job waiting, and how
+busy each card was (`runner.batch_step`).  When the main thread waited at least 20 % of the time
+and the workers had room (idle with nothing queued at least 20 % of the time, or a card busy under
+60 %), trials came back slowly while workers sat idle, and the number goes up by a quarter.  When
+the main thread waited under 5 % of the time, the search went at its pace, and the number goes down
+by an eighth, which keeps the pace with fresher proposals.  It goes down too when the main thread
+waited while the workers were full, since more trials would only queue.  A drop drains one trial at
+a time, since a trial that went out is never dropped.  Each change goes to the log, as `[ann 2]
+trials in flight 16 -> 20: over the last 25 trials the main thread waited 41 % of the time for the
+oldest trial, the CPU workers sat idle with nothing queued 62 %`, and to `batch.jsonl` in the run
+directory, and the checkpoint keeps the number.  A model of NOMIC's Procyon_4 search at bin 1 gave
+1.4 times the pace at 24 trials in flight against 16, and 1.8 times at 32, since its 96 CPU workers
+sat mostly idle, while at large bins the main thread set the pace.  On a serial reducer (one
+worker) `auto` keeps one trial in flight.  Under `auto` the trajectory depends on the machine's
+timing, so a seed no longer gives one run.  A run started before keeps its number, and
+`klip-tpe resume --batch N` or
+`--batch auto` changes it from there, in the log and in `batch.jsonl`.  `auto` starts from the run's
+number, or from 16 for a run of one trial at a time, and puts the run on the pipeline.
 
 With trials in flight, the time between two finished evaluations is the throughput, not the
 time any of them takes.  The panel and each `run.log` evaluation line give a trial's own

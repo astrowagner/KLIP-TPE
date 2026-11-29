@@ -946,6 +946,54 @@ def _auto_card_share(place: str = "split") -> float:
     return start if card_present() and cupy and _gpu_card_factory() is not None else 0.0
 
 
+def _batch_value(v):
+    """Parse ``--batch`` as ``auto`` or a whole number from 1.
+
+    Parameters
+    ----------
+    v : str or int
+        The option's value.
+
+    Returns
+    -------
+    batch : int or str
+        The number, or ``"auto"``.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If the value is neither.
+    """
+    if str(v).strip().lower() == "auto":
+        return "auto"
+    try:
+        b = int(str(v).strip())
+    except ValueError:
+        b = 0
+    if b < 1:
+        raise argparse.ArgumentTypeError(f"{v!r}: a whole number from 1, or auto")
+    return b
+
+
+def _batch_config(v) -> Dict[str, Any]:
+    """Return the run configuration's trials in flight for ``--batch``.
+
+    Parameters
+    ----------
+    v : str, int or None
+        The option's value, None for a command without it, which keeps one trial at a time.
+
+    Returns
+    -------
+    fields : dict
+        ``batch`` and ``batch_auto`` (:class:`klip_tpe.runner.RunConfig`), ``auto`` starting at
+        :data:`klip_tpe.runner.BATCH_AUTO_START`.
+    """
+    from .runner import BATCH_AUTO_START
+    b = 1 if v is None else _batch_value(v)
+    return {"batch": BATCH_AUTO_START, "batch_auto": True} if b == "auto" else {"batch": int(b), "batch_auto": False}
+
+
 def _card_share_value(v):
     """Parse ``--gpu-share`` as ``auto``, a percentage, or a percentage per card.
 
@@ -1911,9 +1959,14 @@ def _protocol_args(p):
     p.add_argument("--write-setup-files", dest="write_setup_files", action="store_true", default=True)
     p.add_argument("--no-setup-files", dest="write_setup_files", action="store_false")
     p.add_argument("--legacy-stitch", action="store_true", help="equal-weight stitch, no contrast-curve seam trim")
-    p.add_argument("--batch", type=int, default=1,
-                   help="trials in flight at once (default 1). TPE then proposes from a posterior a few "
-                        "trials old, which changes the search's trajectory")
+    p.add_argument("--batch", type=_batch_value, default="auto",
+                   help="trials in flight at once. 'auto' (the default for a new run) starts at 16 and adjusts "
+                        "the number every 25 trials between 8 and 64, from how long the main thread waited for "
+                        "the oldest trial and how idle the workers were, and the trajectory then depends on the "
+                        "machine's timing. A number stays as set, 1 for one trial at a time. TPE proposes from a "
+                        "posterior a few trials "
+                        "old, which changes the search's trajectory. A run keeps its batch across resumes, and "
+                        "klip-tpe resume --batch changes it")
     p.add_argument("--batch-mode", choices=("pipeline", "sync"), default=None,
                    help="with --batch: send the next proposal as soon as the oldest trial is in "
                         "(pipeline, the default), or propose whole batches from one posterior and wait "
@@ -2198,7 +2251,7 @@ def _protocol_config(a) -> dict:
                 **({"sidelobes": a.sidelobes} if getattr(a, "sidelobes", None) else {}),
                 pair_area_midpoint=not getattr(a, "ladder_pair", False),
                 liveness_check=getattr(a, "liveness_check", "warn"),
-                batch=max(int(getattr(a, "batch", 1) or 1), 1),
+                **_batch_config(getattr(a, "batch", None)),
                 **({"batch_mode": a.batch_mode} if getattr(a, "batch_mode", None) else {}),
                 **({"tpe_density": a.tpe_density} if getattr(a, "tpe_density", None) else {}),
                 **({"edge_padding": a.edge_padding} if getattr(a, "edge_padding", None) else {}),
@@ -2668,7 +2721,8 @@ def cmd_runs(a):
 def cmd_resume(a):
     """Run ``klip-tpe resume``, which restarts a run from its checkpoint.
 
-    A failure to read the run record does not stop the resume, but a run still running does.
+    A failure to read the run record does not stop the resume, but a run still running does.  ``--batch``
+    changes the trials in flight from here on (:meth:`klip_tpe.runner.Runner.set_batch`).
 
     Parameters
     ----------
@@ -2692,6 +2746,8 @@ def cmd_resume(a):
     _constants_for_run(a)
     red, objective, sampler, guard, thr = _near_objects(a)
     r = Runner.resume(a.run_dir, red, objective, sampler, project=guard, throughput_fn=thr)
+    if getattr(a, "batch", None) is not None:
+        r.set_batch(a.batch)
     r.callbacks = _callbacks(a)
     r.run()
 
@@ -3649,6 +3705,10 @@ def _build_parser():
     _add_near_args(p)
     p.add_argument("--run-dir", default="last",
                    help="run directory, or 'last' (default) for the newest run_* under <root>/comb/opt")
+    p.add_argument("--batch", type=_batch_value, default=None,
+                   help="change the trials in flight from here on: a number, or auto (adjusted every 25 trials "
+                        "between 8 and 64, starting from the run's number). Default: the run's own. A change goes "
+                        "to the log and to batch.jsonl, and the checkpoint keeps it")
     p.add_argument("--display", dest="display", action="store_true", default=True)
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1)

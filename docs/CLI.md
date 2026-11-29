@@ -584,9 +584,16 @@ options:
   --write-setup-files
   --no-setup-files
   --legacy-stitch       equal-weight stitch, no contrast-curve seam trim
-  --batch BATCH         trials in flight at once (default 1). TPE then
-                        proposes from a posterior a few trials old, which
-                        changes the search's trajectory
+  --batch BATCH         trials in flight at once. 'auto' (the default for a
+                        new run) starts at 16 and adjusts the number every 25
+                        trials between 8 and 64, from how long the main thread
+                        waited for the oldest trial and how idle the workers
+                        were, and the trajectory then depends on the machine's
+                        timing. A number stays as set, 1 for one trial at a
+                        time. TPE proposes from a posterior a few trials old,
+                        which changes the search's trajectory. A run keeps its
+                        batch across resumes, and klip-tpe resume --batch
+                        changes it
   --batch-mode {pipeline,sync}
                         with --batch: send the next proposal as soon as the
                         oldest trial is in (pipeline, the default), or propose
@@ -1377,9 +1384,16 @@ options:
   --write-setup-files
   --no-setup-files
   --legacy-stitch       equal-weight stitch, no contrast-curve seam trim
-  --batch BATCH         trials in flight at once (default 1). TPE then
-                        proposes from a posterior a few trials old, which
-                        changes the search's trajectory
+  --batch BATCH         trials in flight at once. 'auto' (the default for a
+                        new run) starts at 16 and adjusts the number every 25
+                        trials between 8 and 64, from how long the main thread
+                        waited for the oldest trial and how idle the workers
+                        were, and the trajectory then depends on the machine's
+                        timing. A number stays as set, 1 for one trial at a
+                        time. TPE proposes from a posterior a few trials old,
+                        which changes the search's trajectory. A run keeps its
+                        batch across resumes, and klip-tpe resume --batch
+                        changes it
   --batch-mode {pipeline,sync}
                         with --batch: send the next proposal as soon as the
                         oldest trial is in (pipeline, the default), or propose
@@ -1647,9 +1661,10 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
-                       [--run-dir RUN_DIR] [--display] [--no-display]
-                       [--display-every DISPLAY_EVERY] [--pdf-every PDF_EVERY]
-                       [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
+                       [--run-dir RUN_DIR] [--batch BATCH] [--display]
+                       [--no-display] [--display-every DISPLAY_EVERY]
+                       [--pdf-every PDF_EVERY] [--movie-every MOVIE_EVERY]
+                       [--show [SHOW]] [--aliens]
                        [--window-scale WINDOW_SCALE]
                        [--stitch-scale {radial,tile,one}]
 
@@ -1839,6 +1854,11 @@ options:
                         the result (klip_tpe.fmmf)
   --run-dir RUN_DIR     run directory, or 'last' (default) for the newest
                         run_* under <root>/comb/opt
+  --batch BATCH         change the trials in flight from here on: a number, or
+                        auto (adjusted every 25 trials between 8 and 64,
+                        starting from the run's number). Default: the run's
+                        own. A change goes to the log and to batch.jsonl, and
+                        the checkpoint keeps it
   --display
   --no-display
   --display-every DISPLAY_EVERY
