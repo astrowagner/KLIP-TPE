@@ -672,7 +672,9 @@ def test_pdf_and_movie_cadence_count_evaluations_not_panels(tmp_path, monkeypatc
         asked.append(len(disp._records))
         return orig(ia)
     monkeypatch.setattr(disp, "_submit_progress_movie", spy)
-    Runner(red, space, obj, samp, cfg, d, log=lambda s: None, callbacks=[disp]).run()
+    logs = []
+    Runner(red, space, obj, samp, cfg, d, log=logs.append, callbacks=[disp]).run()
     pdfs = sorted(f for f in os.listdir(os.path.join(d, "annulus01")) if f.startswith("eval_"))
     assert pdfs == ["eval_0004_panel.pdf", "eval_0008_panel.pdf", "eval_0009_panel.pdf"], pdfs
     assert asked[:3] == [4, 8, 9], asked
+    assert not [s for s in logs if "step PDF" in s], "panels that keep up skip no PDF, and nothing is said"

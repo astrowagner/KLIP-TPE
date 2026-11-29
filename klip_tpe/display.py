@@ -4767,7 +4767,8 @@ def _final_stitch_cells(run_dir: str, imgs: "StepImages") -> Optional["StepImage
 def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: int = 1, dpi: int = 90,
                  out_dir: Optional[str] = None, movie: bool = True,
                  partition_label: Optional[str] = None, movie_dir: Optional[str] = None,
-                 inj_model_fn=None, reducer=None, stitch_scale: Optional[str] = None) -> List[str]:
+                 inj_model_fn=None, reducer=None, stitch_scale: Optional[str] = None,
+                 pdf_every: int = 0) -> List[str]:
     """Draw the step panels of a run again from its log and the crops it saved.
 
     Each annulus' every ``every``-th evaluation and its last are drawn from the per-evaluation crops
@@ -4776,7 +4777,8 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
     (:func:`_redrawn_final_frame`), and a finished run ends, as the live one does, on the frame of its
     final stitch (:func:`_final_stitch_cells`), its "Elapsed" from ``heartbeat.json``.  ``klip-tpe
     render`` is this from a terminal.  The PNGs go to ``out_dir``, and with ``movie`` the movie
-    ``opt_steps.gif`` and ``.mp4`` to ``movie_dir``.
+    ``opt_steps.gif`` and ``.mp4`` to ``movie_dir``.  With ``pdf_every`` the step PDFs the live display
+    writes, which it skips while a panel is being drawn, go to ``out_dir/annulusNN/``.
 
     Parameters
     ----------
@@ -4807,6 +4809,10 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
     stitch_scale : {"radial", "tile", "one"} or None, default None
         How the stitched image cells are scaled (:data:`STITCH_SCALES`).  None takes
         :data:`STITCH_SCALE`.
+    pdf_every : int, default 0
+        Interval between the evaluations drawn as ``eval_NNNN_panel.pdf`` too, each annulus' last
+        among them, as ``LiveDisplay(pdf_every=)`` writes them.  0 writes none.  One off the ``every``
+        grid is drawn as a PDF alone, so the PNGs and the movie stay those of ``every``.
 
     Returns
     -------
@@ -4819,6 +4825,7 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
         If the reducer's plate scale is not the run's (``run_setup.json``).
     """
     scale_given = check_stitch_scale(stitch_scale)
+    pdf_every = max(int(pdf_every or 0), 0)
     run = load_run(run_dir)
     if reducer is not None and inj_model_fn is None:
         from .injection import injected_model
@@ -4868,7 +4875,9 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
         wcurve = (full.winner or {}).get("grid_curve") or (full.winner or {}).get("contrast_curve")
         fmcurve = (full.winner or {}).get("fm_curve")
         for i in range(full.n):
-            if i % max(every, 1) and i != full.n - 1:
+            png_due = not i % max(every, 1) or i == full.n - 1
+            pdf_due = bool(pdf_every) and ((i + 1) % pdf_every == 0 or i == full.n - 1)
+            if not (png_due or pdf_due):
                 continue
             ad = annulus_from_run(run_dir, ia, run, upto=i + 1)
             if partition_label:
@@ -4908,7 +4917,8 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
                 curves.append((lab, wcurve, {"color": VALID_COLOR, "lw": 1.6}))
                 if fmcurve:
                     curves.append(("KLIP-FM cross-check (winner)", fmcurve, {"color": FM_COLOR, "lw": 1.4}))
-            p = os.path.join(out_dir, f"step{step:04d}.png")
+            p = os.path.join(out_dir, f"step{step:04d}.png") if png_due else None
+            pdf = os.path.join(out_dir, f"annulus{ia + 1:02d}", f"eval_{i + 1:04d}_panel.pdf") if pdf_due else None
             el = ff.get("elapsed_s")
             if el is None:
                 el = float(np.nansum(full.wall[:i + 1]))
@@ -4917,10 +4927,13 @@ def render_steps(run_dir: str, annuli: Optional[Sequence[int]] = None, every: in
             else:
                 cnote = None if have else "rebuilt from log: no live images, so no per-eval preview"
             imgs.stitch_scale = scale_given
+            more = {"out_pdf": pdf} if pdf else {}     # by keyword, as a panel without one was always asked
             fig = render_step(ad, i, imgs, p, curves=curves, elapsed_s=float(el),
                               eta_s=float(np.nanmean(full.wall[:i + 1]) * (full.n - i - 1)) if i + 1 < full.n else 0.0,
                               dpi=dpi, fig=fig, step_label=ff.get("step_label") or "(rebuilt from log)",
-                              contrast_note=cnote)
+                              contrast_note=cnote, **more)
+            if p is None:
+                continue
             paths.append(p)
             step += 1
             if final and ia == last_ia:
@@ -5089,7 +5102,9 @@ class LiveDisplay(RunCallback):
         render cadence in evaluations (a new best and the last evaluation of an
         annulus always render).
     pdf_every
-        write ``annulusNN/eval_NNNN_panel.pdf`` every this many evaluations.
+        write ``annulusNN/eval_NNNN_panel.pdf`` every this many evaluations.  A PDF due
+        while a panel is still being drawn goes with the next panel drawn, so the run
+        never waits for one (:meth:`_skip_pdf`).
     save_png, show, cmap, dpi
         as named; ``show=True`` keeps an interactive window (``plt.ion``).
     movie
@@ -5441,6 +5456,13 @@ class LiveDisplay(RunCallback):
     PROCESS_WAIT = 900.0
     _skipped_panels = 0
     _skip_warned = False
+    #: a PDF came due while the panels were busy, and goes with the next panel drawn
+    _pdf_owed = False
+    _pdf_warned = False
+    #: this annulus' step PDFs: due, drawn and skipped
+    _pdf_due_n = 0
+    _pdf_drawn_n = 0
+    _pdf_skipped_n = 0
 
     def _render_room(self, grace: Optional[float] = None) -> bool:
         """Return whether a panel can be drawn now without putting one behind another.
@@ -5526,6 +5548,66 @@ class LiveDisplay(RunCallback):
                         f"evaluations are going without one -- this keeps the window showing the "
                         f"current state instead of falling further behind. The run is unaffected; "
                         f"draw every panel afterwards with  klip-tpe render --run-dir {self.run_dir}")
+
+    def _skip_pdf(self, runner) -> None:
+        """Record, and explain once, a step PDF that went without its panel.
+
+        The PDF goes with the next panel drawn instead, named for that panel's evaluation, and the annulus'
+        last evaluation always gets one.  Every PDF due used to be drawn.  On NOMIC's Procyon runs one took
+        about 13 s and came due every 5 s, so they queued up for the whole annulus, and the run waited up to
+        15 min at each annulus' end before it gave up on the panel process.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+        """
+        self._pdf_owed = True
+        self._pdf_skipped_n += 1
+        if self._pdf_warned:
+            return
+        self._pdf_warned = True
+        self._say(runner, f"a step PDF came due while a panel was still being drawn, so it goes with the next "
+                          f"panel drawn instead, and so do later ones -- the run does not wait for them. Draw them "
+                          f"all afterwards with  klip-tpe render --run-dir {self.run_dir} --pdf-every {self.pdf_every}")
+
+    def _pdf_report(self, runner, ia: int) -> None:
+        """Log how many of an annulus' step PDFs were drawn, when some were skipped, and start the counts again.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+        ia : int
+            The annulus, counted from 0.
+        """
+        due, drawn, skipped = self._pdf_due_n, self._pdf_drawn_n, self._pdf_skipped_n
+        self._pdf_due_n = self._pdf_drawn_n = self._pdf_skipped_n = 0
+        self._pdf_owed = False
+        if not skipped:
+            return
+        self._say(runner, f"annulus {ia + 1}: {drawn} step PDFs drawn for the {due} due -- one due while a panel "
+                          f"was still being drawn went with the next panel drawn. Draw them all with  klip-tpe "
+                          f"render --run-dir {self.run_dir} --pdf-every {self.pdf_every} --annulus {ia + 1}")
+
+    def _pdf_path(self, runner, i: int) -> str:
+        """Return the step PDF of the panel about to be drawn, and settle the one owed.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+        i : int
+            The panel's evaluation, counted from 0.
+
+        Returns
+        -------
+        path : str
+            ``annulusNN/eval_NNNN_panel.pdf``.
+        """
+        self._pdf_owed = False
+        self._pdf_drawn_n += 1
+        return os.path.join(self._ann_dir(runner.ia), f"eval_{i + 1:04d}_panel.pdf")
 
     #: the main thread must hand the GUI a turn at least this often or macOS stops
     #: compositing the window (it is marked unresponsive after ~2 s)
@@ -5784,15 +5866,16 @@ class LiveDisplay(RunCallback):
         self._pp_bkey = bkey
 
     def _on_eval_remote(self, pp, runner, record, inj, i: int, cur_inj, cur_clean, is_best: bool, last: bool,
-                        pdf_due: bool, movie_due: bool, drawn: bool, calib: bool,
+                        pdf_want: bool, movie_due: bool, drawn: bool, calib: bool,
                         cur_noise: Optional[np.ndarray] = None) -> None:
         """Hand a drawn evaluation's panel to the panel process.
 
         The process gets the records it lacks, the best images when they changed, this evaluation's images
         and the panel's numbers, and builds the annulus' data, the contrast preview and the stitched cells
         itself.  The main thread builds the data only for the calibration panel, once an annulus.  A panel
-        is skipped at once when the process is still drawing one, but for the annulus' last evaluation and
-        a PDF that is due, and a new best evaluation's preview still goes for the panels to come.
+        is skipped at once when the process is still drawing one, but for the annulus' last evaluation, and
+        a new best evaluation's preview still goes for the panels to come.  A PDF that is skipped goes with
+        the next panel drawn (:meth:`_skip_pdf`).
 
         Parameters
         ----------
@@ -5814,8 +5897,8 @@ class LiveDisplay(RunCallback):
             Whether it is the best so far.
         last : bool
             Whether it is the annulus' last.
-        pdf_due : bool
-            Whether its panel goes to a PDF too.
+        pdf_want : bool
+            Whether its panel goes to a PDF too, one being due now or owed from earlier.
         movie_due : bool
             Whether the progress movie is due.
         drawn : bool
@@ -5836,11 +5919,13 @@ class LiveDisplay(RunCallback):
             if movie_due:
                 self._submit_progress_movie(runner.ia)
             return
-        if not (last or pdf_due or self._render_room()):
+        if not (last or self._render_room()):
             if is_best and cur_clean is not None:
                 self._remote_sync(pp, runner)
                 pp.send({"op": "best_curve", "i": i, "clean": cur_clean})
             self._skip_panel()
+            if pdf_want:
+                self._skip_pdf(runner)
             if movie_due:
                 self._submit_progress_movie(runner.ia)
             return
@@ -5859,7 +5944,7 @@ class LiveDisplay(RunCallback):
         last_s = et[-1] - et[-2] if len(et) >= 2 else np.nan
         eta, eta_full = self._eta_estimate(runner, self._eta_counts(runner), per)
         png = os.path.join(self.run_dir, "steps", f"step{self._step:04d}.png") if self.save_png else None
-        pdf = os.path.join(self._ann_dir(runner.ia), f"eval_{i + 1:04d}_panel.pdf") if pdf_due else None
+        pdf = self._pdf_path(runner, i) if pdf_want else None
         if png:
             os.makedirs(os.path.dirname(png), exist_ok=True)
         self._note_trial(record)        # its time so far: everything but drawing this panel
@@ -6449,6 +6534,8 @@ class LiveDisplay(RunCallback):
             self._best_curve = None
             self._live_reason = None
             self._last_images = {}
+            self._pdf_owed = False
+            self._pdf_due_n = self._pdf_drawn_n = self._pdf_skipped_n = 0
         self._eta_mark(runner, "search")
         if record.index > len(self._records):
             # resumed mid-annulus: the evaluations before the restart are in results.jsonl
@@ -6483,6 +6570,9 @@ class LiveDisplay(RunCallback):
         movie_due = bool(self.movie and self.movie_every and self.save_png) and \
             ((i + 1) % self.movie_every == 0 or last)
         drawn = bool(is_best or last or pdf_due or (i % self.every == 0))
+        self._pdf_due_n += int(pdf_due)
+        # a PDF due while a panel was still being drawn goes with the next panel drawn (_skip_pdf)
+        pdf_want = bool(self.pdf_every) and drawn and (pdf_due or self._pdf_owed)
         calib = bool(self._calib_pending and record.phase == "seed" and self._calib_info is not None)
         if not (drawn or calib):
             # Nothing of this evaluation is drawn.  The annulus' data and the contrast preview
@@ -6494,7 +6584,7 @@ class LiveDisplay(RunCallback):
             return
         pp = self._panel_proc()
         if pp is not None:
-            self._on_eval_remote(pp, runner, record, inj, i, cur_inj, cur_clean, is_best, last, pdf_due, movie_due,
+            self._on_eval_remote(pp, runner, record, inj, i, cur_inj, cur_clean, is_best, last, pdf_want, movie_due,
                                  drawn, calib, cur_noise=self._noise(runner, clean) if drawn else None)
             return
         ad = self._data(runner)
@@ -6514,11 +6604,13 @@ class LiveDisplay(RunCallback):
                 self._submit_progress_movie(runner.ia)
             return
         # The panel for the annulus' final evaluation is part of the result and always gets
-        # drawn, and so does a PDF that is due; any other one is skipped when the render
-        # thread is still busy, so the window's lag stays the cost of one panel instead of
-        # growing with the run.
-        if not (last or pdf_due or self._render_room()):
+        # drawn.  Any other one is skipped when the render thread is still busy, so the
+        # window's lag stays the cost of one panel instead of growing with the run, and a PDF
+        # due with it goes with the next panel drawn.
+        if not (last or self._render_room()):
             self._skip_panel()
+            if pdf_want:
+                self._skip_pdf(runner)
             if movie_due:
                 self._submit_progress_movie(runner.ia)
             return
@@ -6550,7 +6642,7 @@ class LiveDisplay(RunCallback):
         last = et[-1] - et[-2] if len(et) >= 2 else np.nan
         eta, eta_full = self._eta_estimate(runner, ad, per)             # IDL rem_ann / rem
         png = os.path.join(self.run_dir, "steps", f"step{self._step:04d}.png") if self.save_png else None
-        pdf = os.path.join(self._ann_dir(runner.ia), f"eval_{i + 1:04d}_panel.pdf") if pdf_due else None
+        pdf = self._pdf_path(runner, i) if pdf_want else None
         curves = self._curves(runner, ad, live)
         label = "NEW BEST" if is_best else ""
         note = self._live_reason
@@ -6769,6 +6861,8 @@ class LiveDisplay(RunCallback):
         with the KLIP-FM response, and the annulus-done frame (``steps/stepNNNN.png`` and
         ``annulusNN/step_display_white.png``) with the validated winner in its best cells and the running
         stitch in its stitched cells.  That frame is kept for the run's last frame (:meth:`_final_frame`).
+        When some of the annulus' step PDFs went without their panels, the log says how many were drawn
+        (:meth:`_pdf_report`).
 
         Parameters
         ----------
@@ -6780,6 +6874,7 @@ class LiveDisplay(RunCallback):
             The winner's record, with its KLIP-FM passes.
         """
         self._eta_mark(runner, "done")
+        self._pdf_report(runner, result.annulus)
         ad = self._guard(runner, "annulus data", self._data, runner)
         if ad is None:
             return

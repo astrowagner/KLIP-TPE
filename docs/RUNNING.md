@@ -1133,6 +1133,8 @@ is the newest.
 ## While it runs
 
 * `steps/stepNNNN.png` — the live panel (also `--show` for a window); `annulusNN/eval_NNNN_panel.pdf` every 10 evals.
+  A PDF due while a panel is still being drawn goes with the next panel drawn, so the run never waits for one,
+  and `klip-tpe render --run-dir RUN --pdf-every 10` draws them all afterwards.
 * `results.txt` mirrors IDL's `optimize_tpe_results.txt`; `annulusNN/evalNNNN_setup.txt` per evaluation.
 * `klip_stitched_running*.fits` every 10 evaluations.
 * `klip-tpe compare --idl-run <IDL run dir> --out cmp ...` replays a running IDL run through Python (for cross-validation against the IDL original).

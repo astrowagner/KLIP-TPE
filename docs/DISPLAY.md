@@ -146,7 +146,7 @@ run_dir/
   annulusNN/
     calibration.json, calibration_panel.png     contrast calibration ladder
     evals/evalNNNN_{inj,clean}.fits.gz          per-evaluation image crops (render_steps rebuilds frames post hoc)
-    eval_NNNN_panel.pdf                         the panel as PDF every pdf_every evaluations
+    eval_NNNN_panel.pdf                         the panel as PDF every pdf_every evaluations (or the next panel drawn)
     progress.gif / progress.mp4                 this annulus' movie, rebuilt every movie_every evaluations
     val_candNN_trials.pkl                       validation checkpoints
     validation_panel.png                        the validation stage: candidates x trials
@@ -193,8 +193,11 @@ interpreter for its 2-4 s, and a search with trials in flight ran at a fraction 
 NEAR2 measured the main thread's steps 2 to 4 times slower in s7e (2026-11-16), and a NEAR-shaped
 synthetic search took 373 ms a trial with the panels on the render thread, 94-111 ms with them
 in their own process and 83-87 ms without them.  A panel asked for while the process draws another is skipped
-at once, but for an annulus' last evaluation and a PDF that is due.  The process runs at a lower
-priority than the workers and finishes what it was sent when the run is stopped.
+at once, but for an annulus' last evaluation.  A PDF due then goes with the next panel drawn, named
+for that panel's evaluation, and the log says so once and gives each annulus' count at its end.
+The run used to draw every PDF due.  On NOMIC's Procyon runs one took about 13 s and came due every
+5 s, so they queued up for the whole annulus, and the run waited at each annulus' end for up to 2 h.
+The process runs at a lower priority than the workers and finishes what it was sent when the run is stopped.
 `KLIP_TPE_PANELS=thread` draws the panels on the run's render thread as before, and so does a run
 whose panel process cannot start or stops, with a line in the log.  The annulus-done frames and
 the calibration panels are drawn by the run itself, once an annulus.
@@ -209,7 +212,9 @@ resumes with every edge padded.
 `klip-tpe plots --run-dir <dir>` regenerates the diagnostic PNGs (`plots/`);
 `klip_tpe.display.plot_annulus_books(run_dir, ia)` the books; `klip-tpe render --run-dir <dir>`
 (`render_steps`) draws every evaluation's step panel again from the saved crops, including the
-ones the live display skipped, into `steps_rebuilt/` with its own movie.
+ones the live display skipped, into `steps_rebuilt/` with its own movie.  With `--pdf-every N` it
+writes the step PDFs too, every Nth evaluation's and each annulus' last, into
+`steps_rebuilt/annulusNN/`.  One off the `--every` grid is drawn as a PDF alone.
 
 An annulus' last redrawn frame is its annulus-done frame as the live display drew it.  The best
 cells and the BEST block show the validated winner, its committed image circled at its own

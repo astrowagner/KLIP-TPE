@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (the step PDFs no longer hold the run up)
+
+- **A step PDF due while a panel is still being drawn goes with the next panel drawn, named for that
+  panel's evaluation, so the run never waits for one** (`LiveDisplay._skip_pdf`).  The annulus' last
+  evaluation still gets its PDF.  The run used to draw every PDF due.  On NOMIC's Procyon runs one took
+  about 13 s to draw and came due every 5 s, so they queued up for the whole annulus, and each annulus'
+  end waited for the queue: 15 min before the run gave up on the panel process, then up to 2 h on the
+  render thread, with the workers and the card idle.  A user's note of 2026-11-28 asked why the card
+  sat idle in the searches.  The log says so once, and at each annulus' end how many PDFs were drawn
+  for the number due.
+- **`klip-tpe render --pdf-every N`** (`render_steps(pdf_every=)`) draws the step PDFs afterwards,
+  every Nth evaluation's and each annulus' last, into `<out>/annulusNN/`.  One off the `--every` grid is
+  drawn as a PDF alone, so the PNGs and the movie stay those of `--every`.
+- Docs: DISPLAY.md, RUNNING.md, CLI.md.  Tests: `tests/test_step_pdfs.py`, `tests/test_display.py`.
+
 ## Unreleased — 2026-11-28 (the final grid keeps the seams' responses beside its readings)
 
 - **Under the linear mosaic a final grid keeps the seams' responses it measures in its state directory

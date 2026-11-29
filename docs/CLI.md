@@ -616,6 +616,11 @@ options:
   --display-every DISPLAY_EVERY
                         render cadence in evaluations
   --pdf-every PDF_EVERY
+                        write annulusNN/eval_NNNN_panel.pdf every N
+                        evaluations and at each annulus' last (0 = none). One
+                        due while a panel is being drawn goes with the next
+                        panel drawn, so the run never waits for them. klip-tpe
+                        render --pdf-every N draws them all afterwards
   --movie-every MOVIE_EVERY
                         rebuild annulusNN/progress.gif + .mp4 every N
                         evaluations (default: --pdf-every; 0 = annulus end
@@ -1392,6 +1397,11 @@ options:
   --display-every DISPLAY_EVERY
                         render cadence in evaluations
   --pdf-every PDF_EVERY
+                        write annulusNN/eval_NNNN_panel.pdf every N
+                        evaluations and at each annulus' last (0 = none). One
+                        due while a panel is being drawn goes with the next
+                        panel drawn, so the run never waits for them. klip-tpe
+                        render --pdf-every N draws them all afterwards
   --movie-every MOVIE_EVERY
                         rebuild annulusNN/progress.gif + .mp4 every N
                         evaluations (default: --pdf-every; 0 = annulus end
@@ -4581,7 +4591,7 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
-                       --run-dir RUN_DIR [--every EVERY]
+                       --run-dir RUN_DIR [--every EVERY] [--pdf-every N]
                        [--annulus ANNULUS [ANNULUS ...]] [--dpi DPI]
                        [--out OUT] [--no-movie]
                        [--stitch-scale {radial,tile,one}] [--with-data]
@@ -4761,6 +4771,11 @@ options:
   --run-dir RUN_DIR
   --every EVERY         every Nth evaluation of each annulus (its last is
                         always drawn)
+  --pdf-every N         also every Nth evaluation's panel, and each annulus'
+                        last, as <out>/annulusNN/eval_NNNN_panel.pdf: the step
+                        PDFs a run's --pdf-every asks for, which the live
+                        display skips while a panel is being drawn (default 0:
+                        none)
   --annulus ANNULUS [ANNULUS ...]
                         only these annuli (1-based)
   --dpi DPI             text scale of the panel; 100 = the live panel's

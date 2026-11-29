@@ -1895,7 +1895,10 @@ def _protocol_args(p):
                    help="live display: per-eval step panels, books, progress movie (default on)")
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1, help="render cadence in evaluations")
-    p.add_argument("--pdf-every", type=int, default=10)
+    p.add_argument("--pdf-every", type=int, default=10,
+                   help="write annulusNN/eval_NNNN_panel.pdf every N evaluations and at each annulus' last (0 = none). "
+                        "One due while a panel is being drawn goes with the next panel drawn, so the run never waits "
+                        "for them. klip-tpe render --pdf-every N draws them all afterwards")
     p.add_argument("--movie-every", type=int, default=None,
                    help="rebuild annulusNN/progress.gif + .mp4 every N evaluations (default: --pdf-every; 0 = annulus end only)")
     p.add_argument("--show", nargs="?", const="window", default=False,
@@ -3168,7 +3171,8 @@ def cmd_render(a):
     ``steps/`` also holds the calibration and validation frames this cannot redraw, and renumbering
     over them would leave the two sets interleaved.  With ``--with-data`` each frame's injected-PSF
     model is drawn from the run's frames (:func:`_injected_model_fn`), and a movie follows unless
-    ``--no-movie``.
+    ``--no-movie``.  ``--pdf-every`` writes the step PDFs too, which the live display skips while a
+    panel is being drawn.
 
     Parameters
     ----------
@@ -3186,10 +3190,16 @@ def cmd_render(a):
     out = a.out or os.path.join(a.run_dir, "steps_rebuilt")
     annuli = None if not a.annulus else [int(k) - 1 for k in a.annulus]
     fn = _injected_model_fn(a) if getattr(a, "with_data", False) else None
+    pdf_every = max(int(getattr(a, "pdf_every", 0) or 0), 0)
+    t0 = time.time()
     paths = render_steps(a.run_dir, annuli=annuli, every=a.every, dpi=a.dpi, out_dir=out,
                          movie=not a.no_movie, movie_dir=out, inj_model_fn=fn,
-                         stitch_scale=getattr(a, "stitch_scale", None))
+                         stitch_scale=getattr(a, "stitch_scale", None), pdf_every=pdf_every)
     print(f"wrote {len(paths)} panels to {out}")
+    if pdf_every:
+        import glob
+        pdfs = [f for f in glob.glob(os.path.join(out, "annulus*", "eval_*_panel.pdf")) if os.path.getmtime(f) >= t0 - 1]
+        print(f"wrote {len(pdfs)} step PDFs to {os.path.join(out, 'annulusNN')}")
     gif = os.path.join(out, "opt_steps.gif")
     if not a.no_movie and paths and os.path.exists(gif):
         print(f"movie: {gif}")
@@ -3917,6 +3927,10 @@ def _build_parser():
     p.add_argument("--run-dir", required=True)
     p.add_argument("--every", type=int, default=1,
                    help="every Nth evaluation of each annulus (its last is always drawn)")
+    p.add_argument("--pdf-every", type=int, default=0, metavar="N",
+                   help="also every Nth evaluation's panel, and each annulus' last, as "
+                        "<out>/annulusNN/eval_NNNN_panel.pdf: the step PDFs a run's --pdf-every asks for, which "
+                        "the live display skips while a panel is being drawn (default 0: none)")
     p.add_argument("--annulus", type=int, nargs="+", default=None, help="only these annuli (1-based)")
     p.add_argument("--dpi", type=int, default=100, help="text scale of the panel; 100 = the live panel's")
     p.add_argument("--out", default=None,
