@@ -637,6 +637,42 @@ def card_picks(tags: Sequence[str], share: float) -> set:
     return set(card_assign(tags, [share]))
 
 
+#: where the cards' shares send a search's trials (``PartitionedReducer.card_place``): ``"whole"``, each
+#: trial wholly to one card or to the CPU workers, its clean reduction with it, or ``"split"``, each trial's
+#: injected draws shared out among the cards and the CPU workers and its clean reduction on the CPU, as
+#: runs did before 2026-11-29
+CARD_PLACES = ("whole", "split")
+
+
+def card_trial_pick(tag: str, shares: Sequence[float]) -> Optional[int]:
+    """Return the card a whole trial goes to, or None for the CPU workers.
+
+    The trial's place in 0 to 100 comes from the SHA-1 of its tag, so a run and its resumes send each trial
+    to the same card.  It goes to the card in whose stretch the place falls, the first card's from 0 up to
+    its share and each next card's after it.
+
+    Parameters
+    ----------
+    tag : str
+        The trial's tag, such as ``"a1_e12"``.
+    shares : sequence of float
+        Percentage of the trials each card takes, one per card.
+
+    Returns
+    -------
+    card : int or None
+        The card, counted from 0, None for the CPU workers.
+    """
+    u = _sha1_int(f"whole\n{tag}") * 100.0 / 2.0 ** 32
+    lo = 0.0
+    for k, share in enumerate(shares):
+        share = min(max(float(share), 0.0), 100.0)
+        if lo <= u < lo + share:
+            return k
+        lo += share
+    return None
+
+
 #: the least share, in percent, the automatic share gives a card, so that its speed stays measured
 CARD_SHARE_FLOOR = 2.0
 
@@ -716,6 +752,68 @@ def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int
     return new, measured
 
 
+def card_balance_trials(cpu: Tuple[int, float], cards: Sequence[Optional[Tuple[int, float]]],
+                        shares: Sequence[float], damping: float = 0.5, dead_band: float = 0.05,
+                        least: int = 3) -> Tuple[Optional[List[float]], Dict[str, Any]]:
+    """Return the shares of whole trials at which each card's trials take as long as the CPU workers'.
+
+    A pipelined search takes its oldest trial first, so it goes at the pace of the slower trials.  A card's
+    trials take longer the more of them it gets, as they queue for its workers, and the CPU workers' trials
+    take longer the more of them they get once the workers are all busy.  Each card's share moves by a
+    power ``damping`` of the ratio of the CPU trials' mean time to its own trials', at most a factor of 2 a
+    step, and stays where it is when the ratio is within ``dead_band`` of 1.
+
+    Parameters
+    ----------
+    cpu : tuple of (int, float)
+        The stretch's trials on the CPU workers and their mean time from dispatch until their last
+        reduction was back, in seconds.
+    cards : sequence of tuple of (int, float) or None
+        The same for each card, None for a card out of the run.
+    shares : sequence of float
+        Each card's share of the trials over the stretch, in percent.
+    damping : float, default 0.5
+        Power of the ratio that each step applies.
+    dead_band : float, default 0.05
+        Relative change below which a share stays.
+    least : int, default 3
+        Number of trials a mean needs.
+
+    Returns
+    -------
+    new : list of float or None
+        Each card's new share, from :data:`CARD_SHARE_FLOOR` up, together at most :data:`CARD_SHARE_CAP`,
+        None when the stretch had fewer than ``least`` trials on the CPU workers or on every card.
+    measured : dict
+        ``cpu_s`` and ``card_s`` (the mean times, None where not measured) and ``trials`` (the CPU workers'
+        and each card's).
+    """
+    nc, tc = int(cpu[0]), float(cpu[1])
+    measured: Dict[str, Any] = {"cpu_s": None, "card_s": [None] * len(shares),
+                                "trials": [nc] + [0 if c is None else int(c[0]) for c in cards]}
+    if nc < least or not tc > 0:
+        return None, measured
+    measured["cpu_s"] = tc
+    times = [None if c is None or int(c[0]) < least or not float(c[1]) > 0 else float(c[1]) for c in cards]
+    measured["card_s"] = times
+    if all(t is None for t in times):
+        return None, measured
+    new: List[float] = []
+    for t, cur in zip(times, shares):
+        cur = float(cur)
+        if t is None:
+            new.append(cur)
+            continue
+        ratio = min(max(tc / t, 0.5), 2.0)
+        if abs(ratio - 1.0) <= dead_band:
+            new.append(cur)
+            continue
+        new.append(min(max(round(max(cur, CARD_SHARE_FLOOR) * ratio ** float(damping), 1), CARD_SHARE_FLOOR), 100.0))
+    if sum(new) > CARD_SHARE_CAP:
+        new = [round(v * CARD_SHARE_CAP / sum(new), 1) for v in new]
+    return new, measured
+
+
 def card_present() -> bool:
     """Tell whether this machine shows an NVIDIA card, without loading CUDA.
 
@@ -747,7 +845,8 @@ def describe_card(summary: Optional[dict]) -> str:
     if not summary:
         return "none"
     if len(summary.get("cards") or []) > 1:
-        return " and ".join(f"card {c.get('index', k)}: {describe_card(dict(c, rule=summary.get('rule')))}"
+        return " and ".join(f"card {c.get('index', k)}: "
+                            + describe_card(dict(c, rule=summary.get("rule"), place=summary.get("place")))
                             for k, c in enumerate(summary["cards"]))
     info = summary.get("info") or {}
     name = info.get("name") or info.get("card") or info.get("device") or "the card"
@@ -759,8 +858,10 @@ def describe_card(summary: Optional[dict]) -> str:
     dev = summary.get("device")
     return (f"{who} on {name}" + (f" (CUDA_VISIBLE_DEVICES={dev})" if dev else "")
             + (f" (driver {drv})" if drv else "")
-            + f", {summary.get('share', 0):g} % of the search's injected draws"
-            + (", each job picked by its own slot" if summary.get("rule") == "job" else "")
+            + (f", {summary.get('share', 0):g} % of the search's trials, each wholly"
+               if summary.get("place") == "whole" else
+               f", {summary.get('share', 0):g} % of the search's injected draws"
+               + (", each job picked by its own slot" if summary.get("rule") == "job" else ""))
             + (f", each worker held to {cap:g} GB of its memory" if cap else ""))
 
 
@@ -790,6 +891,9 @@ class CardSpec:
     on_ready : callable or None, default None
         Function ``on_ready(info) -> str or None`` called once a card, as it comes up, with what its first
         worker reported at ``warm()`` and ``card_index``.  A line it returns goes to the log.
+    place : {"split", "whole"}, default "split"
+        Where the shares send the search's trials (:data:`CARD_PLACES`), for the lines on the cards.  The
+        runner sends a whole trial's jobs with all of one card's share (``Runner._trial_calls``).
 
     Attributes
     ----------
@@ -809,7 +913,8 @@ class CardSpec:
         ``device``.
     """
 
-    def __init__(self, reducers: dict, share, workers: int = 3, rule: str = "trial", device=None, on_ready=None):
+    def __init__(self, reducers: dict, share, workers: int = 3, rule: str = "trial", device=None, on_ready=None,
+                 place: str = "split"):
         self.reducers = dict(reducers)
         devs = list(device) if isinstance(device, (list, tuple)) else [device]
         self.devices = [None if d is None or str(d).strip() == "" else str(d).strip() for d in devs] or [None]
@@ -824,6 +929,7 @@ class CardSpec:
             raise ValueError(f"card rule {rule!r}: one of {', '.join(CARD_RULES)}")
         self.rule = rule
         self.on_ready = on_ready
+        self.place = "whole" if str(place) == "whole" else "split"
 
 
 #: card job failures after which the card is left out for the rest of the run.  A job that
@@ -1412,7 +1518,8 @@ class ProcessPool:
         up = any(c["up"] for c in cards)
         whys = [c["why_down"] for c in cards if c["why_down"]]
         return {"share": float(sum(c["share"] for c in cards)), "shares": [c["share"] for c in cards],
-                "workers": workers, "rule": getattr(self.card, "rule", "trial"), "device": cards[0]["device"],
+                "workers": workers, "rule": getattr(self.card, "rule", "trial"),
+                "place": getattr(self.card, "place", "split"), "device": cards[0]["device"],
                 "devices": [c["device"] for c in cards], "up": up, "ready": sum(c["ready"] for c in cards),
                 "why_down": None if up or not whys else " and ".join(whys),
                 "info": cards[0]["info"], "jobs": sum(c["jobs"] for c in cards), "busy_s": round(busy, 3),
@@ -1459,7 +1566,8 @@ class ProcessPool:
                         return
                     self._notes.append(f"  {c.name}: worker {j} did not start ({item[2]})")
                 if c.ok and c.ready + len(c.gone) == len(c.procs):
-                    self._notes.append(f"  {c.name}: {describe_card(dict(c.summary(1.0), rule=self.card.rule))}")
+                    self._notes.append(f"  {c.name}: " + describe_card(dict(c.summary(1.0), rule=self.card.rule,
+                                                                            place=getattr(self.card, "place", "split"))))
                 return
             jid, res, dt = item[1], item[2], item[3]
             c = self._card_worker[item[4]][0] if len(item) > 4 and item[4] in self._card_worker else None

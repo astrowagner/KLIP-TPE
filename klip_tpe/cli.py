@@ -911,18 +911,29 @@ _CARD_FILE = "card.json"
 #: time at small bins.  It was a fixed 30 before then.
 AUTO_CARD_SHARE = 12.0
 
+#: where ``--gpu-share auto`` starts each card's share of the trials under ``--gpu-place whole``, in
+#: percent.  A model of NOMIC's Procyon_4 search at bin 1 put the best share at 85 to 95 %, and the
+#: re-balances move it from here.
+AUTO_TRIAL_SHARE = 50.0
+
 #: trials between two re-balances of ``--gpu-share auto`` (``--gpu-adapt-every``)
 AUTO_CARD_EVERY = 25
 
 
-def _auto_card_share() -> float:
+def _auto_card_share(place: str = "split") -> float:
     """Return where each card's share of ``--gpu-share auto`` starts.
+
+    Parameters
+    ----------
+    place : {"split", "whole"}, default "split"
+        Where the shares send the search's trials (``--gpu-place``).
 
     Returns
     -------
     share : float
-        :data:`AUTO_CARD_SHARE` where Linux shows a card and CuPy is installed (found, not imported,
-        since the parent never loads CUDA), else 0.
+        :data:`AUTO_TRIAL_SHARE` of the trials under ``"whole"`` and :data:`AUTO_CARD_SHARE` of the
+        injected draws under ``"split"``, where Linux shows a card and CuPy is installed (found, not
+        imported, since the parent never loads CUDA), else 0.
     """
     import importlib.util
     from .parallel import card_present
@@ -931,7 +942,8 @@ def _auto_card_share() -> float:
         cupy = importlib.util.find_spec("cupy") is not None
     except (ImportError, ValueError):
         cupy = False
-    return AUTO_CARD_SHARE if card_present() and cupy and _gpu_card_factory() is not None else 0.0
+    start = AUTO_TRIAL_SHARE if place == "whole" else AUTO_CARD_SHARE
+    return start if card_present() and cupy and _gpu_card_factory() is not None else 0.0
 
 
 def _card_share_value(v):
@@ -1037,24 +1049,25 @@ def _card_text(v) -> str:
 
 
 def _card_for_run(a, record: bool = True) -> None:
-    """Settle the cards' share, workers, rule and devices for a command that searches a run directory.
+    """Settle the cards' share, workers, rule, placement and devices for a command that searches a run directory.
 
-    Each of ``--gpu-share``, ``--gpu-adapt-every``, ``--gpu-workers`` and ``--gpu-device`` is what this
-    command line says, else what the run has been using (``<run>/card.json``), else ``auto``, 25 trials,
-    3 workers and the card ``CUDA_VISIBLE_DEVICES`` names, if any.  ``auto`` starts each card at
-    :data:`AUTO_CARD_SHARE` and re-balances every ``--gpu-adapt-every`` trials, and a number, or one per
-    card, stays as set.  The shares and their rule decide which draws the cards reduce, and a card's
-    images differ from the CPU's at about 1e-5 of the noise, so a run keeps them, and its cards, across
-    resumes, however they are typed.  A command line that changes one writes the new values there with
-    the time.
+    Each of ``--gpu-share``, ``--gpu-adapt-every``, ``--gpu-workers``, ``--gpu-place`` and ``--gpu-device``
+    is what this command line says, else what the run has been using (``<run>/card.json``), else ``auto``,
+    25 trials, 3 workers, ``whole`` and the card ``CUDA_VISIBLE_DEVICES`` names, if any.  ``auto`` starts
+    each card at :data:`AUTO_TRIAL_SHARE` of the trials (``whole``) or :data:`AUTO_CARD_SHARE` of the
+    injected draws (``split``) and re-balances every ``--gpu-adapt-every`` trials, and a number, or one per
+    card, stays as set.  The shares, their rule and the placement decide which reductions the cards make,
+    and a card's images differ from the CPU's at about 1e-5 of the noise, so a run keeps them, and its
+    cards, across resumes, however they are typed.  A command line that changes one writes the new values
+    there with the time.
 
     Parameters
     ----------
     a : argparse.Namespace
         The parsed command line, changed in place: ``gpu_share`` (where each card starts, a number or one
         per card), ``gpu_adapt`` (trials between re-balances, 0 for a fixed share), ``gpu_workers``,
-        ``gpu_device`` (one card or a list), ``gpu_rule`` and ``gpu_moved``, whether this command line
-        names the cards.
+        ``gpu_device`` (one card or a list), ``gpu_rule``, ``gpu_place`` and ``gpu_moved``, whether this
+        command line names the cards.
     record : bool, default True
         Whether a change is written to ``card.json``.
 
@@ -1069,7 +1082,8 @@ def _card_for_run(a, record: bool = True) -> None:
     The rule is ``"trial"`` for a new record and ``"job"`` for a record written before 2026-11-15, which
     has none, so such a run picks its card's jobs as it did.  A command line that names ``--gpu-share``
     moves the run to ``"trial"``.  A record written before 2026-11-16 holds a number, so its run keeps a
-    fixed share.
+    fixed share.  The placement is ``"whole"`` for a new record and ``"split"`` for a record written before
+    2026-11-29, which has none.
     """
     import json
     import time
@@ -1112,8 +1126,14 @@ def _card_for_run(a, record: bool = True) -> None:
     else:
         device = env
     n_cards = len(device) if isinstance(device, list) else 1
+    if "gpu_place" in given and getattr(a, "gpu_place", None):
+        place = str(a.gpu_place)
+    elif rec is not None:
+        place = "whole" if rec.get("place") == "whole" else "split"
+    else:
+        place = "whole"
     if auto:
-        share = _auto_card_share()
+        share = _auto_card_share(place)
     else:
         share = raw
         if isinstance(share, list) and len(share) != n_cards:
@@ -1124,22 +1144,24 @@ def _card_for_run(a, record: bool = True) -> None:
         rs = rec.get("gpu_share", 0.0)
         was = {"gpu_share": "auto" if str(rs).strip().lower() == "auto" else _card_share_value(rs or 0.0),
                "gpu_workers": int(rec.get("gpu_workers", 3) or 3), "gpu_device": rec.get("gpu_device"),
-               "rule": str(rec.get("rule", "job")), "adapt_every": rec.get("adapt_every")}
+               "rule": str(rec.get("rule", "job")), "adapt_every": rec.get("adapt_every"),
+               "place": "whole" if rec.get("place") == "whole" else "split"}
     rule = "trial" if was is None or "gpu_share" in given else was["rule"]
-    a.gpu_share, a.gpu_adapt, a.gpu_workers, a.gpu_device, a.gpu_rule, a.gpu_moved = (
-        share, every if auto else 0, workers, device, rule, moved)
+    a.gpu_share, a.gpu_adapt, a.gpu_workers, a.gpu_device, a.gpu_rule, a.gpu_place, a.gpu_moved = (
+        share, every if auto else 0, workers, device, rule, place, moved)
     now = {"gpu_share": "auto" if auto else share, "gpu_workers": workers, "gpu_device": device, "rule": rule,
-           "adapt_every": every if auto else None}
+           "adapt_every": every if auto else None, "place": place}
 
     def opts(d):
         return (f"--gpu-share {_card_text(d['gpu_share'])}"
                 + (f" --gpu-adapt-every {d['adapt_every']}" if d.get("gpu_share") == "auto" and d.get("adapt_every")
                    else "")
                 + f" --gpu-workers {d['gpu_workers']}"
+                + f" --gpu-place {d.get('place') or 'split'}"
                 + (f" --gpu-device {_card_text(d['gpu_device'])}" if d.get("gpu_device") else ""))
-    job = ", each job picked by its own slot as before 2026-11-15" if rule == "job" else ""
+    job = ", each job picked by its own slot as before 2026-11-15" if rule == "job" and place == "split" else ""
     on = share if not isinstance(share, list) else max(share)
-    if was is not None and all(now[k] == was[k] for k in ("gpu_share", "gpu_workers", "rule", "adapt_every")) \
+    if was is not None and all(now[k] == was[k] for k in ("gpu_share", "gpu_workers", "rule", "adapt_every", "place")) \
             and (device is None or device == was["gpu_device"]):
         if on > 0:
             print(f"  {opts(now)}, as the run has been using ({_CARD_FILE}){job}")
@@ -1159,7 +1181,7 @@ def _card_for_run(a, record: bool = True) -> None:
         json.dump(out, f, indent=1)
     if on > 0 or was is not None:
         switch = ", each trial sending the card its share (it was job by job)" \
-            if was is not None and was["rule"] != rule else job
+            if was is not None and was["rule"] != rule and place == "split" else job
         env_note = ", the card from CUDA_VISIBLE_DEVICES" \
             if device is not None and device == env and not moved and not (was or {}).get("gpu_device") else ""
         print(f"  {opts(now)}" + (f" from now on (it was {opts(was)})" if was is not None else "") + switch + env_note
@@ -1241,7 +1263,7 @@ def _card_came_up(path: str, moved: bool, info: dict, n_cards: int = 1):
 
 
 def _set_card(red, a) -> None:
-    """Set the cards' shares, workers, rule, devices and re-balance on a reducer, before its pool starts.
+    """Set the cards' shares, workers, rule, placement, devices and re-balance on a reducer, before its pool starts.
 
     A command that did not settle them for a run (:func:`_card_for_run`) gets no card.  With a run
     directory, the pool records each card's name in ``card.json`` as it comes up (:func:`_card_came_up`).
@@ -1263,6 +1285,7 @@ def _set_card(red, a) -> None:
     settled = isinstance(share, (int, float, list, tuple))
     red.card_workers = max(int(getattr(a, "gpu_workers", None) or 3), 1)
     red.card_rule = str(getattr(a, "gpu_rule", None) or "trial")
+    red.card_place = getattr(a, "gpu_place", None) if settled else None
     red.card_adapt_every = int(getattr(a, "gpu_adapt", 0) or 0) if settled else 0
     dev = getattr(a, "gpu_device", None)
     red.card_device = None if dev is None or not settled else ([str(v) for v in dev] if isinstance(dev, (list, tuple))
@@ -1685,14 +1708,22 @@ def _add_near_args(p):
                         "workers / threads-per-job processes, never fewer than min(workers, 2 x partitions). A job "
                         "expected to take long gets up to 4x as many and a light one 1")
     p.add_argument("--gpu-share", default=None,
-                   help="percentage of the search's injected draws each card reduces (an NVIDIA GPU, through "
-                        "klip_tpe.gpu_reducer), the rest on the CPU workers. Each trial sends a card its share "
-                        "of the trial's jobs, lowest hash of the evaluation, the draw and the night first. "
-                        "'auto' (the default for a new run, where Linux shows a card and the module is there, "
-                        "else 0): start at 12 and re-balance every --gpu-adapt-every trials, from the job "
-                        "times measured on the cards and the CPU workers, so they finish together. A number, "
-                        "or one per card (12,8), stays as set. A run keeps its share, and each trial's, across "
-                        "resumes (card.json, the checkpoint)")
+                   help="percentage of the search's trials each card reduces (an NVIDIA GPU, through "
+                        "klip_tpe.gpu_reducer), the rest on the CPU workers, or of their injected draws under "
+                        "--gpu-place split. 'auto' (the default for a new run, where Linux shows a card and the "
+                        "module is there, else 0): start at 50 of the trials (12 of the draws under split) and "
+                        "re-balance every --gpu-adapt-every trials, so that a card's trials take as long as the "
+                        "CPU workers' (under split: from the job times, so that they finish together). A "
+                        "number, or one per card (12,8), stays as set. A run keeps its share, and each trial's, "
+                        "across resumes (card.json, the checkpoint)")
+    p.add_argument("--gpu-place", choices=("whole", "split"), default=None,
+                   help="where the share sends the search's trials. 'whole' (the default for a new run): each "
+                        "trial, clean reduction and all, to one card or to the CPU workers, by the hash of the "
+                        "trial's tag, so a trial never waits on the other device. 'split': each trial sends a "
+                        "card its share of its injected draws, lowest hash of the evaluation, the draw and the "
+                        "night first, and its clean reduction stays on the CPU, as runs started before "
+                        "2026-11-29 do. A run keeps its placement across resumes (card.json, the checkpoint), "
+                        "and a change starts the automatic share again")
     p.add_argument("--gpu-adapt-every", type=int, default=None,
                    help="trials between two re-balances of --gpu-share auto (default 25)")
     p.add_argument("--gpu-workers", type=int, default=None,

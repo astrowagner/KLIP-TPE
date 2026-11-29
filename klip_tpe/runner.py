@@ -1448,6 +1448,9 @@ class Runner:
         self._main_acc: Optional[Dict[str, Any]] = None
         self._card_shares: Optional[List[float]] = None     # the automatic share, one a card
         self._card_trial_shares: Dict[str, List[float]] = {}   # trial tag -> the shares it went out with
+        self._card_trial_card: Dict[str, int] = {}          # trial tag -> its card under whole trials, -1 the CPU
+        self._card_place_ckpt: Optional[str] = None         # the placement the checkpoint recorded
+        self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
         self._card_win: Optional[Dict[str, Any]] = None     # the counts at the last re-balance
         self._card_since = 0                                # search trials since then
         self._calib_images: Optional[Dict[str, Any]] = None
@@ -2041,6 +2044,7 @@ class Runner:
             self._card_mark["resumed"] = bool(resumed)
         self._card_win = self._card_mark
         self._card_since = 0
+        self._card_trials = []
         self._main_acc = {"t0": time.time(), "resumed": bool(resumed), "n": 0, "wait": 0.0, "trial_wait": 0.0,
                           "score": 0.0, "record": 0.0, "propose": 0.0, "rest": 0.0,
                           "ckpt0": dict(getattr(self, "_ckpt_stats", None) or {})}
@@ -2065,7 +2069,8 @@ class Runner:
         """Return each card's share for the trials dispatched now, under the automatic share.
 
         It starts at the reducer's ``card_share`` (:meth:`~klip_tpe.reducer.PartitionedReducer.card_shares_start`)
-        and changes at the re-balances (:meth:`_card_adapt`), and a resume takes it from the checkpoint.
+        and changes at the re-balances (:meth:`_card_adapt`), and a resume takes it from the checkpoint,
+        unless the placement changed (:meth:`_card_place`), when it starts again.
 
         Returns
         -------
@@ -2079,35 +2084,110 @@ class Runner:
             self.log(f"  card: the run's automatic share was for {len(self._card_shares)} card(s) and this "
                      f"process has {len(start)}, so it starts again at {_shares_text(start)}")
             self._card_shares = None
+        place = self._card_place()
+        was = str(self._card_place_ckpt) if self._card_place_ckpt in ("whole", "split") else "split"
+        if self._card_shares is not None and self._resumed and was != place:
+            what = {"whole": "the trials", "split": "the injected draws"}
+            self.log(f"  card: the run's automatic share was of {what[was]}, and now it is of {what[place]} "
+                     f"(--gpu-place {place}), so it starts again at {_shares_text(start)}")
+            self._card_shares = None
+        self._card_place_ckpt = place              # the change is seen once
         if not getattr(self, "_card_said", False):
             self._card_said = True
-            self.log("  card: share auto, " + (f"at {_shares_text(self._card_shares)} where the run left it"
-                                                if self._card_shares is not None else
-                                                f"starting at {_shares_text(start)}")
+            what = "of the trials, each wholly on a card or the CPU workers" if self._card_place() == "whole" \
+                else "of each trial's injected draws"
+            self.log(f"  card: share auto {what}, " + (f"at {_shares_text(self._card_shares)} where the run left it"
+                                                       if self._card_shares is not None else
+                                                       f"starting at {_shares_text(start)}")
                      + f", re-balanced every {self._card_adaptive()} trials")
         if self._card_shares is None:
             self._card_shares = start
         return list(self._card_shares)
 
-    def _card_adapt(self, ia: int) -> None:
+    def _card_place(self) -> str:
+        """Return where the cards' shares send the search's trials, ``"whole"`` or ``"split"``.
+
+        It is the reducer's ``card_place`` when that names one, as the command line's ``--gpu-place`` and
+        ``card.json`` do.  Otherwise it is the run's own, ``"whole"`` for a new run and on a resume the
+        checkpoint's, ``"split"`` for a run saved before 2026-11-29, which records none.
+
+        Returns
+        -------
+        place : {"whole", "split"}
+            The placement (:data:`klip_tpe.parallel.CARD_PLACES`).
+        """
+        from .parallel import CARD_PLACES
+        asked = getattr(self.reducer, "card_place", None)
+        if asked in CARD_PLACES:
+            return str(asked)
+        if getattr(self, "_resumed", False):
+            was = getattr(self, "_card_place_ckpt", None)
+            return str(was) if was in CARD_PLACES else "split"
+        return "whole"
+
+    def _card_place_sync(self) -> None:
+        """Give the reducer the run's placement (:meth:`_card_place`), for the pool's line on each card."""
+        if isinstance(self.reducer, PartitionedReducer):
+            self.reducer.card_place_run = self._card_place()
+
+    def _card_trial_where(self, tag: str, shares: Optional[Sequence[float]]) -> Optional[int]:
+        """Return where a whole trial goes, a card or the CPU workers, None when the trials are split.
+
+        Parameters
+        ----------
+        tag : str
+            The trial's tag.
+        shares : sequence of float or None
+            Each card's share of the trials, None for the reducer's as set.
+
+        Returns
+        -------
+        where : int or None
+            The card, counted from 0, -1 for the CPU workers, None under ``"split"`` or without a card.
+        """
+        if self._card_place() != "whole" or not isinstance(self.reducer, PartitionedReducer):
+            return None
+        try:
+            sh = list(shares) if shares is not None else list(self.reducer.card_shares_start())
+        except ValueError:
+            return None
+        if not sh or max(sh) <= 0:
+            return None
+        from .parallel import card_trial_pick
+        k = card_trial_pick(tag, sh)
+        return -1 if k is None else int(k)
+
+    def _card_adapt(self, ia: int, rec: Optional[EvalRecord] = None) -> None:
         """Count a search trial in, and every ``card_adapt_every`` trials re-balance the automatic share.
 
-        The new shares are those at which the cards and the CPU workers, at the job rates they showed since
-        the last re-balance, would finish the trials' jobs together (:func:`klip_tpe.parallel.card_balance`).
-        Each change is logged and appended to ``card_shares.jsonl`` in the run directory.  A stretch that
-        measured too few jobs runs on until it has them.  The trials dispatched from then on carry the new
-        shares, and the checkpoint keeps them.
+        Under whole trials (:meth:`_card_place`) the new shares are those at which each card's trials would
+        take as long as the CPU workers' trials, from their times since the last re-balance
+        (:func:`klip_tpe.parallel.card_balance_trials`).  Otherwise they are those at which the cards and the
+        CPU workers, at the job rates they showed, would finish the trials' jobs together
+        (:func:`klip_tpe.parallel.card_balance`).  Each change is logged and appended to
+        ``card_shares.jsonl`` in the run directory.  A stretch that measured too few trials or jobs runs on
+        until it has them.  The trials dispatched from then on carry the new shares, and the checkpoint
+        keeps them.
 
         Parameters
         ----------
         ia : int
             The annulus, counted from 0.
+        rec : EvalRecord or None, default None
+            The trial's record, whose card (``meta['trial_card']``) and time (``reduce_s``) whole trials
+            count.
         """
         every = self._card_adaptive()
         if not every:
             return
         self._card_since += 1
+        where = None if rec is None else (rec.meta or {}).get("trial_card")
+        if where is not None and getattr(rec, "reduce_s", None) is not None and not (rec.meta or {}).get("failed"):
+            self._card_trials.append((int(where), float(rec.reduce_s)))
         if self._card_since < every:
+            return
+        if self._card_place() == "whole":
+            self._card_adapt_whole(ia)
             return
         now = self._card_counts()
         win = self._card_win
@@ -2139,6 +2219,47 @@ class Runner:
                  "cards": [None if c is None else {"jobs": c[0], "busy_s": round(c[1], 3), "workers": c[2]}
                            for c in cards],
                  "eligible": measured["eligible"], "balanced": measured["balanced"],
+                 "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        try:
+            with open(os.path.join(self.run_dir, "card_shares.jsonl"), "a") as f:
+                f.write(json.dumps(entry, default=_json_default) + "\n")
+        except OSError as exc:                       # a record for the reader, never fatal
+            self.log(f"  card_shares.jsonl: {exc!r}")
+
+    def _card_adapt_whole(self, ia: int) -> None:
+        """Re-balance the automatic share of whole trials, from the trials' times since the last re-balance.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        """
+        from .parallel import card_balance_trials
+        cur = self._card_shares_now()
+        if not cur:
+            return
+        trials = self._card_trials
+
+        def mean(k):
+            t = [s for w, s in trials if w == k and np.isfinite(s)]
+            return len(t), (float(np.mean(t)) if t else 0.0)
+        cpu = mean(-1)
+        cards = [mean(k) for k in range(len(cur))]
+        new, measured = card_balance_trials(cpu, cards, cur)
+        if new is None:
+            return                              # too few trials measured: the stretch goes on
+        n_trials, self._card_trials, self._card_since = self._card_since, [], 0
+        if new == cur:
+            return
+        self._card_shares = list(new)
+        times = ", ".join((f"card {k} {t:.1f} s" if len(new) > 1 else f"the card's {t:.1f} s")
+                          for k, t in enumerate(measured["card_s"]) if t is not None)
+        self.log(f"  card: share of the trials {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} "
+                 f"trials, which took {times} against the CPU workers' {measured['cpu_s']:.1f} s")
+        entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
+                 "place": "whole", "shares": list(new), "previous": list(cur), "trials": n_trials,
+                 "cpu": {"trials": cpu[0], "mean_s": round(cpu[1], 3)},
+                 "cards": [{"trials": n, "mean_s": round(t, 3)} for n, t in cards],
                  "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
             with open(os.path.join(self.run_dir, "card_shares.jsonl"), "a") as f:
@@ -3769,10 +3890,12 @@ class Runner:
         """Return the reductions of one trial, in the order :meth:`_trial_finish` reads them.
 
         They are the clean image, when the objective needs one, then each draw's injected image, tagged as
-        the per-draw evaluations named them (a single draw as :meth:`evaluate` does).  The injected images
-        may go to the cards, each carrying the trial's injected tags, over which the cards' ``"trial"`` rule
-        counts the shares, and under the automatic share the trial's shares, which :attr:`_card_trial_shares`
-        keeps for its record.
+        the per-draw evaluations named them (a single draw as :meth:`evaluate` does).  Under whole trials
+        (:meth:`_card_place`) the trial goes, clean image and all, to the card or the CPU workers its tag
+        picks (:func:`klip_tpe.parallel.card_trial_pick`), which :attr:`_card_trial_card` keeps for its
+        record.  Otherwise the injected images may go to the cards, each carrying the trial's injected
+        tags, over which the cards' ``"trial"`` rule counts the shares.  Under the automatic share the
+        trial's shares go with it, and :attr:`_card_trial_shares` keeps them for its record.
 
         Parameters
         ----------
@@ -3793,19 +3916,33 @@ class Runner:
         """
         one = len(draws) == 1
         calls: List[Callable[[], Any]] = []
-        if self._needs_clean():
-            ctag = f"{tag}_clean" if one else f"{tag}_d1_clean"
-            calls.append(lambda: self._reduce(cfg, None, tag=ctag))
+        ctag = (f"{tag}_clean" if one else f"{tag}_d1_clean") if self._needs_clean() else None
         # the injected draws' tags: the trial the card's share is counted over
         itags = [f"{tag}_inj"] if one else [f"{tag}_d{j + 1}_inj" for j in range(len(draws))]
         # the automatic share goes out with the trial, which keeps it (the record, a resume)
         shares = list(shares) if shares is not None else self._card_shares_now()
         if shares is not None:
             self._card_trial_shares[tag] = shares
+        where = self._card_trial_where(tag, shares)
+        if where is None:                         # each trial's injected draws shared out
+            if ctag is not None:
+                calls.append(lambda: self._reduce(cfg, None, tag=ctag))
+            for d, itag in zip(draws, itags):
+                srcs = [Source(s.rho, s.theta, self.contrast) for s in d]
+                calls.append(lambda srcs=srcs, itag=itag: self._reduce(cfg, srcs, tag=itag, card=True,
+                                                                       card_group=itags, card_shares=shares))
+            return calls
+        # the whole trial on one card, all of the card's share of it, or on the CPU workers
+        self._card_trial_card[tag] = where
+        n_cards = len(shares) if shares is not None else len(self.reducer.card_shares_start())
+        card = {} if where < 0 else {
+            "card": True, "card_group": ([ctag] if ctag is not None else []) + itags,
+            "card_shares": [100.0 if k == where else 0.0 for k in range(n_cards)]}
+        if ctag is not None:
+            calls.append(lambda: self._reduce(cfg, None, tag=ctag, **card))
         for d, itag in zip(draws, itags):
             srcs = [Source(s.rho, s.theta, self.contrast) for s in d]
-            calls.append(lambda srcs=srcs, itag=itag: self._reduce(cfg, srcs, tag=itag, card=True, card_group=itags,
-                                                                   card_shares=shares))
+            calls.append(lambda srcs=srcs, itag=itag: self._reduce(cfg, srcs, tag=itag, **card))
         return calls
 
     def _trial_finish(self, x: np.ndarray, cfg: Config, phase: str, tag: str,
@@ -3818,7 +3955,8 @@ class Runner:
         draw.  When the clean reduction fails, draw 1 fails with it and the later draws reduce their own
         clean images, one draw at a time.  Either way the trial takes exactly its own reductions off
         ``stream``, which a concurrent batch shares between its proposals.  The record carries the shares the
-        trial went out with, under the automatic share (``meta['card_shares']``).
+        trial went out with, under the automatic share (``meta['card_shares']``), and under whole trials
+        the card it went to, -1 for the CPU workers (``meta['trial_card']``).
 
         Parameters
         ----------
@@ -3912,15 +4050,20 @@ class Runner:
         rec, inj, clean = last
         t_red = max(back) if back else None
         shares = self._card_trial_shares.pop(tag, None)
+        where = self._card_trial_card.pop(tag, None)
         if not combine and n == 1:
             if t_red is not None:
                 rec.reduce_s = float(t_red - t0)
             if shares is not None:
                 rec.meta["card_shares"] = list(shares)
+            if where is not None:
+                rec.meta["trial_card"] = int(where)
             return rec, inj, clean
         out = self._combine_draws(recs, rec, wall=time.time() - t0, reduce=None if t_red is None else t_red - t0)
         if shares is not None:
             out.meta["card_shares"] = list(shares)
+        if where is not None:
+            out.meta["trial_card"] = int(where)
         return out, inj, clean
 
     #: share one clean reduction between the draws of an averaged trial (see
@@ -4598,7 +4741,7 @@ class Runner:
         t0 = time.time()
         for line in getattr(self.reducer, "take_card_notes", lambda: [])():
             self.log(line)
-        self._card_adapt(ia)                       # the trials that go out next carry a new share
+        self._card_adapt(ia, rec)                  # the trials that go out next carry a new share
         bi, bs = self.history.best()
         if i == bi and inj.image is not None and inj.image.ndim == 2:
             self._set_best_images(rec, inj, clean)
@@ -7056,6 +7199,7 @@ class Runner:
         self._auto_resume()            # any run is resumable, however it was constructed
         if not self._resumed:
             self._check_data_edits()   # a resume checked them as it adopted the checkpoint
+            self._card_place_sync()    # a resume gave the reducer the checkpoint's
         self._note_unwrapped_angles()
         self._register()
         self._start_workers()          # before the heartbeat thread: the fork copies one thread
@@ -8138,7 +8282,8 @@ class Runner:
                 # "pipeline"): a resume reduces them again before it asks for anything new
                 "pending": self._pending_state(),
                 "extends": int(getattr(self, "_extends", 0)),
-                "card_shares": None if self._card_shares is None else list(self._card_shares)}
+                "card_shares": None if self._card_shares is None else list(self._card_shares),
+                "card_place": self._card_place()}
 
     def _serialize_checkpoint(self, snap: Dict[str, Any]) -> str:
         """Return the JSON text of a snapshot from :meth:`_checkpoint_snapshot`.
@@ -8151,7 +8296,7 @@ class Runner:
         Returns
         -------
         text : str
-            The checkpoint, ``card_shares`` among it under the automatic share.
+            The checkpoint, ``card_shares`` among it under the automatic share, and ``card_place``.
         """
         h = snap["history"]
         st = {
@@ -8167,6 +8312,8 @@ class Runner:
         }
         if snap.get("card_shares") is not None:
             st["card_shares"] = snap["card_shares"]
+        if snap.get("card_place") is not None:
+            st["card_place"] = snap["card_place"]
         t_s = time.time()
         text = json.dumps(st, default=_json_default)
         self._ckpt_serial_s = time.time() - t_s       # the write that follows counts it
@@ -8336,6 +8483,7 @@ class Runner:
         self._extends = int(st.get("extends") or 0)
         cs = st.get("card_shares")                 # the automatic share where the run left it
         self._card_shares = [float(v) for v in cs] if isinstance(cs, list) and cs else None
+        self._card_place_ckpt = st.get("card_place")    # None in a run saved before 2026-11-29
         self.wall_prev = float(st.get("wall_s", 0.0))
         # A crash can leave half a line at the end of the logs, past every line a checkpoint
         # counted.  The next record would fuse with it, so it goes before anything appends.
@@ -8362,6 +8510,7 @@ class Runner:
                 if h is not None:
                     self._ann_histories[ia] = h
         self._resumed = True
+        self._card_place_sync()
         self.log(f"resumed {self.run_dir}: annulus {self.ia + 1}, "
                  f"{0 if self.history is None else len(self.history)} evaluations, "
                  f"contrast {self.contrast:.3e}")

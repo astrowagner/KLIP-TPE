@@ -43,7 +43,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE]
+                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -153,18 +153,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -828,7 +840,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                      [--workers WORKERS] [--pool {auto,processes,threads}]
                      [--threads-per-job THREADS_PER_JOB]
-                     [--gpu-share GPU_SHARE]
+                     [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                      [--gpu-adapt-every GPU_ADAPT_EVERY]
                      [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                      [--weighting {equal,sqrt_texp}]
@@ -934,18 +946,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -1609,7 +1633,7 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE]
+                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -1669,18 +1693,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -1989,7 +2025,7 @@ usage: klip-tpe extend [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE]
+                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -2045,18 +2081,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -2359,7 +2407,7 @@ usage: klip-tpe fit-chain [-h] [--instrument {near,nomic,generic,ales}]
                           [--max-frames MAX_FRAMES] [--workers WORKERS]
                           [--pool {auto,processes,threads}]
                           [--threads-per-job THREADS_PER_JOB]
-                          [--gpu-share GPU_SHARE]
+                          [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                           [--gpu-adapt-every GPU_ADAPT_EVERY]
                           [--gpu-workers GPU_WORKERS]
                           [--gpu-device GPU_DEVICE]
@@ -2420,18 +2468,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -2759,7 +2819,7 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--max-frames MAX_FRAMES] [--workers WORKERS]
                          [--pool {auto,processes,threads}]
                          [--threads-per-job THREADS_PER_JOB]
-                         [--gpu-share GPU_SHARE]
+                         [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                          [--gpu-adapt-every GPU_ADAPT_EVERY]
                          [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                          [--weighting {equal,sqrt_texp}]
@@ -2823,18 +2883,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -3203,7 +3275,7 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE]
+                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -3272,18 +3344,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -3667,7 +3751,7 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                       [--workers WORKERS] [--pool {auto,processes,threads}]
                       [--threads-per-job THREADS_PER_JOB]
-                      [--gpu-share GPU_SHARE]
+                      [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                       [--gpu-adapt-every GPU_ADAPT_EVERY]
                       [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                       [--weighting {equal,sqrt_texp}]
@@ -3734,18 +3818,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -4123,7 +4219,7 @@ usage: klip-tpe extract [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE]
+                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -4191,18 +4287,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -4577,7 +4685,7 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE]
+                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -4636,18 +4744,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -4966,7 +5086,7 @@ usage: klip-tpe replay [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE]
+                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -5025,18 +5145,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)
@@ -5343,7 +5475,7 @@ usage: klip-tpe compare [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE]
+                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -5407,18 +5539,30 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's injected draws each card
-                        reduces (an NVIDIA GPU, through klip_tpe.gpu_reducer),
-                        the rest on the CPU workers. Each trial sends a card
-                        its share of the trial's jobs, lowest hash of the
-                        evaluation, the draw and the night first. 'auto' (the
-                        default for a new run, where Linux shows a card and
-                        the module is there, else 0): start at 12 and re-
-                        balance every --gpu-adapt-every trials, from the job
-                        times measured on the cards and the CPU workers, so
-                        they finish together. A number, or one per card
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
                         (12,8), stays as set. A run keeps its share, and each
                         trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         (default 25)

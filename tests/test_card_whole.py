@@ -1,0 +1,188 @@
+"""Whole trials on the cards (``PartitionedReducer.card_place = "whole"``, ``--gpu-place whole``).
+
+From a user's note of 2026-11-28, on the card idling in the searches.  Each trial sent the card a share of
+its injected draws and kept its clean reduction on the CPU workers, and its score waited for that clean
+reduction.  At NOMIC's bin 1 a CPU job took 10 to 18 times a card job, so the card got through its share
+of a trial and waited.  A model of the pipeline gave whole trials on the card, the rest wholly on the CPU
+workers, 1.2 to 1.45 times the pace.  What must hold:
+
+* a whole trial goes to the card its tag picks, or to the CPU workers, each card taking its share of the
+  trials over many, and a run and its resumes pick the same,
+* the automatic share moves toward the point where a card's trials take as long as the CPU workers',
+* a new run takes whole trials, a run saved before keeps the split placement, in its checkpoint and in
+  ``card.json``, until asked, and a change of placement starts the automatic share again.
+
+``tests/test_card_worker.py`` runs whole trials on its stand-in card.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from klip_tpe import Runner, cli
+from klip_tpe.parallel import card_balance_trials, card_trial_pick, describe_card
+from klip_tpe.reducer import PartitionedReducer
+
+from conftest import build_synthetic_run
+
+
+def test_a_whole_trial_goes_where_its_tag_picks():
+    tags = [f"a1_e{e}" for e in range(1, 4001)]
+    one = [card_trial_pick(t, [50.0]) for t in tags]
+    assert one == [card_trial_pick(t, [50.0]) for t in tags], "the tag alone decides"
+    assert set(one) == {0, None} and abs(one.count(0) / len(tags) - 0.5) < 0.03
+    two = [card_trial_pick(t, [40.0, 35.0]) for t in tags]
+    assert abs(two.count(0) / len(tags) - 0.40) < 0.03 and abs(two.count(1) / len(tags) - 0.35) < 0.03
+    assert all((k == 0) == (card_trial_pick(t, [40.0]) == 0) for t, k in zip(tags, two)), \
+        "the first card's trials are those it would take alone"
+    assert card_trial_pick("a1_e1", [100.0]) == 0 and card_trial_pick("a1_e1", [0.0]) is None
+    assert card_trial_pick("a1_e1", [0.0, 100.0]) == 1
+
+
+def test_the_balance_moves_whole_trials_toward_equal_times():
+    """card_balance_trials: up while the card's trials are the quicker, down while they are the slower,
+    by half the ratio in the power and at most a factor 2 a step."""
+    new, m = card_balance_trials((10, 8.0), [(15, 2.0)], [50.0])
+    assert new == [70.7] and m["cpu_s"] == 8.0 and m["card_s"] == [2.0] and m["trials"] == [10, 15]
+    assert card_balance_trials((10, 4.0), [(15, 5.0)], [50.0])[0] == [round(50.0 * 0.8 ** 0.5, 1)]
+    assert card_balance_trials((10, 4.0), [(15, 4.1)], [50.0])[0] == [50.0], "within the dead band"
+    # too few trials of either kind: the stretch goes on
+    assert card_balance_trials((2, 4.0), [(15, 2.0)], [50.0])[0] is None
+    assert card_balance_trials((10, 4.0), [(2, 2.0)], [50.0])[0] is None
+    # the cap, the floor, and two cards, each against the CPU workers
+    assert card_balance_trials((10, 8.0), [(15, 1.0)], [90.0])[0] == [95.0]
+    assert card_balance_trials((10, 1.0), [(15, 8.0)], [2.5])[0] == [2.0]
+    two, _ = card_balance_trials((10, 8.0), [(15, 1.0), (15, 1.0)], [60.0, 60.0])
+    assert sum(two) <= 95.0 + 1e-9 and two[0] == two[1]
+    assert card_balance_trials((10, 8.0), [(15, 2.0), None], [50.0, 20.0])[0][1] == 20.0
+
+
+def test_the_cards_line_names_whole_trials():
+    line = describe_card({"share": 50.0, "workers": 2, "ready": 2, "place": "whole", "rule": "trial",
+                          "info": {"name": "Card A"}})
+    assert line == "2 workers on Card A, 50 % of the search's trials, each wholly"
+    assert "12 % of the search's injected draws" in describe_card({"share": 12.0, "workers": 3, "ready": 3,
+                                                                    "info": {"name": "Card A"}})
+
+
+def _runner(pr, space, obj, samp, cfg, d, logs=None):
+    return Runner(pr, space, obj, samp, cfg, d, log=(logs.append if logs is not None else lambda s: None))
+
+
+def test_a_run_saved_before_keeps_split_trials(tmp_path):
+    """A new run takes whole trials and its checkpoint says so.  A checkpoint without the placement,
+    a run saved before 2026-11-29, keeps the split one, unless the reducer names one.  A change of
+    placement starts the automatic share again, once."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every = 50.0, 25
+    d = str(tmp_path / "run")
+    r = _runner(pr, space, obj, samp, cfg, d)
+    assert r._card_place() == "whole", "a new run"
+    r.ia, r.history, r._card_shares = 0, None, [12.0]
+    st = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    assert st["card_place"] == "whole" and st["card_shares"] == [12.0]
+    r2 = _runner(pr, space, obj, samp, cfg, d)
+    r2._apply_checkpoint(st, same_frames=False)
+    assert r2._card_place() == "whole" and r2._card_shares_now() == [12.0]
+    old = {k: v for k, v in st.items() if k != "card_place"}
+    r3 = _runner(pr, space, obj, samp, cfg, d)
+    r3._apply_checkpoint(old, same_frames=False)
+    assert r3._card_place() == "split", "a run saved before 2026-11-29"
+    assert pr.card_place is None and pr.card_place_run == "split", "the reducer's own setting is left alone"
+    assert r3._card_shares_now() == [12.0], "the same placement keeps the share"
+    assert r3._card_trial_where("a1_e5", None) is None, "split trials go out as before"
+    logs = []
+    pr.card_place = "whole"
+    r4 = _runner(pr, space, obj, samp, cfg, d, logs)
+    r4._apply_checkpoint(old, same_frames=False)
+    assert r4._card_place() == "whole", "asked"
+    assert r4._card_shares_now() == [50.0], "a new placement starts the share again"
+    assert any("the run's automatic share was of the injected draws, and now it is of the trials" in ln
+               and "starts again at 50 %" in ln for ln in logs), logs
+    assert r4._card_shares_now() == [50.0] and len([ln for ln in logs if "starts again" in ln]) == 1
+    assert r4._card_trial_where("a1_e5", [50.0]) == (0 if card_trial_pick("a1_e5", [50.0]) == 0 else -1)
+    pr.card_share = 0.0
+    assert r4._card_trial_where("a1_e5", None) is None, "no card, nothing to place"
+
+
+def test_the_command_line_keeps_a_runs_placement(tmp_path, monkeypatch):
+    """``--gpu-place``: ``whole`` for a new run, ``split`` for a ``card.json`` written before 2026-11-29,
+    a change recorded with the time, and the automatic share starting at 50 % of the trials."""
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 50.0 if place == "whole" else 12.0)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    def settle(run, extra=()):
+        base = ["resume", "--root", str(tmp_path), "--run-dir", str(run)] + list(extra)
+        a = cli._build_parser().parse_args(base)
+        a._argv = base
+        cli._card_for_run(a)
+        return a
+
+    new = tmp_path / "run_new"
+    new.mkdir()
+    a = settle(new)
+    assert (a.gpu_place, a.gpu_share, a.gpu_adapt) == ("whole", 50.0, 25)
+    assert json.loads((new / "card.json").read_text())["place"] == "whole"
+    old = tmp_path / "run_old"
+    old.mkdir()
+    rec = old / "card.json"
+    rec.write_text(json.dumps({"gpu_share": "auto", "gpu_workers": 3, "rule": "trial", "adapt_every": 25,
+                               "history": []}))
+    a = settle(old)
+    assert (a.gpu_place, a.gpu_share) == ("split", 12.0)
+    assert "place" not in json.loads(rec.read_text()), "nothing changed, nothing written"
+    a = settle(old, ["--gpu-place", "whole"])
+    assert (a.gpu_place, a.gpu_share) == ("whole", 50.0)
+    d = json.loads(rec.read_text())
+    assert d["place"] == "whole" and d["history"][-1]["previous"]["place"] == "split"
+    assert settle(old).gpu_place == "whole", "kept from then on"
+    red, *_ = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    cli._set_card(pr, a)
+    assert pr.card_place == "whole" and pr.card_share == 50.0
+    b = cli._build_parser().parse_args(["resume", "--root", str(tmp_path), "--run-dir", str(old)])
+    cli._set_card(pr, b)
+    assert pr.card_place is None, "a command that settles no card leaves the run's own"
+
+
+def test_auto_starts_whole_trials_at_50(monkeypatch):
+    import importlib.util
+    from klip_tpe import parallel, reducer
+    find = importlib.util.find_spec
+    monkeypatch.setattr(parallel, "card_present", lambda: True)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object() if name == "cupy" else find(name, *a))
+    monkeypatch.setattr(reducer, "_gpu_card_factory", lambda: object())
+    assert cli._auto_card_share("whole") == cli.AUTO_TRIAL_SHARE == 50.0
+    assert cli._auto_card_share("split") == cli._auto_card_share() == cli.AUTO_CARD_SHARE
+    monkeypatch.setattr(parallel, "card_present", lambda: False)
+    assert cli._auto_card_share("whole") == 0.0
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_a_whole_trials_calls_carry_one_cards_share(tmp_path, n):
+    """The calls of a trial on card 1 of two carry all of card 1's share and the trial's every tag, its
+    clean one first.  A trial on the CPU workers carries none."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_device, pr.card_place = [40.0, 35.0], ["A", "B"], "whole"
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"))
+    r.ia = 0
+    seen = []
+    r._reduce = lambda cfg_, srcs, tag="", **kw: seen.append((tag, kw))
+    cfg_ = space.decode(space.default_vector())
+    draws = [[] for _ in range(n)]
+    tags = {k: next(f"a1_e{e}" for e in range(1, 999) if card_trial_pick(f"a1_e{e}", [40.0, 35.0]) == k)
+            for k in (1, None)}
+    for fn in r._trial_calls(cfg_, draws, tags[1]):
+        fn()
+    group = [t for t, _ in seen]
+    assert group[0].endswith("_clean") and len(group) == n + 1
+    assert all(kw == {"card": True, "card_group": group, "card_shares": [0.0, 100.0]} for _, kw in seen), seen
+    assert r._card_trial_card.pop(tags[1]) == 1
+    seen.clear()
+    for fn in r._trial_calls(cfg_, draws, tags[None]):
+        fn()
+    assert len(seen) == n + 1 and all(kw == {} for _, kw in seen), seen
+    assert r._card_trial_card.pop(tags[None]) == -1

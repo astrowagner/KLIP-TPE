@@ -1,9 +1,10 @@
 """The card workers in the pool (PartitionedReducer.card_share, parallel.CardSpec).
 
-A share of the search's injected draws goes to card worker processes with their own queue,
-picked by a hash of the job's tag, so a run and its resumes send the same jobs there.  Each trial
-sends the card the lowest-hash share of its jobs (the "trial" rule, since 2026-11-15), or each job
-goes by its own slot (the "job" rule, which a run started before keeps).  Here a stand-in card
+Under the "split" placement (``card_place``, that of runs started before 2026-11-29, whose whole
+trials are tested at this file's end and in tests/test_card_whole.py) a share of the search's injected draws goes to card worker
+processes with their own queue, picked by a hash of the job's tag, so a run and its resumes send the
+same jobs there.  Each trial sends the card the lowest-hash share of its jobs (the "trial" rule, since
+2026-11-15), or each job goes by its own slot (the "job" rule, which a run started before keeps).  Here a stand-in card
 runs the CPU reducer in those processes: its images are the CPU's to the bit, so a run with it
 must give the CPU-only run's scores, and every draw's partitions on the card must be the ones the
 rule picked.  When the card cannot start, fails jobs, or a worker dies, its jobs go back to the
@@ -21,7 +22,7 @@ import numpy as np
 import pytest
 
 from klip_tpe import RunConfig, Runner, ValidationConfig, cli
-from klip_tpe.parallel import card_assign, card_balance, card_picks, card_slot, describe_card
+from klip_tpe.parallel import card_assign, card_balance, card_picks, card_slot, card_trial_pick, describe_card
 from klip_tpe.reducer import PartitionedReducer
 
 from conftest import build_synthetic_run
@@ -101,12 +102,12 @@ class Hungry(StandIn):
         return self.r.reduce(req)
 
 
-def _run(tmp_path, name, factory=None, share=SHARE, rule="trial", devices=None, adapt=0):
+def _run(tmp_path, name, factory=None, share=SHARE, rule="trial", devices=None, adapt=0, place="split"):
     red, space, obj, samp, _ = build_synthetic_run()
     pr = PartitionedReducer(red.reducers, max_workers=4, pool="processes")
     if factory is not None:
         pr.card_share, pr.card_workers, pr.card_factory, pr.card_rule = share, 2, factory, rule
-        pr.card_device, pr.card_adapt_every = devices, adapt
+        pr.card_device, pr.card_adapt_every, pr.card_place = devices, adapt, place
     cfg = RunConfig(ann_edges=[8, 30], n_iter=[10], n_init=4, seed=11, defaults={"k_klip": 5},
                     n_remeasure=2, batch=2, validation=ValidationConfig(n_top=1, n_valid=1))
     logs = []
@@ -168,7 +169,7 @@ def test_the_card_takes_the_share_its_rule_picks_and_changes_no_score(tmp_path, 
     assert any("card: 2 workers on stand-in card (driver 0.0), 50 % of the search's injected draws" in ln
                for ln in logs), logs
     setup = json.load(open(os.path.join(run_dir, "run_setup.json")))
-    assert setup["reducer"]["card"] == {"share": SHARE, "workers": 2, "rule": rule}
+    assert setup["reducer"]["card"] == {"share": SHARE, "workers": 2, "rule": rule, "place": "split"}
     card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
     assert card["up"] and card["jobs"] == on and 0 < card["busy_fraction"] < 1 and card["rule"] == rule
     assert card["marked"] == on and card["refused"] == {}
@@ -297,7 +298,7 @@ def test_the_slot_is_the_tag_s_and_spreads():
 def test_a_run_keeps_its_share(tmp_path, monkeypatch):
     """``auto`` is recorded as such, with its re-balance, and a resume takes it up again: adaptive
     where a card is, none where none is.  A number is kept wherever the run resumes."""
-    monkeypatch.setattr(cli, "_auto_card_share", lambda: 30.0)
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 30.0)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     run = tmp_path / "run_x"
     run.mkdir()
@@ -314,7 +315,7 @@ def test_a_run_keeps_its_share(tmp_path, monkeypatch):
     d = json.loads(rec.read_text())
     assert d["gpu_share"] == "auto" and d["adapt_every"] == 25 and d["rule"] == "trial"
     assert settle([]) == (30.0, 3, 25)
-    monkeypatch.setattr(cli, "_auto_card_share", lambda: 0.0)
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 0.0)
     assert settle([]) == (0.0, 3, 25), "auto on a machine without a card: none"
     assert settle(["--gpu-share", "40", "--gpu-workers", "4"]) == (40.0, 4, 0), "a number stays as set"
     assert settle([]) == (40.0, 4, 0), "and is kept wherever the run resumes"
@@ -395,7 +396,7 @@ def test_a_run_keeps_its_rule_and_its_card(tmp_path, monkeypatch):
     """A run started before the trial rule keeps picking job by job until a resume names
     ``--gpu-share``.  The card ``CUDA_VISIBLE_DEVICES`` named is recorded and kept at a resume
     without it, and over another one in the environment, until ``--gpu-device`` names another."""
-    monkeypatch.setattr(cli, "_auto_card_share", lambda: 12.0)
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 12.0)
     run = tmp_path / "run_old"
     run.mkdir()
     rec = run / "card.json"
@@ -627,3 +628,33 @@ def test_the_checkpoint_keeps_the_automatic_share(tmp_path):
     assert r2._take_resume_pending()[0]["card_shares"] == [17.0]
     pr.card_adapt_every = 0
     assert r2._card_shares_now() is None, "a fixed share: the trials carry none"
+
+
+# ------------------------------------------------------------------ whole trials
+
+@pytest.mark.slow
+def test_whole_trials_go_to_one_place_and_change_no_score(tmp_path, cpu_only):
+    """Under ``card_place="whole"`` each trial's reductions, its clean one included, all go to the card
+    its tag picks or all to the CPU workers, the record says which, and the scores are the CPU's."""
+    recs, logs, run_dir = _run(tmp_path, "whole", StandIn.from_cpu, place="whole")
+    assert _scores(recs) == _scores(cpu_only[0]), "the stand-in card gives the CPU's bits"
+    on, inj = 0, 0
+    for r in recs:
+        ev = r["phase"] if r["phase"] in ("seed", "reseed") else f"e{r['index'] + 1}"
+        where = r["meta"].get("trial_card")
+        if r["phase"] == "reseed":
+            continue
+        assert where == (0 if card_trial_pick(f"a{r['annulus'] + 1}_{ev}", [SHARE]) == 0 else -1), r["meta"]
+        draws = r["meta"].get("draw_card") or [[]] * int(r["meta"].get("draw_n") or 1)
+        for got in draws:
+            assert sorted(got) == (sorted(r["meta"]["selected"]) if where == 0 else []), (where, got)
+        if where == 0:
+            on += 1
+            inj += len(draws) * len(r["meta"]["selected"])
+    assert 0 < on < len(recs)
+    card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
+    assert card["place"] == "whole" and card["jobs"] == card["marked"] and card["refused"] == {}
+    assert card["jobs"] == inj + inj // 2, "each card trial's clean reductions, one a partition, went with it"
+    assert any("2 workers on stand-in card (driver 0.0), 50 % of the search's trials, each wholly" in ln
+               for ln in logs), logs
+    assert json.load(open(os.path.join(run_dir, "checkpoint.json")))["card_place"] == "whole"

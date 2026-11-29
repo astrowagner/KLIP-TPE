@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (whole trials on the card)
+
+- **A new run sends each trial wholly to a card or to the CPU workers, its clean reduction and every
+  draw's injected one** (`--gpu-place whole`, `PartitionedReducer.card_place`, `parallel.card_trial_pick`).
+  The trial's place comes from the hash of its tag, so a run and its resumes send each trial to the same
+  device, and each record says where it went (`meta.trial_card`, -1 for the CPU workers).  Until now each
+  trial sent the card a share of its injected draws, and its clean reduction stayed on the CPU, where its
+  score waited for it.  At NOMIC's bin 1 a CPU job took 10 to 18 times a card job, so the card got through
+  its share of a trial and waited.  A model of that pipeline gave whole trials 1.2 to 1.45 times the pace.
+  A user's note of 2026-11-28 asked why the card sat idle in the searches.
+- **`--gpu-share auto` under whole trials starts at 50 % of the trials and re-balances every 25 trials so
+  that each card's trials take as long as the CPU workers'** (`parallel.card_balance_trials`), since a
+  pipelined search takes its oldest trial first and goes at the pace of the slower ones.  Each change goes
+  to the log and to `card_shares.jsonl` (`"place": "whole"`).  A fixed `--gpu-share N` sends N % of the
+  trials.
+- **A run saved before keeps the split placement**: `card.json` without `place`, a checkpoint without
+  `card_place`.  `klip-tpe resume --gpu-place whole` moves it, which starts the automatic share again, and
+  `--gpu-place split` keeps a new run on the old placement.
+- The cards' lines in the log say which placement the shares follow.
+- Docs: RUNNING.md ("The card"), CLI.md.  Tests: `tests/test_card_whole.py`, `tests/test_card_worker.py`.
+
 ## Unreleased — 2026-11-29 (the step PDFs no longer hold the run up)
 
 - **A step PDF due while a panel is still being drawn goes with the next panel drawn, named for that

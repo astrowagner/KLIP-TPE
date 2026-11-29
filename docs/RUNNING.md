@@ -633,50 +633,71 @@ residual the rule can raise a source's S/N instead, since there it takes noise t
 Both default to the IDL predecessor's behavior, so the existing runs and the paper's reproduce, and
 a run records either only when it is set.
 
-### The card (`--gpu-share`, `--gpu-adapt-every`, `--gpu-workers`, `--gpu-device`)
+### The card (`--gpu-share`, `--gpu-place`, `--gpu-adapt-every`, `--gpu-workers`, `--gpu-device`)
 
-A share of the search's injected draws can be reduced on an NVIDIA card, or on several, beside the
-CPU workers.  The card's reducer is `klip_tpe.gpu_reducer`, the chain in `klip_tpe.klip_gpu` on
-CuPy, so the run's environment needs CuPy for CUDA 12: `pip install -e ".[gpu]"` in the
-checkout, or `pip install "cupy-cuda12x[ctk]"`.  `--gpu-share 12` sends 12 % of those
-reductions to the card.  Each trial sends the card the share of its jobs (its draws times its
-nights) with the lowest hash of their tags, and the tag names the evaluation, the draw and the
-night, so where a job runs does not depend on timing, and a run and its resumes reproduce to the
-bit.  The count is the share of the trial's jobs rounded down, plus one more when the remainder
-is above a number drawn from the trial's tags, so the card's long-run share is the share asked
-and no trial sends it more than the share rounded up (`parallel.card_assign`).  Until
-2026-11-15 each job went to the card when its own hash fell below the share, so the number of a
-trial's jobs on the card varied from trial to trial, and a trial that sent the card more jobs
-than it had workers waited on its second round.  A run started before then keeps that rule
-(`"rule": "job"` in `card.json`) until a resume names `--gpu-share`.  The clean reductions, the
-validation, the verify and the products stay on the CPU.  The card's images differ from the
-CPU's by about 1e-5 of the image noise, so a run with a card gives other scores than the same
-run without one, by far less than the draw scatter.
+The search's trials can be reduced on an NVIDIA card, or on several, beside the CPU workers.  The
+card's reducer is `klip_tpe.gpu_reducer`, the chain in `klip_tpe.klip_gpu` on CuPy, so the run's
+environment needs CuPy for CUDA 12: `pip install -e ".[gpu]"` in the checkout, or
+`pip install "cupy-cuda12x[ctk]"`.  `--gpu-place whole`, the default for a new run, sends each
+trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
+and `--gpu-share 50` sends 50 % of the trials to the card.  A trial's place comes from the hash
+of its tag (`parallel.card_trial_pick`), so where a trial runs does not depend on timing, and a
+run and its resumes reproduce to the bit.  Each record says where its trial went
+(`meta.trial_card`, the card counted from 0, -1 for the CPU workers).  Each trial's score waits
+for its clean reduction.  At NOMIC's bin 1 a CPU job took 10 to 18 times a card job (Procyon_4,
+patrick), so under the split placement below the card got through its share of a trial and
+waited.  A model of that pipeline gave whole trials 1.2 to 1.45 times the pace, and each trial's
+clean and injected images now come from one device.
 
-`--gpu-share auto`, the default for a new run, starts each card at 12 % where Linux shows a card
-and CuPy is installed (else no card worker starts, as on a Mac) and re-balances it every 25
-trials (`--gpu-adapt-every`).  At each re-balance the run measures, over the trials since the
-last, the rate of the CPU workers and of each card: its workers over its mean job time, the jobs
-it would finish a second with every worker busy.  Of all the jobs, the clean ones included, which
-only the CPU workers reduce, a card should take its rate over the sum of the rates, and its share
-is that number of jobs over the jobs it could have taken.  Then the card and the CPU workers
-finish the trials' jobs together.  The share moves to that point by the square root of
-the ratio each time, at most a factor of 2, and stays where it is within 5 % of it.  It never
-drops below 2 %, so the card's speed stays measured, and all the cards together take at most
-95 %.  A stretch with too few jobs measured runs on until it has them.  Each change goes to the log,
-as `card: share 12 % -> 17 % over the last 25 trials, jobs a minute at full load card 41, CPU
-workers 380`, and to `card_shares.jsonl` in the run directory.  Each trial goes out with the
-shares of the moment and keeps them, in its record (`meta.card_shares`) and among the
-checkpoint's trials in flight, and the checkpoint keeps the share at that time, so a resume
-reduces every trial with the shares it went out with.  A run made again from scratch measures
-other times and so sends the card other jobs, which changes its scores by about 1e-5 of the
-noise.  A number, or one per card (`12,8`), stays as set and reproduces from scratch.  A run
-keeps `auto` or its numbers across resumes in `card.json`, as it keeps `--klip-gram`, and a
-resume that names another share writes it there with the time.  Until 2026-11-16 `auto` was a
-fixed share, 12 from 2026-11-15 and 30 before, and the runs started then keep their number.  On
-NEAR2 (patrick, OpenCV rotation, 3 card workers, run `run_20261114_232646`) a fixed 12 never
-ran slower than 30 and halved the search's time at small bins, and the card's draws agreed with
-the CPU's (+0.3 +/- 0.2 %).
+`--gpu-place split`, the placement of the runs started before 2026-11-29, which keep it, sends
+the card a share of the search's injected draws instead, and keeps the clean reductions on the
+CPU workers.  Each trial sends the card the share of its jobs (its draws times its nights) with
+the lowest hash of their tags, and the tag names the evaluation, the draw and the night.  The
+count is the share of the trial's jobs rounded down, plus one more when the remainder is above a
+number drawn from the trial's tags, so the card's long-run share is the share asked and no trial
+sends it more than the share rounded up (`parallel.card_assign`).  Until 2026-11-15 each job went
+to the card when its own hash fell below the share, so the number of a trial's jobs on the card
+varied from trial to trial, and a trial that sent the card more jobs than it had workers waited
+on its second round.  A run started before then keeps that rule (`"rule": "job"` in
+`card.json`) until a resume names `--gpu-share`.  Under either placement the validation, the
+verify and the products stay on the CPU.  The card's images differ from the CPU's by about 1e-5
+of the image noise, so a run with a card gives other scores than the same run without one, by far
+less than the draw scatter.  A run keeps its placement across resumes, in `card.json` (`place`)
+and in its checkpoint (`card_place`), and a resume with `--gpu-place` changes it, which starts
+the automatic share again.
+
+`--gpu-share auto`, the default for a new run, starts each card at 50 % of the trials (12 % of the
+injected draws under split) where Linux shows a card and CuPy is installed (else no card worker
+starts, as on a Mac) and re-balances it every 25 trials (`--gpu-adapt-every`).  Under whole trials
+each re-balance compares, over the trials since the last, the mean time of each card's trials,
+from their dispatch until their last reduction was back, with that of the CPU workers' trials.
+A pipelined search takes its oldest trial first, so it goes at the pace of the slower trials, and
+a card's trials take longer the more of them it gets.  The share moves by the square root of the
+ratio of the two times each time, at most a factor of 2, and stays where it is within 5 %.  A mean
+needs 3 trials, so at a share of 95 % a stretch runs on for about 60 trials.  Each change goes to
+the log, as `card: share of the trials 50 % -> 70.7 % over the last 25 trials, which took the
+card's 2.1 s against the CPU workers' 8.3 s`, and to `card_shares.jsonl` in the run directory.
+Under split each re-balance measures instead, over the trials since the last, the rate of the CPU
+workers and of each card: its workers over its mean job time, the jobs it would finish a second
+with every worker busy.  Of all the jobs, the clean ones included, which only the CPU workers
+reduce, a card should take its rate over the sum of the rates, and its share is that number of
+jobs over the jobs it could have taken.  Then the card and the CPU workers finish the trials'
+jobs together.  The share moves to that point by the square root of the ratio each time, at most
+a factor of 2, and stays where it is within 5 % of it.  Such a change goes to the log as
+`card: share 12 % -> 17 % over the last 25 trials, jobs a minute at full load card 41, CPU
+workers 380`.  Under either placement the share never drops below 2 %, so the card's speed stays
+measured, all the cards together take at most 95 %, and a stretch with too few trials or jobs
+measured runs on until it has them.  Each trial goes out with the shares of the moment and keeps
+them, in its record (`meta.card_shares`) and among the checkpoint's trials in flight, and the
+checkpoint keeps the share at that time, so a resume reduces every trial with the shares it went
+out with.  A run made again from scratch measures other times and so sends the card other
+trials, which changes its scores by about 1e-5 of the noise.  A number, or one per card
+(`12,8`), stays as set and reproduces from scratch.  A run keeps `auto` or its numbers across
+resumes in `card.json`, as it keeps `--klip-gram`, and a resume that names another share writes
+it there with the time.  Until 2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30
+before, and the runs started then keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card
+workers, run `run_20261114_232646`) a fixed 12 of the draws never ran slower than 30 and halved
+the search's time at small bins, and the card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
 
 `--gpu-workers` (3 by default) is how many worker processes share each card.  At large bins one
 leaves the card idle while it prepares the next job: on patrick, at bin 30, 2 workers gave 1.4x
@@ -696,10 +717,12 @@ model have the same name, which this cannot tell apart.
 
 Several cards are used only when asked: `--gpu-device 0,1` names them, and `--gpu-device all`
 takes every card Linux shows.  Each card gets its own workers (`--gpu-workers` each), its own
-queue and its own share, which `auto` re-balances card by card from each one's own rate.  A
-trial's jobs go in the order of their hash, the first card taking its share of them and the next
-card the next, so which card reduces a job does not depend on timing either.  That matters, since
-two models of card need not agree to the bit.  A card that cannot start or fails is left out on
+queue and its own share, which `auto` re-balances card by card from each one's own times or rate.
+Under whole trials each card takes the trials whose place falls in its stretch, the first card's
+from 0 up to its share and the next card's after it.  Under split a trial's jobs go in the order of
+their hash, the first card taking its share of them and the next card the next.  Either way which
+card reduces a job does not depend on timing.  That matters, since two models of card need not
+agree to the bit.  A card that cannot start or fails is left out on
 its own, its jobs going to the CPU workers.  `card.json` records every card and each one's name.
 
 The log says when each card is up, with its name and driver, and when it is left out.  If a card

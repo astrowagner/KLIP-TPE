@@ -71,8 +71,8 @@ class ReductionRequest:
         shared-memory descriptor :class:`klip_tpe.parallel.SharedArrays` of them.
     card : bool, default False
         Whether the job may go to the card workers (:class:`klip_tpe.parallel.CardSpec`).  The
-        runner marks the search's injected draws, and the pool sends the share of them its rule
-        picks.
+        runner marks a whole trial's jobs with all of one card's share, or the search's injected
+        draws, of which the pool sends the share its rule picks.
     card_group : tuple of tuple or None, default None
         Every job of the trial this job belongs to, as ``(tag, partition)``, each draw's partitions,
         for the cards' ``"trial"`` rule (:func:`klip_tpe.parallel.card_assign`).  None picks the job
@@ -95,8 +95,9 @@ class ReductionRequest:
     #: the other groups' prepared frames for the SDI pool: ``{pid: SiblingFrames}``, or the
     #: shared-memory descriptor :class:`klip_tpe.parallel.SharedArrays` of them
     siblings: Any = None
-    #: the job may go to the card workers (:class:`klip_tpe.parallel.CardSpec`): the runner
-    #: marks the search's injected draws, and the pool sends the share of them its rule picks
+    #: the job may go to the card workers (:class:`klip_tpe.parallel.CardSpec`): the runner marks
+    #: a whole trial's jobs with all of one card's share, or the search's injected draws, of which
+    #: the pool sends the share its rule picks
     card: bool = False
     #: every job of this job's trial, ``((tag, partition), ...)``, for the cards' ``"trial"``
     #: rule; None picks the job by its own slot
@@ -3193,14 +3194,19 @@ class PartitionedReducer(Reducer):
         Factor on each partition's injected contrasts (:meth:`set_injection_spectrum`), or None for
         the contrast given in every partition.
     card_share : float or list of float or None
-        Percent of the search's injected draws each card takes (:class:`klip_tpe.parallel.CardSpec`),
-        one number for every card or one per card, set before the pool starts.  None or 0 uses no card.
-        Under the automatic share it is where the share starts.
+        Percent of the search's trials each card takes, under ``card_place="whole"``, or of their injected
+        draws (:class:`klip_tpe.parallel.CardSpec`), one number for every card or one per card, set before
+        the pool starts.  None or 0 uses no card.  Under the automatic share it is where the share starts.
     card_workers : int
         Number of worker processes on each card, sharing the card's queue.
     card_rule : {"trial", "job"}
         How the shares pick the cards' jobs (:class:`klip_tpe.parallel.CardSpec`), the lowest-hash jobs
         of each trial up to the shares by default.
+    card_place : {"whole", "split"} or None
+        Where the shares send the search's trials (:data:`klip_tpe.parallel.CARD_PLACES`): each trial
+        wholly to a card or to the CPU workers, its clean reduction with it, or each trial's injected
+        draws shared out among them.  None takes the run's own, ``"whole"`` for a new run and the
+        checkpoint's on a resume (:meth:`klip_tpe.runner.Runner._card_place`).
     card_device : str or list of str or None
         The card the card workers use, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it.  None
         leaves the environment's, one card.
@@ -3261,14 +3267,20 @@ class PartitionedReducer(Reducer):
     #: given in every partition, a source with the star's spectrum
     injection_scale: Optional[Dict[Any, float]] = None
     injection_spectrum_info: Optional[Dict[str, Any]] = None
-    #: the percentage of the search's injected draws each card reduces, one number or one per
-    #: card (:class:`klip_tpe.parallel.CardSpec`), set before the pool starts, None or 0 for no card
+    #: the percentage of the search's trials each card reduces under ``card_place="whole"``, or of
+    #: their injected draws, one number or one per card (:class:`klip_tpe.parallel.CardSpec`), set
+    #: before the pool starts, None or 0 for no card
     card_share: Any = None
     #: card worker processes, sharing the card's queue
     card_workers: int = 3
     #: how the share picks the card's jobs: ``"trial"``, the lowest-hash jobs of each trial up to
     #: the share, or ``"job"``, each job by its own slot, as runs did before 2026-11-15
     card_rule: str = "trial"
+    #: where the share sends the search's trials: ``"whole"``, each trial wholly to a card or to the
+    #: CPU workers, ``"split"``, its injected draws shared out among them, or None for the run's own
+    card_place: Optional[str] = None
+    #: the run's own placement, which the runner sets for the lines on the cards when ``card_place`` is None
+    card_place_run: Optional[str] = None
     #: the card, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it (set in the card workers
     #: alone), None for the environment's, one card
     card_device: Any = None
@@ -3669,8 +3681,9 @@ class PartitionedReducer(Reducer):
                       f"; pool = {kind}")
             cs = self.card_summary()
             if cs:
+                what = "trials, each wholly" if cs.get("place") == "whole" else "injected draws"
                 self._log(f"  card: {cs['workers']} worker{'s' * (cs['workers'] != 1)} starting, for "
-                          f"{cs['share']:g} % of the search's injected draws")
+                          f"{cs['share']:g} % of the search's {what}")
             if kind == "threads" and self.pool_kind in ("auto", "processes"):
                 self._log("    threads share the GIL, so expect several times less throughput than "
                           "worker processes: worth fixing rather than living with.")
@@ -3746,7 +3759,8 @@ class PartitionedReducer(Reducer):
         from .parallel import CardSpec
         devs = self.card_devices()
         return CardSpec(reds, shares, self.card_workers, rule=self.card_rule,
-                        device=devs if len(devs) > 1 else devs[0], on_ready=self.card_on_ready)
+                        device=devs if len(devs) > 1 else devs[0], on_ready=self.card_on_ready,
+                        place=self.card_place or getattr(self, "card_place_run", None) or "split")
 
     def card_devices(self) -> List[Optional[str]]:
         """Return each card's device, as ``CUDA_VISIBLE_DEVICES`` takes it.
@@ -4207,6 +4221,8 @@ class PartitionedReducer(Reducer):
             devs = self.card_devices()
             d["card"] = {"share": shares[0] if len(shares) == 1 else shares, "workers": int(self.card_workers),
                          "rule": str(self.card_rule)}
+            if self.card_place is not None:
+                d["card"]["place"] = str(self.card_place)
             if any(v is not None for v in devs):
                 d["card"]["device"] = devs[0] if len(devs) == 1 else devs
             if int(self.card_adapt_every or 0) > 0:
