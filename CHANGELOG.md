@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (one card worker by default)
+
+- **A new run starts one worker on each card** (`--gpu-workers`, `parallel.CARD_WORKERS`, `CardSpec`,
+  `PartitionedReducer.card_workers`), not 3.  Each card worker makes a CUDA context of its own, and without
+  NVIDIA's MPS the card runs the contexts' kernels in turns, so a second worker only overlaps a job's host
+  steps.  NOMIC's bench on patrick's RTX PRO 6000 (a user's note of 2026-11-29) reduced a bin-1 job of 388
+  frames of 660 px at 0.122 jobs a second with one worker and 6 % less with 2 or 4, and 6 workers ran out
+  of memory, since each holds 1/N of the card's.  One worker also leaves each job 90 % of the card's
+  memory, so fewer go to the CPU workers for want of it.
+- A run keeps its number (`card.json`), and a record written without one keeps the 3 of before.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_card_worker.py`.
+
 ## Unreleased — 2026-11-29 (each worker sends its results through a pipe of its own)
 
 - **A worker that dies in the middle of a result no longer hangs the run.**  The CPU and card workers

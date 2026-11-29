@@ -1185,7 +1185,8 @@ def _card_for_run(a, record: bool = True) -> None:
 
     Each of ``--gpu-share``, ``--gpu-adapt-every``, ``--gpu-workers``, ``--gpu-place`` and ``--gpu-device``
     is what this command line says, else what the run has been using (``<run>/card.json``), else ``auto``,
-    25 trials, 3 workers, ``whole`` and the card ``CUDA_VISIBLE_DEVICES`` names, if any.  ``auto`` starts
+    25 trials, 1 worker (:data:`klip_tpe.parallel.CARD_WORKERS`, 3 for a record without the number),
+    ``whole`` and the card ``CUDA_VISIBLE_DEVICES`` names, if any.  ``auto`` starts
     each card at :data:`AUTO_TRIAL_SHARE` of the trials (``whole``) or :data:`AUTO_CARD_SHARE` of the
     injected draws (``split``) and re-balances every ``--gpu-adapt-every`` trials, and a number, or one per
     card, stays as set.  The shares, their rule and the placement decide which reductions the cards make,
@@ -1240,8 +1241,11 @@ def _card_for_run(a, record: bool = True) -> None:
     auto = raw is None
     if "gpu_workers" in given and a.gpu_workers is not None:
         workers = max(int(a.gpu_workers), 1)
+    elif rec is not None:
+        workers = int(rec.get("gpu_workers", 3) or 3)     # a run keeps its number, 3 before 2026-11-29
     else:
-        workers = int((rec or {}).get("gpu_workers", 3) or 3)
+        from .parallel import CARD_WORKERS
+        workers = CARD_WORKERS
     if "gpu_adapt_every" in given and getattr(a, "gpu_adapt_every", None) is not None:
         every = max(int(a.gpu_adapt_every), 1)
     else:
@@ -1415,7 +1419,7 @@ def _set_card(red, a) -> None:
     else:
         red.card_share = float(share) if isinstance(share, (int, float)) else 0.0
     settled = isinstance(share, (int, float, list, tuple))
-    red.card_workers = max(int(getattr(a, "gpu_workers", None) or 3), 1)
+    red.card_workers = max(int(getattr(a, "gpu_workers", None) or 1), 1)
     red.card_rule = str(getattr(a, "gpu_rule", None) or "trial")
     red.card_place = getattr(a, "gpu_place", None) if settled else None
     red.card_adapt_every = int(getattr(a, "gpu_adapt", 0) or 0) if settled else 0
@@ -1862,8 +1866,10 @@ def _add_near_args(p):
     p.add_argument("--gpu-adapt-every", type=int, default=None,
                    help="trials between two re-balances of --gpu-share auto (default 25)")
     p.add_argument("--gpu-workers", type=int, default=None,
-                   help="worker processes on each card, sharing it (default 3). At large bins one leaves the "
-                        "card idle while it prepares the next job")
+                   help="worker processes on each card (default 1, 3 before 2026-11-29, and a run keeps its "
+                        "number). Without MPS the card runs their kernels in turns, so a second worker only "
+                        "overlaps a job's host steps, which can pay at large bins. At bin 1 one worker was "
+                        "fastest, and each worker holds 1/N of the card's memory")
     p.add_argument("--gpu-device", default=None,
                    help="the card the card workers use, as CUDA_VISIBLE_DEVICES takes it: an index in CUDA's "
                         "order or a UUID (nvidia-smi -L). Several, as 0,1, or 'all' use every card named, each "

@@ -751,10 +751,14 @@ before, and the runs started then keep their number.  On NEAR2 (patrick, OpenCV 
 workers, run `run_20261114_232646`) a fixed 12 of the draws never ran slower than 30 and halved
 the search's time at small bins, and the card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
 
-`--gpu-workers` (3 by default) is how many worker processes share each card.  At large bins one
-leaves the card idle while it prepares the next job: on patrick, at bin 30, 2 workers gave 1.4x
-the throughput of one and 4 gave 1.75x, and at bins 5 to 9 more workers neither gained nor lost.
-Each holds its own copy of the cubes on the card.
+`--gpu-workers` (1 by default, 3 before 2026-11-29) is how many worker processes share each card,
+and a run keeps its number (`card.json`).  Each makes a CUDA context of its own, and without NVIDIA's
+MPS the card runs the contexts' kernels in turns, so a second worker only overlaps a job's host steps.
+NOMIC's bench on patrick's RTX PRO 6000 (2026-11-28) reduced a bin-1 job of 388 frames of 660 px at
+0.122 jobs a second with one worker and 6 % less with 2 or 4, and 6 workers ran out of memory.  Each
+worker holds its own copy of the cubes and 1/N of the card's memory (below).  An earlier measure on
+patrick, at bin 30, gave 1.4x the throughput of one worker with 2 and 1.75x with 4, and at bins 5 to 9
+more workers neither gained nor lost.
 
 `--gpu-device` names the card the card workers use, as `CUDA_VISIBLE_DEVICES` takes it: an
 index in CUDA's order or a UUID from `nvidia-smi -L`.  It is set in the card workers alone.

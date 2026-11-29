@@ -3327,8 +3327,8 @@ class PartitionedReducer(Reducer):
     #: their injected draws, one number or one per card (:class:`klip_tpe.parallel.CardSpec`), set
     #: before the pool starts, None or 0 for no card
     card_share: Any = None
-    #: card worker processes, sharing the card's queue
-    card_workers: int = 3
+    #: card worker processes, sharing the card's queue (:data:`klip_tpe.parallel.CARD_WORKERS`)
+    card_workers: int = 1
     #: how the share picks the card's jobs: ``"trial"``, the lowest-hash jobs of each trial up to
     #: the share, or ``"job"``, each job by its own slot, as runs did before 2026-11-15
     card_rule: str = "trial"

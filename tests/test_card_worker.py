@@ -295,6 +295,24 @@ def test_the_slot_is_the_tag_s_and_spreads():
     assert abs(np.mean(np.array(slots) < 30) - 0.30) < 0.04
 
 
+def test_a_new_run_starts_one_card_worker_and_a_run_keeps_its_number(tmp_path, monkeypatch):
+    """One worker by default since NOMIC's bench of 2026-11-28 (the card runs the workers' kernels in turns,
+    and at bin 1 one worker was fastest).  A run's card.json keeps the number it has, and one recorded
+    without it keeps the 3 every run had before."""
+    from klip_tpe.parallel import CARD_WORKERS, CardSpec
+    assert CARD_WORKERS == 1 and CardSpec({}, 50.0).workers == 1 and PartitionedReducer.card_workers == 1
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 30.0)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    run = tmp_path / "old"
+    run.mkdir()
+    (run / "card.json").write_text(json.dumps({"gpu_share": "auto", "rule": "trial", "adapt_every": 25, "history": []}))
+    base = ["resume", "--root", str(tmp_path), "--run-dir", str(run)]
+    a = cli._build_parser().parse_args(base)
+    a._argv = base
+    cli._card_for_run(a)
+    assert a.gpu_workers == 3
+
+
 def test_a_run_keeps_its_share(tmp_path, monkeypatch):
     """``auto`` is recorded as such, with its re-balance, and a resume takes it up again: adaptive
     where a card is, none where none is.  A number is kept wherever the run resumes."""
@@ -311,12 +329,12 @@ def test_a_run_keeps_its_share(tmp_path, monkeypatch):
         return a.gpu_share, a.gpu_workers, a.gpu_adapt
 
     rec = run / "card.json"
-    assert settle([]) == (30.0, 3, 25) and rec.exists(), "auto, settled and recorded at the start"
+    assert settle([]) == (30.0, 1, 25) and rec.exists(), "auto and one worker, settled and recorded at the start"
     d = json.loads(rec.read_text())
-    assert d["gpu_share"] == "auto" and d["adapt_every"] == 25 and d["rule"] == "trial"
-    assert settle([]) == (30.0, 3, 25)
+    assert d["gpu_share"] == "auto" and d["adapt_every"] == 25 and d["rule"] == "trial" and d["gpu_workers"] == 1
+    assert settle([]) == (30.0, 1, 25)
     monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 0.0)
-    assert settle([]) == (0.0, 3, 25), "auto on a machine without a card: none"
+    assert settle([]) == (0.0, 1, 25), "auto on a machine without a card: none"
     assert settle(["--gpu-share", "40", "--gpu-workers", "4"]) == (40.0, 4, 0), "a number stays as set"
     assert settle([]) == (40.0, 4, 0), "and is kept wherever the run resumes"
     assert settle(["--gpu-share", "auto", "--gpu-adapt-every", "10"]) == (0.0, 4, 10)

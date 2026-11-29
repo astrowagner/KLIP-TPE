@@ -182,9 +182,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -999,9 +1002,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -1772,9 +1778,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -2176,9 +2185,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -2576,9 +2588,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -2988,9 +3003,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -3413,9 +3431,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -3884,9 +3905,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -4368,9 +4392,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -4847,9 +4874,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -5314,9 +5344,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -5725,9 +5758,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-
@@ -6129,9 +6165,12 @@ options:
                         trials between two re-balances of --gpu-share auto
                         (default 25)
   --gpu-workers GPU_WORKERS
-                        worker processes on each card, sharing it (default 3).
-                        At large bins one leaves the card idle while it
-                        prepares the next job
+                        worker processes on each card (default 1, 3 before
+                        2026-11-29, and a run keeps its number). Without MPS
+                        the card runs their kernels in turns, so a second
+                        worker only overlaps a job's host steps, which can pay
+                        at large bins. At bin 1 one worker was fastest, and
+                        each worker holds 1/N of the card's memory
   --gpu-device GPU_DEVICE
                         the card the card workers use, as CUDA_VISIBLE_DEVICES
                         takes it: an index in CUDA's order or a UUID (nvidia-

@@ -927,7 +927,7 @@ class CardSpec:
         ``device``.
     """
 
-    def __init__(self, reducers: dict, share, workers: int = 3, rule: str = "trial", device=None, on_ready=None,
+    def __init__(self, reducers: dict, share, workers: int = 1, rule: str = "trial", device=None, on_ready=None,
                  place: str = "split"):
         self.reducers = dict(reducers)
         devs = list(device) if isinstance(device, (list, tuple)) else [device]
@@ -954,6 +954,13 @@ CARD_MAX_ERRORS = 3
 #: the share of the card's memory the card workers' pools are held to, together
 #: (``GPUKLIPReducer.limit_memory``)
 CARD_MEMORY_FRACTION = 0.9
+
+#: card worker processes a new run starts on each card (``--gpu-workers``), 3 before 2026-11-29.
+#: Each makes a CUDA context of its own, and without MPS the card takes their kernels in turns, so
+#: a second worker only overlaps a job's host steps.  NOMIC's bench on patrick's RTX PRO 6000
+#: (a bin-1 job of 388 frames of 660 px, 2026-11-28) gave 0.122 jobs a second with one worker and
+#: 6 % less with 2 or 4, and 6 workers ran out of memory, since each holds 1/workers of the card.
+CARD_WORKERS = 1
 
 
 class CardMemoryError(RuntimeError):
