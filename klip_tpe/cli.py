@@ -1851,10 +1851,10 @@ def _add_near_args(p):
                         "klip_tpe.gpu_reducer), the rest on the CPU workers, or of their injected draws under "
                         "--gpu-place split. 'auto' (the default for a new run, where Linux shows a card and the "
                         "module is there, else 0): start at 50 of the trials (12 of the draws under split) and "
-                        "re-balance every --gpu-adapt-every trials, so that a card's trials take as long as the "
-                        "CPU workers' (under split: from the job times, so that they finish together). A "
-                        "number, or one per card (12,8), stays as set. A run keeps its share, and each trial's, "
-                        "across resumes (card.json, the checkpoint)")
+                        "re-balance every --gpu-adapt-every trials from the cards' and the CPU workers' job rates "
+                        "at full load, so that they keep pace (under split: finish the trials' jobs together). "
+                        "A number, or one per card (12,8), stays as set. A run keeps its share, and each "
+                        "trial's, across resumes (card.json, the checkpoint)")
     p.add_argument("--gpu-place", choices=("whole", "split"), default=None,
                    help="where the share sends the search's trials. 'whole' (the default for a new run): each "
                         "trial, clean reduction and all, to one card or to the CPU workers, by the hash of the "

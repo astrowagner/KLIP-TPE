@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (the share of whole trials follows the capacities, not the queues)
+
+- **`--gpu-share auto` under whole trials balances the job rates at full load** (`parallel.card_balance_whole`,
+  `Runner._card_adapt_whole`), as the split placement already did.  Each pool's rate is its workers over its
+  mean job time, as the workers time them, so no queue enters it.  A card's share of the trials is its rate
+  over the sum of the rates, divided by the part of its trials' jobs it reduced itself (the rest turned away or too
+  large for its memory, `passed` in `card_shares.jsonl`).  The share moves toward that point by the square root
+  of the ratio, the ratio held within a factor of 2, so at most 1.41 times a step, as before.
+- The rule before (`parallel.card_balance_trials`, now removed) balanced each side's mean trial time from dispatch.
+  Under load that time is mostly queueing, measured from trials dispatched up to tens of minutes before.  On a
+  NOMIC search of Procyon (a user's note of 2026-11-29) the share swung between its floor and its cap, 50, 30, 95,
+  6, 95 and 67 % in 3.1 h.  At the cap the one card worker held a backlog of about 60 trials, and no CPU trial was
+  taken for 40 minutes, since the search takes its oldest trial first.  A model of that pipeline (one card, 24 CPU
+  workers, the card's capacity equal to theirs) reproduces the swings.  With the rates the share stays within 43 to
+  54 %, and the model runs 1.26 to 1.31 times as many trials, also from the cap, with a card 2 times faster, and
+  with one 3 times slower halfway through.
+- **`--batch auto` no longer raises the trials in flight while one side is full and the other mostly idle**
+  (`batch_step`, `BATCH_DRY_IDLE`, `BATCH_CARD_IDLE`): a card busy at least 90 % beside CPU workers idle with
+  nothing queued at least half the time, or CPU workers idle under 5 % of the time beside a card busy under 30 %.
+  More trials in flight would only queue on the full side, and on that search they swung between 17 and 64 with
+  the share.  A card near full beside CPU workers with some room is the balance itself, and the number still
+  rises there.
+- `card_shares.jsonl` under whole trials keeps each side's jobs, busy seconds and workers, each card's
+  `passed`, the balanced share, and each side's trials with their mean time from dispatch, as a record.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_card_whole.py` (the share settling from the cap while the card's
+  trials take 2000 s from dispatch), `tests/test_batch_auto.py`.
+
 ## Unreleased — 2026-11-29 (one card worker by default)
 
 - **A new run starts one worker on each card** (`--gpu-workers`, `parallel.CARD_WORKERS`, `CardSpec`,

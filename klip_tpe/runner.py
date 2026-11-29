@@ -975,6 +975,11 @@ BATCH_DRY_FULL = 0.05
 BATCH_CARD_ROOM = 0.6
 #: a card busy at least this fraction of the time is full
 BATCH_CARD_FULL = 0.9
+#: the CPU workers idle with no job waiting at least this fraction of their time, while a card is full, or a
+#: card busy less than this other fraction while they are full: the share is off, and the trials in flight
+#: stay (:func:`batch_step`)
+BATCH_DRY_IDLE = 0.5
+BATCH_CARD_IDLE = 0.3
 
 
 def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = None,
@@ -984,8 +989,11 @@ def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = Non
     More when the main thread waited for the oldest trial and the workers had room, since trials then came
     back slowly while workers sat idle.  Fewer when the main thread hardly waited, since the search then goes
     at its pace and fewer trials in flight only make the proposals fresher.  Fewer too when it waited but
-    the workers were full, since more trials would only queue.  A step up is a quarter of the number, at
-    least 2, and a step down an eighth, at least 1, so the number settles rather than swings.
+    the workers were full, since more trials would only queue.  It does not go up when one side, the CPU workers
+    or a card, was full and the other mostly idle (:data:`BATCH_DRY_IDLE`, :data:`BATCH_CARD_IDLE`).  The card's
+    share then has to move, and more trials would queue on the full side, whose oldest the search waits for.
+    A step up is a quarter of the number, at least 2, and a step down an eighth, at least 1, so the number
+    settles rather than swings.
 
     Parameters
     ----------
@@ -1010,9 +1018,16 @@ def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = Non
         Which way the number moved.
     """
     busy = [float(v) for v in (cards or []) if v is not None]
-    room = (dry is None and not busy) or (dry is not None and dry >= BATCH_DRY_ROOM) \
-        or any(v < BATCH_CARD_ROOM for v in busy)
-    full = dry is not None and dry <= BATCH_DRY_FULL and all(v >= BATCH_CARD_FULL for v in busy)
+    cpu_room = dry is not None and dry >= BATCH_DRY_ROOM
+    cpu_full = dry is not None and dry <= BATCH_DRY_FULL
+    card_room = any(v < BATCH_CARD_ROOM for v in busy)
+    # one side full and the other mostly idle: the share is off, which more trials in flight cannot mend (a
+    # user's note of 2026-11-29: the trials in flight swung between 17 and 64 with the share).  A card near
+    # full beside CPU workers with some room is the balance itself, and there more trials still pay
+    mixed = (cpu_full and any(v < BATCH_CARD_IDLE for v in busy)) or \
+        (dry is not None and dry >= BATCH_DRY_IDLE and any(v >= BATCH_CARD_FULL for v in busy))
+    room = not mixed and ((dry is None and not busy) or cpu_room or card_room)
+    full = cpu_full and all(v >= BATCH_CARD_FULL for v in busy)
     b, lo, hi = int(b), max(int(lo), 1), max(int(hi), 1)
     if wait >= BATCH_WAIT_MORE and room:
         new = b + max(2, int(round(b / 4.0)))
@@ -1930,7 +1945,8 @@ class Runner:
         counts : dict or None
             ``marked``, ``jobs`` (reduced), ``refused`` (by reason), ``memory`` (out of memory), ``busy_s``,
             ``workers`` and ``share``, the cards together, ``cards`` (each card's ``jobs``, ``busy_s``,
-            ``workers`` and ``up``), ``cpu`` (the CPU workers' ``jobs``, ``busy_s`` and ``workers``),
+            ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted), ``cpu`` (the CPU
+            workers' ``jobs``, ``busy_s`` and ``workers``),
             ``eligible`` (the jobs a card could have taken) and ``t``, when they were read, None without
             card workers (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
         """
@@ -1938,7 +1954,9 @@ class Runner:
         if not cs:
             return None
         cards = [{"jobs": int(c.get("jobs") or 0), "busy_s": float(c.get("busy_s") or 0.0),
-                  "workers": max(int(c.get("workers") or 1), 1), "up": bool(c.get("up", True))}
+                  "workers": max(int(c.get("workers") or 1), 1), "up": bool(c.get("up", True)),
+                  "marked": int(c.get("marked") or 0), "refused": int(sum((c.get("refused") or {}).values())),
+                  "memory": int(c.get("memory") or 0)}
                  for c in (cs.get("cards") or [])]
         cpu = cs.get("cpu") or {}
         return {"marked": int(cs.get("marked") or 0), "jobs": int(cs.get("jobs") or 0),
@@ -2299,10 +2317,10 @@ class Runner:
     def _card_adapt(self, ia: int, rec: Optional[EvalRecord] = None) -> None:
         """Count a search trial in, and every ``card_adapt_every`` trials re-balance the automatic share.
 
-        Under whole trials (:meth:`_card_place`) the new shares are those at which each card's trials would
-        take as long as the CPU workers' trials, from their times since the last re-balance
-        (:func:`klip_tpe.parallel.card_balance_trials`).  Otherwise they are those at which the cards and the
-        CPU workers, at the job rates they showed, would finish the trials' jobs together
+        The cards' and the CPU workers' job rates at full load since the last re-balance set the new shares.
+        Under whole trials (:meth:`_card_place`) each card takes the share of the trials at which it and the
+        CPU workers keep pace (:func:`klip_tpe.parallel.card_balance_whole`).  Otherwise each takes the share
+        of the injected draws at which they would finish the trials' jobs together
         (:func:`klip_tpe.parallel.card_balance`).  Each change is logged and appended to
         ``card_shares.jsonl`` in the run directory.  A stretch that measured too few trials or jobs runs on
         until it has them.  The trials dispatched from then on carry the new shares, and the checkpoint
@@ -2325,15 +2343,15 @@ class Runner:
             self._card_trials.append((int(where), float(rec.reduce_s)))
         if self._card_since < every:
             return
-        if self._card_place() == "whole":
-            self._card_adapt_whole(ia)
-            return
         now = self._card_counts()
         win = self._card_win
         if now is None:
             return
         if win is None or len(win.get("cards") or []) != len(now["cards"]):
-            self._card_win, self._card_since = now, 0
+            self._card_win, self._card_since, self._card_trials = now, 0, []
+            return
+        if self._card_place() == "whole":
+            self._card_adapt_whole(ia, now, win)
             return
         from .parallel import card_balance
         cur = self._card_shares_now()
@@ -2365,41 +2383,60 @@ class Runner:
         except OSError as exc:                       # a record for the reader, never fatal
             self.log(f"  card_shares.jsonl: {exc!r}")
 
-    def _card_adapt_whole(self, ia: int) -> None:
-        """Re-balance the automatic share of whole trials, from the trials' times since the last re-balance.
+    def _card_adapt_whole(self, ia: int, now: Dict[str, Any], win: Dict[str, Any]) -> None:
+        """Re-balance the automatic share of whole trials, from the job rates at full load since the last re-balance.
+
+        Each card's new share is the one at which it and the CPU workers keep pace
+        (:func:`klip_tpe.parallel.card_balance_whole`), its jobs turned away or too large for its memory going
+        to the CPU workers.  The trials' mean times from dispatch go to ``card_shares.jsonl`` too, as a record.
 
         Parameters
         ----------
         ia : int
             The annulus, counted from 0.
+        now : dict
+            The counts now (:meth:`_card_counts`).
+        win : dict
+            The counts at the last re-balance.
         """
-        from .parallel import card_balance_trials
+        from .parallel import card_balance_whole
         cur = self._card_shares_now()
         if not cur:
             return
+        cpu = (now["cpu"]["jobs"] - win["cpu"]["jobs"], now["cpu"]["busy_s"] - win["cpu"]["busy_s"],
+               now["cpu"]["workers"])
+        cards, passed = [], []
+        for c, w in zip(now["cards"], win["cards"]):
+            cards.append(None if not c["up"] else (c["jobs"] - w["jobs"], c["busy_s"] - w["busy_s"], c["workers"]))
+            marked = int(c.get("marked", 0)) - int(w.get("marked", 0))
+            lost = (int(c.get("refused", 0)) - int(w.get("refused", 0))
+                    + int(c.get("memory", 0)) - int(w.get("memory", 0)))
+            passed.append(None if marked <= 0 else min(max(1.0 - lost / marked, 0.0), 1.0))
+        new, measured = card_balance_whole(cpu, cards, cur, passed)
+        if new is None:
+            return                              # too few jobs measured: the stretch goes on
         trials = self._card_trials
 
         def mean(k):
             t = [s for w, s in trials if w == k and np.isfinite(s)]
-            return len(t), (float(np.mean(t)) if t else 0.0)
-        cpu = mean(-1)
-        cards = [mean(k) for k in range(len(cur))]
-        new, measured = card_balance_trials(cpu, cards, cur)
-        if new is None:
-            return                              # too few trials measured: the stretch goes on
-        n_trials, self._card_trials, self._card_since = self._card_since, [], 0
+            return len(t), (round(float(np.mean(t)), 3) if t else None)
+        n_trials, self._card_win, self._card_since, self._card_trials = self._card_since, now, 0, []
         if new == cur:
             return
         self._card_shares = list(new)
-        times = ", ".join((f"card {k} {t:.1f} s" if len(new) > 1 else f"the card's {t:.1f} s")
-                          for k, t in enumerate(measured["card_s"]) if t is not None)
+        rates = ", ".join(f"card {k} {60 * r:.0f}" if len(new) > 1 else f"card {60 * r:.0f}"
+                          for k, r in enumerate(measured["card_rates"]) if r is not None)
         self.log(f"  card: share of the trials {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} "
-                 f"trials, which took {times} against the CPU workers' {measured['cpu_s']:.1f} s")
+                 f"trials, jobs a minute at full load {rates}, CPU workers {60 * measured['cpu_rate']:.0f}")
+        nc, tc = mean(-1)
         entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
                  "place": "whole", "shares": list(new), "previous": list(cur), "trials": n_trials,
-                 "cpu": {"trials": cpu[0], "mean_s": round(cpu[1], 3)},
-                 "cards": [{"trials": n, "mean_s": round(t, 3)} for n, t in cards],
-                 "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                 "cpu": {"jobs": cpu[0], "busy_s": round(cpu[1], 3), "workers": cpu[2], "trials": nc, "mean_s": tc},
+                 "cards": [None if c is None else {"jobs": c[0], "busy_s": round(c[1], 3), "workers": c[2],
+                                                   "passed": None if p is None else round(p, 4),
+                                                   "trials": mean(k)[0], "mean_s": mean(k)[1]}
+                           for k, (c, p) in enumerate(zip(cards, passed))],
+                 "balanced": measured["balanced"], "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
             with open(os.path.join(self.run_dir, "card_shares.jsonl"), "a") as f:
                 f.write(json.dumps(entry, default=_json_default) + "\n")

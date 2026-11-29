@@ -262,8 +262,13 @@ and the workers had room (idle with nothing queued at least 20 % of the time, or
 60 %), trials came back slowly while workers sat idle, and the number goes up by a quarter.  When
 the main thread waited under 5 % of the time, the search went at its pace, and the number goes down
 by an eighth, which keeps the pace with fresher proposals.  It goes down too when the main thread
-waited while the workers were full, since more trials would only queue.  A drop drains one trial at
-a time, since a trial that went out is never dropped.  Each change goes to the log, as `[ann 2]
+waited while the workers were full, since more trials would only queue.  It does not go up when one
+side was full and the other mostly idle: a card busy at least 90 % beside CPU workers idle with
+nothing queued at least half the time, or CPU workers idle under 5 % of the time beside a card busy
+under 30 %.  The card's share then has to move, and more trials would only queue on the full side,
+whose oldest trial the search waits for.  On a NOMIC search of Procyon, before this rule and the
+share's below, the trials in flight swung between 17 and 64 with the share.  A drop drains one trial
+at a time, since a trial that went out is never dropped.  Each change goes to the log, as `[ann 2]
 trials in flight 16 -> 20: over the last 25 trials the main thread waited 41 % of the time for the
 oldest trial, the CPU workers sat idle with nothing queued 62 %`, and to `batch.jsonl` in the run
 directory, and the checkpoint keeps the number.  A model of NOMIC's Procyon_4 search at bin 1 gave
@@ -720,25 +725,28 @@ the automatic share again.
 
 `--gpu-share auto`, the default for a new run, starts each card at 50 % of the trials (12 % of the
 injected draws under split) where Linux shows a card and CuPy is installed (else no card worker
-starts, as on a Mac) and re-balances it every 25 trials (`--gpu-adapt-every`).  Under whole trials
-each re-balance compares, over the trials since the last, the mean time of each card's trials,
-from their dispatch until their last reduction was back, with that of the CPU workers' trials.
-A pipelined search takes its oldest trial first, so it goes at the pace of the slower trials, and
-a card's trials take longer the more of them it gets.  The share moves by the square root of the
-ratio of the two times each time, at most a factor of 2, and stays where it is within 5 %.  A mean
-needs 3 trials, so at a share of 95 % a stretch runs on for about 60 trials.  Each change goes to
-the log, as `card: share of the trials 50 % -> 70.7 % over the last 25 trials, which took the
-card's 2.1 s against the CPU workers' 8.3 s`, and to `card_shares.jsonl` in the run directory.
-Under split each re-balance measures instead, over the trials since the last, the rate of the CPU
-workers and of each card: its workers over its mean job time, the jobs it would finish a second
-with every worker busy.  Of all the jobs, the clean ones included, which only the CPU workers
-reduce, a card should take its rate over the sum of the rates, and its share is that number of
-jobs over the jobs it could have taken.  Then the card and the CPU workers finish the trials'
-jobs together.  The share moves to that point by the square root of the ratio each time, at most
-a factor of 2, and stays where it is within 5 % of it.  Such a change goes to the log as
-`card: share 12 % -> 17 % over the last 25 trials, jobs a minute at full load card 41, CPU
-workers 380`.  Under either placement the share never drops below 2 %, so the card's speed stays
-measured, all the cards together take at most 95 %, and a stretch with too few trials or jobs
+starts, as on a Mac) and re-balances it every 25 trials (`--gpu-adapt-every`).  Each re-balance
+measures, over the trials since the last, the rate of the CPU workers and of each card: its workers
+over its mean job time, the jobs it would finish a second with every worker busy.  The workers time
+their own jobs, so no queue enters the rates.  Of all the jobs, a card should reduce its rate over
+the sum of the rates.  Under whole trials a trial's jobs go to one place, so that is the card's
+share of the trials (`parallel.card_balance_whole`), divided by the part of its trials' jobs it reduced
+itself, the rest turned away or too large for its memory and reduced by the CPU workers.  The card
+and the CPU workers then keep pace, and the search, which takes its oldest trial first, waits for
+neither.  Under split it is that number of jobs over the jobs the card could have taken, the clean
+ones going to the CPU workers (`parallel.card_balance`), and the card and the CPU workers finish
+the trials' jobs together.  Either way the share moves toward that point by the square root of the
+ratio each time, the ratio held within a factor of 2, and stays where it is within 5 % of it.  Such a change goes
+to the log as `card: share of the trials 50 % -> 54.8 % over the last 25 trials, jobs a minute at
+full load card 45, CPU workers 30` (`card: share 12 % -> 17 % ...` under split), and to
+`card_shares.jsonl` in the run directory, with each side's trials and their mean time from dispatch
+under whole trials.  Until 2026-11-29 the share of whole trials balanced those times.  Under load they
+are mostly queueing, measured from trials dispatched up to tens of minutes before, and on a NOMIC
+search of Procyon the share swung between its floor and its cap (50, 30, 95, 6, 95 and 67 % in
+3.1 h) while the side at the cap built a backlog the search waited behind (a user's note of
+2026-11-29).  A model of that pipeline (one card, 24 CPU workers) settles near the capacities' point
+with the rates, and runs about 1.3 times as many trials.  Under either placement the share never
+drops below 2 %, so the card's speed stays measured, all the cards together take at most 95 %, and a stretch with too few trials or jobs
 measured runs on until it has them.  Each trial goes out with the shares of the moment and keeps
 them, in its record (`meta.card_shares`) and among the checkpoint's trials in flight, and the
 checkpoint keeps the share at that time, so a resume reduces every trial with the shares it went

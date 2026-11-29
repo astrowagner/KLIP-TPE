@@ -37,6 +37,12 @@ def test_the_step_moves_toward_the_main_threads_pace():
     assert batch_step(16, 8, 64, wait=0.1, dry=0.5) == (16, "same")
     assert batch_step(16, 8, 64, wait=0.5, dry=0.1) == (16, "same"), "neither room nor full"
     assert batch_step(16, 8, 64, wait=0.5, dry=0.0, cards=[0.3]) == (20, "more"), "a card with room"
+    assert batch_step(16, 8, 64, wait=0.5, dry=0.0, cards=[0.1]) == (16, "same"), \
+        "the CPU workers full and the card idle: the share has to move, not the trials in flight"
+    assert batch_step(16, 8, 64, wait=0.5, dry=0.6, cards=[0.97]) == (16, "same"), "the card full, the CPU idle"
+    assert batch_step(16, 8, 64, wait=0.5, dry=0.3, cards=[0.97]) == (20, "more"), \
+        "the card full beside CPU workers with some room: the balance itself"
+    assert batch_step(16, 8, 64, wait=0.02, dry=0.0, cards=[0.1]) == (14, "fewer"), "hardly waited, as before"
     assert batch_step(16, 8, 64, wait=0.5, dry=0.0, cards=[0.95]) == (14, "fewer"), "the card full too"
     assert batch_step(16, 8, 64, wait=0.5) == (20, "more"), "nothing measured: room is assumed"
     assert batch_step(64, 8, 64, wait=0.5, dry=0.5) == (64, "same") and batch_step(8, 8, 64, wait=0.0) == (8, "same")

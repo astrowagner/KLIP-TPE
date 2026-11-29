@@ -8,7 +8,8 @@ workers, 1.2 to 1.45 times the pace.  What must hold:
 
 * a whole trial goes to the card its tag picks, or to the CPU workers, each card taking its share of the
   trials over many, and a run and its resumes pick the same,
-* the automatic share moves toward the point where a card's trials take as long as the CPU workers',
+* the automatic share moves toward the point where the card and the CPU workers keep pace, from their job
+  rates at full load, however long the trials queued (a user's note of 2026-11-29),
 * a new run takes whole trials, a run saved before keeps the split placement, in its checkpoint and in
   ``card.json``, until asked, and a change of placement starts the automatic share again.
 
@@ -17,11 +18,12 @@ workers, 1.2 to 1.45 times the pace.  What must hold:
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
 from klip_tpe import Runner, cli
-from klip_tpe.parallel import card_balance_trials, card_trial_pick, describe_card
+from klip_tpe.parallel import card_balance_whole, card_trial_pick, describe_card
 from klip_tpe.reducer import PartitionedReducer
 
 from conftest import build_synthetic_run
@@ -40,22 +42,72 @@ def test_a_whole_trial_goes_where_its_tag_picks():
     assert card_trial_pick("a1_e1", [0.0, 100.0]) == 1
 
 
-def test_the_balance_moves_whole_trials_toward_equal_times():
-    """card_balance_trials: up while the card's trials are the quicker, down while they are the slower,
-    by half the ratio in the power and at most a factor 2 a step."""
-    new, m = card_balance_trials((10, 8.0), [(15, 2.0)], [50.0])
-    assert new == [70.7] and m["cpu_s"] == 8.0 and m["card_s"] == [2.0] and m["trials"] == [10, 15]
-    assert card_balance_trials((10, 4.0), [(15, 5.0)], [50.0])[0] == [round(50.0 * 0.8 ** 0.5, 1)]
-    assert card_balance_trials((10, 4.0), [(15, 4.1)], [50.0])[0] == [50.0], "within the dead band"
-    # too few trials of either kind: the stretch goes on
-    assert card_balance_trials((2, 4.0), [(15, 2.0)], [50.0])[0] is None
-    assert card_balance_trials((10, 4.0), [(2, 2.0)], [50.0])[0] is None
-    # the cap, the floor, and two cards, each against the CPU workers
-    assert card_balance_trials((10, 8.0), [(15, 1.0)], [90.0])[0] == [95.0]
-    assert card_balance_trials((10, 1.0), [(15, 8.0)], [2.5])[0] == [2.0]
-    two, _ = card_balance_trials((10, 8.0), [(15, 1.0), (15, 1.0)], [60.0, 60.0])
-    assert sum(two) <= 95.0 + 1e-9 and two[0] == two[1]
-    assert card_balance_trials((10, 8.0), [(15, 2.0), None], [50.0, 20.0])[0][1] == 20.0
+def test_the_balance_of_whole_trials_follows_the_capacities():
+    """card_balance_whole: the share at which the card's jobs a second at full load, over all of them, is its
+    part of the jobs, moved by half the ratio in the power and at most a factor 2 a step."""
+    # the CPU workers 8 x 10 jobs / 20 s = 4 jobs a second, the card 10 / 10 s = 1: a fifth of the jobs
+    new, m = card_balance_whole((10, 20.0, 8), [(10, 10.0, 1)], [20.0])
+    assert new == [20.0] and m["cpu_rate"] == 4.0 and m["card_rates"] == [1.0] and m["balanced"] == [20.0]
+    assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1)], [40.0])[0] == [round(40.0 * 0.5 ** 0.5, 1)]
+    assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1)], [20.5])[0] == [20.5], "within the dead band"
+    assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1)], [95.0])[0] == [round(95.0 * 0.5 ** 0.5, 1)], \
+        "at most a factor 2 a step, in the power"
+    # a card that turns away a fifth of its trials' jobs takes more trials for the same jobs
+    assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1)], [20.0], passed=[0.8])[1]["balanced"] == [25.0]
+    # too few jobs on the CPU workers, or on every card: the stretch goes on
+    assert card_balance_whole((9, 20.0, 8), [(10, 10.0, 1)], [20.0])[0] is None
+    assert card_balance_whole((10, 20.0, 8), [(2, 10.0, 1)], [20.0])[0] is None
+    # the cap, the floor, and two cards, each against all of the rates
+    assert card_balance_whole((10, 100.0, 1), [(10, 1.0, 1)], [94.0])[0] == [95.0]
+    assert card_balance_whole((10, 1.0, 8), [(10, 100.0, 1)], [2.5])[0] == [2.0]
+    two, m2 = card_balance_whole((10, 20.0, 8), [(10, 10.0, 1), (10, 10.0, 1)], [50.0, 50.0])
+    assert m2["balanced"] == [round(100 / 6, 2)] * 2 and two[0] == two[1] and sum(two) <= 95.0
+    assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1), None], [20.0, 7.0])[0][1] == 7.0
+
+
+def test_the_share_of_whole_trials_settles_however_long_the_queues(tmp_path, monkeypatch):
+    """The share settles at the capacities' point, from the cap and without overshoot, while the card's
+    trials take 2000 s from dispatch and the CPU workers' 10 s, the queue a share at the cap builds.  The
+    rule before followed those times and swung between its floor and its cap (a user's note of
+    2026-11-29)."""
+    import types
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 95.0, 5, "whole"
+    logs = []
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), logs)
+    os.makedirs(r.run_dir, exist_ok=True)
+    r.ia, r.history = 0, None
+    t = {"cpu": [0, 0.0], "card": [0, 0.0]}
+
+    def counts():
+        return {"cards": [{"jobs": t["card"][0], "busy_s": t["card"][1], "workers": 1, "up": True,
+                           "marked": t["card"][0], "refused": 0, "memory": 0}],
+                "cpu": {"jobs": t["cpu"][0], "busy_s": t["cpu"][1], "workers": 8}}
+    monkeypatch.setattr(r, "_card_counts", counts)
+    r._card_win = counts()
+    seen = []
+    for _ in range(12):
+        s = r._card_shares_now()[0] / 100.0
+        on = int(round(50 * s))                  # 5 trials of 10 jobs: the card 1 s a job, a CPU worker 2 s
+        t["card"][0] += on
+        t["card"][1] += on * 1.0
+        t["cpu"][0] += 50 - on
+        t["cpu"][1] += (50 - on) * 2.0
+        for k in range(5):
+            where = 0 if k < 5 * s else -1
+            r._card_adapt(0, types.SimpleNamespace(meta={"trial_card": where}, reduce_s=2000.0 if where == 0 else 10.0))
+        seen.append(r._card_shares_now()[0])
+    assert all(a >= b for a, b in zip(seen, seen[1:])) and min(seen) >= 19.0, seen
+    assert abs(seen[-1] - 20.0) <= 1.5, seen
+    lines = [json.loads(ln) for ln in open(os.path.join(r.run_dir, "card_shares.jsonl"))]
+    assert lines and all(e["place"] == "whole" and e["balanced"][0] == pytest.approx(20.0, abs=1.5) for e in lines)
+    assert lines[0]["cards"][0]["passed"] == 1.0 and lines[0]["cards"][0]["mean_s"] == 2000.0
+    assert any(e["cpu"]["mean_s"] == 10.0 for e in lines), "the times from dispatch go on the record"
+    said = [ln for ln in logs if "card: share of the trials" in ln]
+    assert said[0].startswith("  card: share of the trials 95 % -> 67.2 % over the last 21 trials") and \
+        said[0].endswith("jobs a minute at full load card 60, CPU workers 240"), said
+    # at 95 % the CPU workers had too few jobs for a rate, so the first stretch ran on until they had 10
 
 
 def test_the_cards_line_names_whole_trials():

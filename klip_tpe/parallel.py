@@ -702,8 +702,8 @@ def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int
     Each pool's rate is its workers over its mean job time, ``n / (busy / jobs)``, the jobs it would finish
     a second when every worker had one.  Card ``i`` should then take ``mu_i / (mu_cpu + sum(mu))`` of all the
     jobs, the clean ones among them, which only the CPU workers reduce, and its share is that number of
-    jobs over the jobs it could have taken.  The share moves to it by a power ``damping`` of the ratio,
-    at most a factor of 2 a step, and stays where it is when the ratio is within ``dead_band`` of 1.
+    jobs over the jobs it could have taken.  The share moves to it by a power ``damping`` of the ratio, the
+    ratio held within a factor of 2, and stays where it is when the ratio is within ``dead_band`` of 1.
 
     Parameters
     ----------
@@ -766,59 +766,74 @@ def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int
     return new, measured
 
 
-def card_balance_trials(cpu: Tuple[int, float], cards: Sequence[Optional[Tuple[int, float]]],
-                        shares: Sequence[float], damping: float = 0.5, dead_band: float = 0.05,
-                        least: int = 3) -> Tuple[Optional[List[float]], Dict[str, Any]]:
-    """Return the shares of whole trials at which each card's trials take as long as the CPU workers'.
+def card_balance_whole(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int, float, int]]],
+                       shares: Sequence[float], passed: Optional[Sequence[Optional[float]]] = None,
+                       damping: float = 0.5, dead_band: float = 0.05) -> Tuple[Optional[List[float]], Dict[str, Any]]:
+    """Return the shares of whole trials at which the cards and the CPU workers keep pace, from what each can do.
 
-    A pipelined search takes its oldest trial first, so it goes at the pace of the slower trials.  A card's
-    trials take longer the more of them it gets, as they queue for its workers, and the CPU workers' trials
-    take longer the more of them they get once the workers are all busy.  Each card's share moves by a
-    power ``damping`` of the ratio of the CPU trials' mean time to its own trials', at most a factor of 2 a
-    step, and stays where it is when the ratio is within ``dead_band`` of 1.
+    Each pool's capacity is its workers over its mean job time, ``n / (busy / jobs)``, the jobs it would finish a
+    second with every worker busy.  The workers time their own jobs, so no queue enters it.  Card ``i`` should
+    reduce ``mu_i / (mu_cpu + sum(mu))`` of all the jobs.  A whole trial's jobs go to one place, so that is also its
+    share of the trials, divided by the part of its trials' jobs it reduces itself (``passed``).  The share moves
+    toward it by a power ``damping`` of the ratio, the ratio held within a factor of 2, and stays where it is when
+    the ratio is within ``dead_band`` of 1.
 
     Parameters
     ----------
-    cpu : tuple of (int, float)
-        The stretch's trials on the CPU workers and their mean time from dispatch until their last
-        reduction was back, in seconds.
-    cards : sequence of tuple of (int, float) or None
+    cpu : tuple of (int, float, int)
+        The CPU workers' jobs, their seconds in jobs and their number, over the stretch.
+    cards : sequence of tuple of (int, float, int) or None
         The same for each card, None for a card out of the run.
     shares : sequence of float
         Each card's share of the trials over the stretch, in percent.
+    passed : sequence of float or None, default None
+        Each card's fraction of its trials' jobs it reduced itself, the rest turned away or too large for its
+        memory and reduced on the CPU workers.  None, or None for a card, counts all of them.
     damping : float, default 0.5
-        Power of the ratio that each step applies.
+        Power of the ratio of the balanced share to the current one that each step applies.
     dead_band : float, default 0.05
         Relative change below which a share stays.
-    least : int, default 3
-        Number of trials a mean needs.
 
     Returns
     -------
     new : list of float or None
         Each card's new share, from :data:`CARD_SHARE_FLOOR` up, together at most :data:`CARD_SHARE_CAP`,
-        None when the stretch had fewer than ``least`` trials on the CPU workers or on every card.
+        None when the stretch measured too few jobs (fewer than 10 on the CPU workers, or 3 on every card).
     measured : dict
-        ``cpu_s`` and ``card_s`` (the mean times, None where not measured) and ``trials`` (the CPU workers'
-        and each card's).
+        ``cpu_rate`` and ``card_rates`` (jobs a second at full load, None for a card not measured) and
+        ``balanced`` (each card's balanced share of the trials, None where not measured).
+
+    Notes
+    -----
+    The rule before balanced each side's mean trial time, from its dispatch until its last reduction was back.
+    Under load that time is mostly queueing, so it measured the queues, and the trials it measured had gone out
+    up to tens of minutes before.  On a NOMIC search of Procyon the share swung between its floor and its cap,
+    50, 30, 95, 6, 95 and 67 % in 3.1 hours, and the side at the cap built a backlog that the search, which takes its
+    oldest trial first, waited behind (a user's note of 2026-11-29).
     """
-    nc, tc = int(cpu[0]), float(cpu[1])
-    measured: Dict[str, Any] = {"cpu_s": None, "card_s": [None] * len(shares),
-                                "trials": [nc] + [0 if c is None else int(c[0]) for c in cards]}
-    if nc < least or not tc > 0:
+    jc, bc, nc = int(cpu[0]), float(cpu[1]), max(int(cpu[2]), 1)
+    measured: Dict[str, Any] = {"cpu_rate": None, "card_rates": [None] * len(shares),
+                                "balanced": [None] * len(shares)}
+    if jc < 10 or not bc > 0:
         return None, measured
-    measured["cpu_s"] = tc
-    times = [None if c is None or int(c[0]) < least or not float(c[1]) > 0 else float(c[1]) for c in cards]
-    measured["card_s"] = times
-    if all(t is None for t in times):
+    mu_c = nc * jc / bc
+    rates: List[Optional[float]] = [None if c is None or int(c[0]) < 3 or not float(c[1]) > 0
+                                    else max(int(c[2]), 1) * int(c[0]) / float(c[1]) for c in cards]
+    measured.update(cpu_rate=mu_c, card_rates=rates)
+    if all(r is None for r in rates):
         return None, measured
+    known = sum(r for r in rates if r is not None)
+    part = list(passed) if passed is not None else []
     new: List[float] = []
-    for t, cur in zip(times, shares):
+    for i, (r, cur) in enumerate(zip(rates, shares)):
         cur = float(cur)
-        if t is None:
+        if r is None:
             new.append(cur)
             continue
-        ratio = min(max(tc / t, 0.5), 2.0)
+        p = part[i] if i < len(part) and part[i] is not None else 1.0
+        want = min(100.0 * r / (mu_c + known) / max(float(p), 0.05), 100.0)
+        measured["balanced"][i] = round(want, 2)
+        ratio = min(max(want / max(cur, CARD_SHARE_FLOOR), 0.5), 2.0)
         if abs(ratio - 1.0) <= dead_band:
             new.append(cur)
             continue
