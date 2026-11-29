@@ -547,7 +547,8 @@ class RunConfig:
     #: between ``batch_min`` and ``batch_max``, from how long the main thread waited for the oldest trial
     #: and how idle the workers were (:meth:`Runner._batch_adapt`).  The command line's ``--batch auto``,
     #: the default for its new runs, starts at :data:`BATCH_AUTO_START`.  The trajectory then depends on
-    #: the machine's timing.  A run saved before 2026-11-29 has none and keeps its number.
+    #: the machine's timing, and ``klip-tpe reproduce`` reproduces the run from its records
+    #: (:meth:`Runner.reproduce`).  A run saved before 2026-11-29 has none and keeps its number.
     batch_auto: bool = False
     batch_min: int = 8
     batch_max: int = 64
@@ -1494,6 +1495,12 @@ class Runner:
     """
 
     CKPT_VERSION = 2
+    #: the run being reproduced (:meth:`reproduce`, :class:`klip_tpe.reproduce.RecordedRun`), None in a run of
+    #: its own, and its card placement
+    _repro = None
+    _repro_place: Optional[str] = None
+    #: the run a resumed checkpoint is a reproduction of, None for a run of its own
+    _reproduce_of: Optional[str] = None
 
     def __init__(self, reducer: Reducer, space: SearchSpace, objective: Objective,
                  sampler: PositionSampler, config: RunConfig, run_dir: str,
@@ -2204,7 +2211,8 @@ class Runner:
 
         It is the reducer's ``card_place`` when that names one, as the command line's ``--gpu-place`` and
         ``card.json`` do.  Otherwise it is the run's own, ``"whole"`` for a new run and on a resume the
-        checkpoint's, ``"split"`` for a run saved before 2026-11-29, which records none.
+        checkpoint's, ``"split"`` for a run saved before 2026-11-29, which records none.  A reproduction takes
+        the reproduced run's (:meth:`reproduce`).
 
         Returns
         -------
@@ -2215,6 +2223,8 @@ class Runner:
         asked = getattr(self.reducer, "card_place", None)
         if asked in CARD_PLACES:
             return str(asked)
+        if getattr(self, "_repro", None) is not None:
+            return str(self._repro_place) if self._repro_place in CARD_PLACES else "split"
         if getattr(self, "_resumed", False):
             was = getattr(self, "_card_place_ckpt", None)
             return str(was) if was in CARD_PLACES else "split"
@@ -2273,7 +2283,7 @@ class Runner:
             count.
         """
         every = self._card_adaptive()
-        if not every:
+        if not every or getattr(self, "_repro", None) is not None:      # a reproduction takes the recorded shares
             return
         self._card_since += 1
         where = None if rec is None else (rec.meta or {}).get("trial_card")
@@ -2378,8 +2388,9 @@ class Runner:
     def _batch_adapt(self, ia: int) -> None:
         """Count a search trial in, and every ``batch_adapt_every`` trials adjust the trials in flight.
 
-        Only a pipelined search on a parallel reducer under ``RunConfig.batch_auto`` adjusts them.  A
-        stretch is measured by the main thread's wait for the oldest trial, the
+        Only a pipelined search on a parallel reducer under ``RunConfig.batch_auto`` adjusts them, and not
+        while reproducing a run (:meth:`reproduce`).  A stretch is measured by the main thread's wait for the
+        oldest trial, the
         CPU workers' idle time with no job waiting and each card's busy time, and :func:`batch_step` takes
         the next number from them.  Each change is logged and appended to ``batch.jsonl`` in the run
         directory, and the checkpoint's configuration keeps the number.
@@ -2390,7 +2401,8 @@ class Runner:
             The annulus, counted from 0.
         """
         c = self.cfg
-        if not (getattr(c, "batch_auto", False) and self._pipelined() and self._parallel_reducer()):
+        if not (getattr(c, "batch_auto", False) and self._pipelined() and self._parallel_reducer()) \
+                or self._repro is not None:
             return
         self._batch_since += 1
         win = self._batch_win
@@ -4146,7 +4158,10 @@ class Runner:
         ctag = (f"{tag}_clean" if one else f"{tag}_d1_clean") if self._needs_clean() else None
         # the injected draws' tags: the trial the card's share is counted over
         itags = [f"{tag}_inj"] if one else [f"{tag}_d{j + 1}_inj" for j in range(len(draws))]
-        # the automatic share goes out with the trial, which keeps it (the record, a resume)
+        # the automatic share goes out with the trial, which keeps it (the record, a resume), and a
+        # reproduced trial goes out with the shares it was recorded with
+        if shares is None and getattr(self, "_repro", None) is not None:
+            shares = self._repro.shares_for_tag(tag)
         shares = list(shares) if shares is not None else self._card_shares_now()
         if shares is not None:
             self._card_trial_shares[tag] = shares
@@ -4767,6 +4782,8 @@ class Runner:
         if rec.meta.get("score_unfloored") is not None:
             fl["unfloored"] = float(rec.meta["score_unfloored"])
         i = self.history.append(np.array(rec.x), np.nan if rec.score is None else rec.score, fl)
+        if self._repro is not None:
+            self._repro.check(rec)
         self._log_row(rec)
         if self.cfg.write_setup_files and not rec.meta.get("failed"):
             cfg = self._config_from_dict(rec.config)
@@ -4850,7 +4867,9 @@ class Runner:
         while len(self.history) < n_iter:
             nb = max(1, min(self._batch_now(), n_iter - len(self.history)))
             t_loop = time.time()
-            props = opt.ask(self.history, self.rng, nb)
+            props = self._repro.take(nb) if self._repro is not None else opt.ask(self.history, self.rng, nb)
+            if not props:                       # a reproduction at the end of its records
+                break
             if nb > 1 and self._batch_concurrent():
                 if self._search_batch(ia, n_iter, props, t_loop):
                     return self._search_annulus(ia)
@@ -4858,7 +4877,8 @@ class Runner:
             for b, pr in enumerate(props):
                 phase = pr.flags.get("phase", "tpe")
                 is_random = phase in ("warmup", "explore", "random")
-                x = self._project(pr.x, is_random=is_random)   # optimizer already tied link_params
+                x = self._repro_x(pr, len(self.history)) if self._repro is not None else \
+                    self._project(pr.x, is_random=is_random)   # optimizer already tied link_params
                 self._hb_eval(ia, len(self.history) + 1, n_iter, phase)
                 rec, inj, clean = self.evaluate_mean(
                     x, phase, tag=f"a{ia+1}_e{len(self.history)+1}",
@@ -4891,7 +4911,8 @@ class Runner:
         prepared = []
         for b, pr in enumerate(props):
             phase = pr.flags.get("phase", "tpe")
-            x = self._project(pr.x, is_random=phase in ("warmup", "explore", "random"))
+            x = self._repro_x(pr, len(self.history) + b) if self._repro is not None else \
+                self._project(pr.x, is_random=phase in ("warmup", "explore", "random"))
             cfg = self.space.decode(x)
             draws = [self._draw_sources(cfg, self.contrast) for _ in range(n)]
             prepared.append((phase, x, cfg, draws, f"a{ia+1}_e{len(self.history) + 1 + b}",
@@ -5042,7 +5063,10 @@ class Runner:
     def _recal_check(self, ia: int, i: int) -> Optional[Tuple[str, float, Optional[float], Optional[float]]]:
         """The re-calibration revisit after the trial at index ``i``, decided but not acted
         on: None, ``("capped", S/N, cap, None)`` (a note only) or ``("reset", S/N, cap,
-        new contrast)``."""
+        new contrast)``.  A reproduction restarts where the reproduced run did, at its contrast."""
+        if self._repro is not None:            # a reproduction restarts where the run did, and nowhere else
+            newc = self._repro.reset_after(i)
+            return None if newc is None else ("reset", float("nan"), None, float(newc))
         c = self.cfg
         cc = c.calibration
         if not (not self._extend_mode and i + 1 == cc.recal_check and self._recal_done < cc.recal_budget
@@ -5080,8 +5104,13 @@ class Runner:
                      f"contrast is already at its cap {cap:.2e} -- a source brighter than that is "
                      f"not a calibration; continuing at {self.contrast:.2e}")
             return False
-        self.log(f"  re-cal: median top-{cc.recal_ntop} S/N {mwu:.2f} outside "
-                 f"{cc.target}; contrast {self.contrast:.2e} -> {newc:.2e}; restarting annulus")
+        if self._repro is not None:
+            self.log(f"  re-cal: as the reproduced run did here, contrast {self.contrast:.2e} -> {newc:.2e}, "
+                     f"restarting annulus")
+            self._repro.next_history()
+        else:
+            self.log(f"  re-cal: median top-{cc.recal_ntop} S/N {mwu:.2f} outside "
+                     f"{cc.target}; contrast {self.contrast:.2e} -> {newc:.2e}; restarting annulus")
         self.contrast = newc
         self._recal_done += 1
         self._reset_history(ia)
@@ -5165,14 +5194,20 @@ class Runner:
             pend.append(item)
 
         def ask(k_new):
-            for pr in opt.ask(self._ask_history(pend), self.rng, k_new):
+            rp = self._repro
+            props = rp.take(k_new) if rp is not None else opt.ask(self._ask_history(pend), self.rng, k_new)
+            for pr in props:
                 phase = pr.flags.get("phase", "tpe")
-                x = self._project(pr.x, is_random=phase in ("warmup", "explore", "random"))
+                x = self._repro_x(pr, len(self.history) + len(pend)) if rp is not None else \
+                    self._project(pr.x, is_random=phase in ("warmup", "explore", "random"))
                 cfg = self.space.decode(x)
                 draws = [self._draw_sources(cfg, self.contrast) for _ in range(n)]
-                dispatch({"phase": phase, "x": x, "cfg": cfg, "draws": draws,
-                          "tag": f"a{ia+1}_e{len(self.history) + len(pend) + 1}",
-                          "rng_after": self.rng.bit_generator.state})
+                item = {"phase": phase, "x": x, "cfg": cfg, "draws": draws,
+                        "tag": f"a{ia+1}_e{len(self.history) + len(pend) + 1}",
+                        "rng_after": self.rng.bit_generator.state}
+                if rp is not None and pr.card_shares is not None:
+                    item["card_shares"] = list(pr.card_shares)
+                dispatch(item)
 
         try:
             for item in self._take_resume_pending():
@@ -5322,6 +5357,200 @@ class Runner:
                           annulus=ia, eval=ev, n_eval=self.records_count)
         except Exception:
             pass
+
+    # -- reproducing a run from its records (Runner.reproduce) -------------------------------
+    def _repro_x(self, pr, index: int) -> np.ndarray:
+        """Return a reproduced trial's vector, once it is checked to be the trial due.
+
+        Parameters
+        ----------
+        pr : klip_tpe.reproduce.RecordedTrial
+            The recorded trial.
+        index : int
+            The index the runner gives it in the annulus' history.
+
+        Returns
+        -------
+        x : ndarray
+            Its recorded vector, as the run's projection left it.
+
+        Raises
+        ------
+        RuntimeError
+            If the record is not of that index, when the reproduction has lost its place.
+        """
+        if int(pr.index) != int(index):
+            raise RuntimeError(f"reproduce: the runner is at evaluation {index + 1} and the records at {pr.index + 1}")
+        return np.asarray(pr.x, float)
+
+    def _repro_begin(self, ia: int) -> None:
+        """Start reproducing an annulus' search: every draw from then on is the next recorded one.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        """
+        if self._repro is None:
+            return
+        from .positions import ReplaySampler
+        draws = self._repro.start(ia)
+        base = self.sampler.base if isinstance(self.sampler, ReplaySampler) else self.sampler
+        self.sampler = ReplaySampler(draws, base=base)
+
+    def _repro_end(self, ia: int) -> None:
+        """End an annulus' reproduced search, the sampler back to the run's own.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Raises
+        ------
+        klip_tpe.reproduce.RecordsEnd
+            If the reproduced run did not finish the annulus: its records end here.
+        """
+        if self._repro is None:
+            return
+        from .positions import ReplaySampler
+        from .reproduce import RecordsEnd
+        if isinstance(self.sampler, ReplaySampler):
+            left = len(self.sampler.draws) - self.sampler.i
+            self.sampler = self.sampler.base
+            if left and self._repro.complete(ia):
+                self._repro.notes.append(f"annulus {ia + 1}: {left} recorded draw(s) were not reproduced")
+        if not self._repro.complete(ia):
+            raise RecordsEnd(f"the run's records end in annulus {ia + 1}'s search")
+
+    def _repro_report(self, complete: bool) -> None:
+        """Log how the reproduction compares with the run's records, and write ``reproduce_report.json``.
+
+        Parameters
+        ----------
+        complete : bool
+            Whether the reproduction went through the whole run.
+        """
+        if self._repro is None:
+            return
+        self._repro.complete_run = bool(complete)
+        for line in self._repro.lines():
+            self.log(line)
+        try:
+            self._repro.write(self.run_dir)
+        except OSError as exc:                    # the comparison is in the log too
+            self.log(f"  reproduce_report.json: {exc!r}")
+
+    def _record_rng(self, ia: int, stage: str) -> None:
+        """Record the generator's state as a stage begins, in ``rng_states.jsonl``, for a reproduction.
+
+        A stage already recorded keeps its first state, the stage's true start, and so does a validation an
+        earlier pass began (``val_cand01.pkl``), which a resume continues part way through.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        stage : str
+            The stage, such as ``"validation"``.
+        """
+        from .reproduce import RNG_STATES
+        path = os.path.join(self.run_dir, RNG_STATES)
+        try:
+            if stage == "validation" and os.path.exists(self._val_pkl(ia, 0)):
+                return
+            if os.path.exists(path):
+                with open(path) as f:
+                    for ln in f:
+                        try:
+                            e = json.loads(ln)
+                        except ValueError:
+                            continue
+                        if int(e.get("annulus", 0)) == ia + 1 and e.get("stage") == stage:
+                            return
+            with open(path, "a") as f:
+                f.write(json.dumps({"annulus": ia + 1, "stage": stage,
+                                    "trials": 0 if self.history is None else len(self.history),
+                                    "state": self.rng.bit_generator.state}, default=_json_default) + "\n")
+            self._durable_later(path)
+        except OSError as exc:                       # a record for a reproduction, never fatal
+            self.log(f"  {RNG_STATES}: {exc!r}")
+
+    @classmethod
+    def reproduce(cls, src_dir: str, out_dir: str, reducer: Reducer, objective: Objective, sampler: PositionSampler,
+               project=None, throughput_fn=None, log=print, callbacks: Sequence[RunCallback] = (),
+               batch: Optional[int] = None) -> "Runner":
+        """Return a runner that reproduces a run from its records, into a directory of its own.
+
+        The configuration and the space come from the run's checkpoint.  Each annulus' calibration, each
+        search trial's configuration, draws and cards' shares, and the re-calibrations come from its records,
+        and the generator's state at each validation from ``rng_states.jsonl`` or, in a run made before that
+        file, the first candidate's ``val_cand01.pkl`` (:class:`klip_tpe.reproduce.RecordedRun`).  The validation,
+        the election and every stage after then draw what the run drew.  The reproduction keeps ``batch`` trials in
+        flight, the run's number by default, fixed.  Each score is checked against its record and each
+        winner against ``winner.json``, and the log and ``reproduce_report.json`` say how they compare.  An
+        interrupted run is reproduced as far as its records go.
+
+        Parameters
+        ----------
+        src_dir : str
+            The run to reproduce.
+        out_dir : str
+            The reproduction's run directory, which must hold no run.
+        reducer : Reducer
+            The reducer, on the run's frames.
+        objective : Objective
+            The objective.
+        sampler : PositionSampler
+            The sampler, which draws the validation's and the later stages' positions.
+        project : callable or None, default None
+            The space's projection, as :meth:`resume` takes it.
+        throughput_fn : callable or None, default None
+            As the constructor takes it.
+        log : callable, default print
+            Function that takes each line of the log.
+        callbacks : sequence of RunCallback, default ()
+            The callbacks, such as the live display.
+        batch : int or None, default None
+            Trials in flight, None for the run's.
+
+        Returns
+        -------
+        runner : Runner
+            The runner, to :meth:`run`.
+
+        Raises
+        ------
+        ValueError
+            If ``out_dir`` is the run's or holds a run, or the run was extended (``klip-tpe extend``) or
+            injects a fixed set of sources, which the reproduction does not reproduce.
+        FileNotFoundError
+            If the run has no checkpoint or no ``results.jsonl``.
+        """
+        from .reproduce import RecordedRun
+        if os.path.abspath(out_dir) == os.path.abspath(src_dir):
+            raise ValueError("a reproduction goes into a directory of its own, not the run's")
+        if checkpoint_candidates(out_dir):
+            raise ValueError(f"{out_dir} holds a run: a reproduction goes into a new directory")
+        st, _ = load_checkpoint(src_dir, log=log)
+        if st is None:
+            raise FileNotFoundError(f"no readable checkpoint in {src_dir}")
+        if int(st.get("extends") or 0):
+            raise ValueError("the run was extended (klip-tpe extend), which a reproduction does not reproduce yet")
+        cfg = RunConfig.from_dict(st["config"])
+        if cfg.fixed_sources and not cfg.opt_width:
+            raise ValueError("the run injects a fixed set of sources, which a reproduction does not reproduce yet")
+        cfg.batch_auto = False
+        cfg.batch = max(int(batch if batch is not None else cfg.batch or 1), 1)
+        plan = RecordedRun(src_dir, log=log)
+        space = SearchSpace.from_dict(st["space"], project=project)
+        r = cls(reducer, space, objective, sampler, cfg, out_dir, throughput_fn=throughput_fn, log=log,
+                callbacks=callbacks, resume="never")
+        r._repro = plan
+        r._repro_place = st.get("card_place") or "split"
+        log(f"reproduction of {src_dir} into {out_dir}: {sum(len(sg) for v in plan.segments.values() for sg in v)} "
+            f"records of {len(plan.segments)} annuli, {cfg.batch} trials in flight")
+        return r
 
     def _reset_history(self, ia: int) -> None:
         self.history = History(self.space.ndim)
@@ -6020,7 +6249,12 @@ class Runner:
             if ia > 0 and not cc.warm_start_previous:
                 self.contrast = float(self.cfg.contrast0)
             self._draw_tally.pop(ia, None)
-            contrast, kdef, cinfo = self.calibrate(ia)
+            if self._repro is not None:
+                contrast, kdef, cinfo = self._repro.calibration(ia, self._k_default)
+                self._calib_images = None
+                self.log(f"  reproduce: the run's calibration, contrast {contrast:.3e} and k {kdef}")
+            else:
+                contrast, kdef, cinfo = self.calibrate(ia)
             self.contrast = contrast
             self._k_default = kdef
             self._recal_done = 0
@@ -6030,6 +6264,7 @@ class Runner:
             self._durable_later(cpath)
             self._emit("on_calibration", cinfo, self._calib_images)
             self._mark_card()                   # the search's seed trial, in _reset_history, counts too
+            self._repro_begin(ia)
             self._reset_history(ia)
             self._search_annulus(ia)
         else:
@@ -6038,7 +6273,11 @@ class Runner:
             self._restore_best_images(ia)
             self._mark_card(resumed=resume_index > 0)
             self._search_annulus(ia)
-        return self._finish_annulus(ia)
+        self._repro_end(ia)
+        res = self._finish_annulus(ia)
+        if self._repro is not None:
+            self._repro.check_annulus(ia, res)
+        return res
 
     def _restore_best_images(self, ia: int) -> None:
         """Resume: the incumbent's images are not checkpointed, so reduce the best-so-far
@@ -6122,6 +6361,14 @@ class Runner:
         self._cpu_note(ia)
         self._main_note(ia)
         self._memory_note()
+        if self._repro is not None:            # the reproduced run's draws from here on
+            st = self._repro.validation_rng(ia)
+            if st is not None:
+                self.rng.bit_generator.state = st
+            else:
+                self.log(f"  reproduce: the run kept no generator state for annulus {ia + 1}'s validation, "
+                         f"so its draws are new ones")
+        self._record_rng(ia, "validation")
         table, vwin, winner = ([], -1, {})
         if self.cfg.validation.n_valid >= 1 and self.cfg.validation.n_top >= 1:
             table, vwin, winner = self.validate(ia)
@@ -7448,6 +7695,10 @@ class Runner:
             One per annulus.
         """
         self._auto_resume()            # any run is resumable, however it was constructed
+        if self._resumed and self._reproduce_of and self._repro is None:
+            raise RuntimeError(f"{self.run_dir} holds a reproduction of {self._reproduce_of}, which a resume would go "
+                               f"on as a search of its own.  A reproduction that stopped is made again with "
+                               f"klip-tpe reproduce into a new directory")
         if not self._resumed:
             self._check_data_edits()   # a resume checked them as it adopted the checkpoint
             self._card_place_sync()    # a resume gave the reducer the checkpoint's
@@ -7529,11 +7780,19 @@ class Runner:
                     if w is not None:
                         self.log(f"  annulus {ja+1}: finishing interrupted hooks {self.hooks_pending(ja)}")
                         self._run_hooks(ja, w)
-        while not self._done(ia) or (ia == start_ia and resume_index is not None):
-            self.run_annulus(ia, resume_index if ia == start_ia else None)
-            resume_index = None
-            ia += 1
+        from .reproduce import RecordsEnd
+        try:
+            while not self._done(ia) or (ia == start_ia and resume_index is not None):
+                self.run_annulus(ia, resume_index if ia == start_ia else None)
+                resume_index = None
+                ia += 1
+        except RecordsEnd as exc:                # a reproduction at the end of an interrupted run's records
+            self.log(f"reproduce: {exc}, so the reproduction stops there")
+            self._repro_report(complete=False)
+            return [r for r in self.results if r is not None]
         self.finish()
+        if self._repro is not None:
+            self._repro_report(complete=True)
         return [r for r in self.results if r is not None]
 
     def finish(self) -> None:
@@ -8534,7 +8793,8 @@ class Runner:
                 "pending": self._pending_state(),
                 "extends": int(getattr(self, "_extends", 0)),
                 "card_shares": None if self._card_shares is None else list(self._card_shares),
-                "card_place": self._card_place()}
+                "card_place": self._card_place(),
+                "reproduce_of": None if self._repro is None else self._repro.run_dir}
 
     def _serialize_checkpoint(self, snap: Dict[str, Any]) -> str:
         """Return the JSON text of a snapshot from :meth:`_checkpoint_snapshot`.
@@ -8547,7 +8807,8 @@ class Runner:
         Returns
         -------
         text : str
-            The checkpoint, ``card_shares`` among it under the automatic share, and ``card_place``.
+            The checkpoint, ``card_shares`` among it under the automatic share, ``card_place``, and in a
+            reproduction ``reproduce_of``.
         """
         h = snap["history"]
         st = {
@@ -8565,6 +8826,8 @@ class Runner:
             st["card_shares"] = snap["card_shares"]
         if snap.get("card_place") is not None:
             st["card_place"] = snap["card_place"]
+        if snap.get("reproduce_of") is not None:
+            st["reproduce_of"] = snap["reproduce_of"]
         t_s = time.time()
         text = json.dumps(st, default=_json_default)
         self._ckpt_serial_s = time.time() - t_s       # the write that follows counts it
@@ -8735,6 +8998,7 @@ class Runner:
         cs = st.get("card_shares")                 # the automatic share where the run left it
         self._card_shares = [float(v) for v in cs] if isinstance(cs, list) and cs else None
         self._card_place_ckpt = st.get("card_place")    # None in a run saved before 2026-11-29
+        self._reproduce_of = st.get("reproduce_of")      # the run this directory reproduces, if any
         self.wall_prev = float(st.get("wall_s", 0.0))
         # A crash can leave half a line at the end of the logs, past every line a checkpoint
         # counted.  The next record would fuse with it, so it goes before anything appends.

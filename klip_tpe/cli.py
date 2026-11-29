@@ -1963,8 +1963,8 @@ def _protocol_args(p):
                    help="trials in flight at once. 'auto' (the default for a new run) starts at 16 and adjusts "
                         "the number every 25 trials between 8 and 64, from how long the main thread waited for "
                         "the oldest trial and how idle the workers were, and the trajectory then depends on the "
-                        "machine's timing. A number stays as set, 1 for one trial at a time. TPE proposes from a "
-                        "posterior a few trials "
+                        "machine's timing (klip-tpe reproduce reproduces such a run from its records). A number "
+                        "stays as set, 1 for one trial at a time. TPE proposes from a posterior a few trials "
                         "old, which changes the search's trajectory. A run keeps its batch across resumes, and "
                         "klip-tpe resume --batch changes it")
     p.add_argument("--batch-mode", choices=("pipeline", "sync"), default=None,
@@ -2750,6 +2750,52 @@ def cmd_resume(a):
         r.set_batch(a.batch)
     r.callbacks = _callbacks(a)
     r.run()
+
+
+def cmd_reproduce(a):
+    """Run ``klip-tpe reproduce``, which reproduces a run from its records into a directory of its own.
+
+    The data arguments come from the run's record, as for ``resume``, and so do its cards (``card.json``),
+    which nothing here writes to.  Each search trial's configuration, draws and cards' shares, each
+    annulus' calibration and re-calibrations, and the generator's state at each validation come from the
+    run's files (:meth:`klip_tpe.runner.Runner.reproduce`).  The log and ``reproduce_report.json`` say how each
+    score and each winner compare with the records.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed command line.
+
+    Raises
+    ------
+    SystemExit
+        If the run cannot be reproduced, or the output directory holds a run.
+    """
+    from .runner import Runner
+    try:
+        _fill_from_registry(a, getattr(a, "_argv", None))
+    except SystemExit:
+        raise
+    except Exception as exc:       # the record is a convenience here too
+        print(f"  (could not read the run record, {exc!r}, so the command line's arguments are taken as they are)")
+    _resolve_run_dir(a)
+    src = os.path.abspath(a.run_dir)
+    out = os.path.abspath(a.out) if a.out else src.rstrip(os.sep) + "_reproduced"
+    _klip_gram_for_run(a, record=False)
+    _card_for_run(a, record=False)
+    _data_edits_for_run(a)
+    _constants_for_run(a)
+    red, objective, sampler, guard, thr = _near_objects(a)
+    if hasattr(red, "card_on_ready"):
+        red.card_on_ready = None              # the run's card.json is only read
+    try:
+        r = Runner.reproduce(src, out, red, objective, sampler, project=guard, throughput_fn=thr, batch=a.batch)
+    except (ValueError, FileNotFoundError) as exc:
+        raise SystemExit(f"reproduce: {exc}")
+    a.run_dir = out
+    r.callbacks = _callbacks(a)
+    r.run()
+    print(f"reproduce: {out}, compared with the records in {os.path.join(out, 'reproduce_report.json')}")
 
 
 def cmd_extend(a):
@@ -3720,6 +3766,27 @@ def _build_parser():
     p.add_argument("--stitch-scale", choices=["radial", "tile", "one"], default=None,
                    help="how the stitched image cells are scaled (as for the run commands)")
     p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser("reproduce", help="reproduce a run from its records into a directory of its own: its "
+                                      "proposals, draws, cards and decisions, each score checked against the "
+                                      "record")
+    _add_near_args(p)
+    p.add_argument("--run-dir", default="last",
+                   help="the run to reproduce, or 'last' (default) for the newest on record")
+    p.add_argument("--out", default=None, help="the reproduction's run directory (default <run-dir>_reproduced)")
+    p.add_argument("--batch", type=int, default=None,
+                   help="trials in flight while reproducing, which changes no result (default: the run's last)")
+    p.add_argument("--display", dest="display", action="store_true", default=True)
+    p.add_argument("--no-display", dest="display", action="store_false")
+    p.add_argument("--display-every", type=int, default=1)
+    p.add_argument("--pdf-every", type=int, default=10)
+    p.add_argument("--movie-every", type=int, default=None)
+    p.add_argument("--show", nargs="?", const="window", default=False)
+    p.add_argument("--aliens", action="store_true")
+    p.add_argument("--window-scale", type=float, default=1.0)
+    p.add_argument("--stitch-scale", choices=["radial", "tile", "one"], default=None,
+                   help="how the stitched image cells are scaled (as for the run commands)")
+    p.set_defaults(func=cmd_reproduce)
 
     p = sub.add_parser("extend", help="reopen a run with new per-annulus totals (<=0 untouched, "
                                       "<=existing re-validate only, >existing continue the search)")

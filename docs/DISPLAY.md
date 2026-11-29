@@ -138,6 +138,10 @@ run_dir/
   results.txt / results.jsonl         one row per evaluation (annulus, index, phase, x, k used, score, raw, wall)
   checkpoint.json                     written after every evaluation -> klip-tpe resume
   checkpoint.prev.json                the save before it (a crash of the machine leaves one of the two)
+  card.json, card_shares.jsonl        the cards' settings and placement, and each change of the automatic share
+  batch.jsonl                         each change of the trials in flight (--batch auto, resume --batch)
+  rng_states.jsonl                    the generator's state as each annulus' search ended, for klip-tpe reproduce
+  reproduce_report.json               (klip-tpe reproduce) each score and winner against the reproduced run's
   main_thread_profile.txt             with KLIP_TPE_PROFILE_MAIN=S: where the main thread's time goes
   run.log                             (launcher) the console log
   steps/                              stepNNNN.png live frames, calib_annNN_trialNNNN.png, intro.png

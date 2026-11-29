@@ -251,8 +251,8 @@ directory, and the checkpoint keeps the number.  A model of NOMIC's Procyon_4 se
 1.4 times the pace at 24 trials in flight against 16, and 1.8 times at 32, since its 96 CPU workers
 sat mostly idle, while at large bins the main thread set the pace.  On a serial reducer (one
 worker) `auto` keeps one trial in flight.  Under `auto` the trajectory depends on the machine's
-timing, so a seed no longer gives one run.  A run started before keeps its number, and
-`klip-tpe resume --batch N` or
+timing, so a seed no longer gives one run, and `klip-tpe reproduce` reproduces such a run from its
+records instead (below).  A run started before keeps its number, and `klip-tpe resume --batch N` or
 `--batch auto` changes it from there, in the log and in `batch.jsonl`.  `auto` starts from the run's
 number, or from 16 for a run of one trial at a time, and puts the run on the pipeline.
 
@@ -1173,6 +1173,43 @@ half line off the end of `results.jsonl` and `results.txt`, and the run ends whe
 have ended without the crash.  A resume reads every `checkpoint*.json` in the directory and
 takes the one furthest along, so a backup copy such as `checkpoint.bak.json` is used when it
 is the newest.
+
+## Reproducing a run from its records (`klip-tpe reproduce`)
+
+Under `--batch auto` the trials in flight move with the machine's timing, and so do TPE's proposals,
+so a run's seed alone no longer gives the run.  The same holds under the automatic card share, which
+moves with the times it measures.  `klip-tpe reproduce` reproduces such a run from its records
+instead, into a directory of its own, `<run-dir>_reproduced` unless `--out` names another:
+
+```
+klip-tpe reproduce --run-dir /data/comb/opt/run_20261129_101500
+```
+
+The data arguments come from the run's record, as for `resume`, and its cards from `card.json`,
+which the reproduction only reads.  Each annulus' calibration comes from
+`annulusNN/calibration.json`, each search trial's configuration, draws and cards' shares from
+`results.jsonl`, and the re-calibrations from where the run's histories restart, so the run's trials
+are reduced again as they were made.  The generator's state at the end of each annulus' search comes
+from `rng_states.jsonl`, which runs write since 2026-11-29, or from the first validation candidate's
+`annulusNN/val_cand01.pkl` in a run made before.  The validation, the election and every stage after
+them then draw what the run drew.  The reproduction keeps the run's last number of trials in flight,
+fixed (`--batch` sets another), which changes no result.
+
+Each reproduced score is checked against its record, and each annulus' winner against its
+`winner.json`.  The log ends with two lines an annulus, such as `reproduce: annulus 1: 3000 trials,
+3000 scores as recorded (3000 to the bit, largest difference 0)` and the winner's, then `reproduce:
+the run reproduced as recorded`, and `reproduce_report.json` keeps the comparison.  On the machine
+and the cards the run was made on, with the same code, the scores agree to the bit.  On another
+machine, or without the card, they differ by about 1e-5 of the noise, as a run with a card does from
+one without, and a near tie among the validation's candidates could then elect another winner, which
+the report says.  An interrupted run is reproduced as far as its records go, its last annulus'
+search without its validation.  A run extended with `klip-tpe extend`, or one that injects a fixed
+set of sources, cannot be reproduced yet.  A reproduction that is stopped starts again in a new
+directory, and `resume` refuses its directory, whose checkpoint names the run it reproduces
+(`reproduce_of`).  The name `replay` was taken: `klip-tpe replay` re-scores an IDL run's
+configurations.
+From Python the reproduction is `Runner.reproduce(run_dir, out_dir, reducer, objective,
+sampler).run()`.
 
 ## While it runs
 

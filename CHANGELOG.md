@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (a run reproduced from its records)
+
+- **`klip-tpe reproduce --run-dir RUN`** (`Runner.reproduce`, `klip_tpe.reproduce.RecordedRun`) reproduces a
+  run from its records into a directory of its own, `RUN_reproduced` by default.  Each annulus' calibration comes from
+  its `calibration.json`, each search trial's configuration, draws and cards' shares from `results.jsonl`,
+  the re-calibrations from where its histories restart, and the generator's state at the end of each
+  annulus' search from `rng_states.jsonl`, or from the first validation candidate's `val_cand01.pkl` in a
+  run made before.  The validation, the election and every stage after them then draw what the run drew.
+  Each score is checked against its record and each winner against `winner.json`, in the log and in
+  `reproduce_report.json`.  An interrupted run is reproduced as far as its records go.  The name `replay`
+  was taken by the command that re-scores an IDL run's configurations.  A user's note of
+  2026-11-28 asked for a way to reproduce a run whose trials in flight moved with the timing from its log
+  files rather than from its seed.
+- **Runs record the generator's state at the end of each annulus' search** in `rng_states.jsonl`
+  (`Runner._record_rng`).
+- A reproduction's checkpoint names the run it reproduces (`reproduce_of`), and `resume` refuses its
+  directory, which would go on as a search of its own.  A reproduction that stopped is made again in a
+  new directory.
+- Docs: RUNNING.md ("Reproducing a run from its records", "Cores"), README.md, CLI.md.  Tests:
+  `tests/test_reproduce.py`.
+
 ## Unreleased — 2026-11-29 (the trials in flight adjust themselves, and a resume can set them)
 
 - **`--batch auto`, the default for a new run (it was 1), starts at 16 trials in flight and adjusts the

@@ -1,0 +1,539 @@
+"""Reproduce a run from its records (``klip-tpe reproduce``, :meth:`klip_tpe.runner.Runner.reproduce`).
+
+A search with trials in flight under ``--batch auto``, or under the automatic card share, follows a
+trajectory that depends on the machine's timing, so its seed alone no longer gives the run.  Its records
+do.  :class:`RecordedRun` reads them from a run directory and hands a new runner, in order:
+
+* each annulus' calibration, as ``annulusNN/calibration.json`` recorded it,
+* each search trial's configuration, its draws' positions and the cards' shares it went out with, from
+  ``results.jsonl``, and the re-calibrations where the run made them,
+* the generator's state as each annulus' search ended, from ``rng_states.jsonl`` or, in a run made
+  before that file, from the first validation candidate's ``annulusNN/val_cand01.pkl``, so the
+  validation, the election and every stage after them draw what the run drew.
+
+Each score is checked against the record, and each annulus' winner against ``winner.json``, and
+``reproduce_report.json`` in the new run directory keeps the comparison.  A run that was interrupted is
+reproduced as far as its records go.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pickle
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+#: the file a run records the generator's state in at each stage that needs it for a reproduction
+RNG_STATES = "rng_states.jsonl"
+
+#: relative difference of two scores below which a reproduced score counts as the record's
+SCORE_TOL = 1e-6
+
+
+class RecordsEnd(Exception):
+    """The records end here: the run was interrupted in this annulus' search."""
+
+
+class RecordedTrial:
+    """One recorded trial, as the optimizer would have proposed it.
+
+    Parameters
+    ----------
+    rec : dict
+        The trial's record from ``results.jsonl``.
+
+    Attributes
+    ----------
+    x : ndarray
+        Its vector.
+    flags : dict
+        ``phase``.
+    card_shares : list of float or None
+        The cards' shares it went out with, None for the run's share as set.
+    index : int
+        Its index in the annulus' history.
+    """
+
+    def __init__(self, rec: Dict[str, Any]):
+        self.x = np.asarray(rec["x"], float)
+        self.flags = {"phase": str(rec.get("phase", "tpe"))}
+        cs = (rec.get("meta") or {}).get("card_shares")
+        self.card_shares = [float(v) for v in cs] if isinstance(cs, list) and cs else None
+        self.index = int(rec["index"])
+
+
+def record_draws(rec: Dict[str, Any]) -> List[List[Tuple[float, float]]]:
+    """Return the positions of a record's draws, in order.
+
+    Parameters
+    ----------
+    rec : dict
+        A record from ``results.jsonl``.
+
+    Returns
+    -------
+    draws : list of list of tuple
+        Each draw's sources as ``(rho, theta)``, from ``meta['draw_sources']`` or, for a trial of one
+        draw, its ``sources``.
+    """
+    ds = (rec.get("meta") or {}).get("draw_sources")
+    if not ds:
+        ds = [rec.get("sources") or []]
+    return [[(float(s[0]), float(s[1])) for s in d] for d in ds]
+
+
+def _slim(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Return what a reproduction reads of a record, so a run of many thousand trials is held lightly.
+
+    Parameters
+    ----------
+    rec : dict
+        A record from ``results.jsonl``.
+
+    Returns
+    -------
+    rec : dict
+        Its ``annulus``, ``index``, ``phase``, ``x``, ``score``, ``contrast`` and ``sources``, and of its
+        ``meta`` the ``draw_sources`` and ``card_shares``.
+    """
+    meta = rec.get("meta") or {}
+    out = {k: rec.get(k) for k in ("annulus", "index", "phase", "x", "score", "contrast", "sources")}
+    out["meta"] = {k: meta[k] for k in ("draw_sources", "card_shares") if k in meta}
+    return out
+
+
+def _segments(recs: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Split an annulus' records into its histories, as a resume reads them.
+
+    A history starts at each record of index 0, a re-calibration's restart, and holds the first record of
+    each index, as :meth:`klip_tpe.runner.Runner._load_history_jsonl` keeps it: a resume can log again a
+    trial that a crash left past its checkpoint.
+
+    Parameters
+    ----------
+    recs : sequence of dict
+        The annulus' records, in the order written.
+
+    Returns
+    -------
+    histories : list of list of dict
+        Each history's records, by index.
+
+    Raises
+    ------
+    ValueError
+        If a history misses an index.
+    """
+    out: List[Dict[int, Dict[str, Any]]] = []
+    for r in recs:
+        i = int(r.get("index", -1))
+        if i == 0 or not out:
+            out.append({})
+        out[-1].setdefault(i, r)
+    hist = []
+    for d in out:
+        idx = sorted(d)
+        if idx != list(range(len(idx))):
+            gone = sorted(set(range(max(idx) + 1)) - set(idx))[:5]
+            raise ValueError(f"annulus {int(d[idx[0]]['annulus']) + 1}: results.jsonl misses evaluation(s) "
+                             f"{', '.join(str(k + 1) for k in gone)} of a history")
+        hist.append([d[i] for i in idx])
+    return hist
+
+
+def _same(a: Optional[float], b: Optional[float]) -> Tuple[bool, float]:
+    """Return whether two scores agree to :data:`SCORE_TOL`, and their difference.
+
+    Parameters
+    ----------
+    a : float or None
+        The reproduced score, None for none.
+    b : float or None
+        The recorded one.
+
+    Returns
+    -------
+    same : bool
+        True when both are None, or both finite and within the tolerance.
+    diff : float
+        Their absolute difference, 0 for two None and inf for one.
+    """
+    fa = a is not None and np.isfinite(a)
+    fb = b is not None and np.isfinite(b)
+    if not fa and not fb:
+        return True, 0.0
+    if fa != fb:
+        return False, float("inf")
+    d = abs(float(a) - float(b))
+    return d <= SCORE_TOL * max(1.0, abs(float(b))), d
+
+
+class RecordedRun:
+    """A run's records, handed to a reproducing runner in the order the run made them.
+
+    Parameters
+    ----------
+    run_dir : str
+        The run to reproduce.
+    log : callable, default print
+        Function that takes each line of the log.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the run has no ``results.jsonl``.
+    ValueError
+        If ``results.jsonl`` misses records.
+    """
+
+    def __init__(self, run_dir: str, log=print):
+        self.run_dir = str(run_dir)
+        self.log = log
+        path = os.path.join(self.run_dir, "results.jsonl")
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"no results.jsonl in {self.run_dir}: nothing to reproduce")
+        by: Dict[int, List[Dict[str, Any]]] = {}
+        with open(path) as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue                      # half a line left by a crash
+                by.setdefault(int(r["annulus"]), []).append(_slim(r))
+        self.segments: Dict[int, List[List[Dict[str, Any]]]] = {ia: _segments(rs) for ia, rs in by.items()}
+        self.rng_states: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        p = os.path.join(self.run_dir, RNG_STATES)
+        if os.path.exists(p):
+            with open(p) as f:
+                for ln in f:
+                    try:
+                        e = json.loads(ln)
+                    except ValueError:
+                        continue
+                    self.rng_states.setdefault((int(e["annulus"]) - 1, str(e["stage"])), e["state"])
+        self.ia: Optional[int] = None
+        self.seg = 0
+        self.pos = 0
+        self.checks: Dict[int, Dict[str, Any]] = {}
+        self.winners: Dict[int, Dict[str, Any]] = {}
+        self.notes: List[str] = []
+        #: whether the reproduction went through the whole run, which a runner sets at its end
+        self.complete_run = False
+
+    # -- what the run recorded ---------------------------------------------------------
+    def annuli(self) -> List[int]:
+        """Return the annuli the records hold, counted from 0."""
+        return sorted(self.segments)
+
+    def complete(self, ia: int) -> bool:
+        """Return whether the run finished an annulus' search and validation (``winner.json``).
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        complete : bool
+            True when its ``winner.json`` is there.
+        """
+        return os.path.exists(os.path.join(self.run_dir, f"annulus{ia + 1:02d}", "winner.json"))
+
+    def calibration(self, ia: int, k_default: int) -> Tuple[float, int, Dict[str, Any]]:
+        """Return an annulus' calibration as the run recorded it.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        k_default : int
+            The default number of KL modes, for a run that recorded none.
+
+        Returns
+        -------
+        contrast : float
+            The contrast of the annulus' first history, as its first record has it.
+        k_default : int
+            The default number of KL modes (``calibration.json``'s ``k_default``).
+        info : dict
+            ``calibration.json``, with ``reproduced_from``.
+
+        Raises
+        ------
+        RecordsEnd
+            If the records hold no trial of the annulus.
+        """
+        segs = self.segments.get(ia)
+        if not segs:
+            raise RecordsEnd(f"the run's records end before annulus {ia + 1}")
+        info: Dict[str, Any] = {}
+        p = os.path.join(self.run_dir, f"annulus{ia + 1:02d}", "calibration.json")
+        try:
+            with open(p) as f:
+                info = dict(json.load(f))
+        except (OSError, ValueError):
+            self.notes.append(f"annulus {ia + 1}: no calibration.json, so the calibration comes from its records")
+        kdef = int(info.get("k_default") or k_default)
+        info["reproduced_from"] = self.run_dir
+        return float(segs[0][0]["contrast"]), kdef, info
+
+    def validation_rng(self, ia: int) -> Optional[Dict[str, Any]]:
+        """Return the generator's state as an annulus' validation began, None where the run kept none.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        state : dict or None
+            From ``rng_states.jsonl``, else the first candidate's ``rng_before`` in
+            ``annulusNN/val_cand01.pkl``.
+        """
+        st = self.rng_states.get((ia, "validation"))
+        if st is not None:
+            return st
+        pk = os.path.join(self.run_dir, f"annulus{ia + 1:02d}", "val_cand01.pkl")
+        try:
+            with open(pk, "rb") as f:
+                d = pickle.load(f)
+        except Exception:                          # noqa: BLE001 - none to be had
+            return None
+        return d.get("rng_before") if isinstance(d, dict) else None
+
+    # -- the search, trial by trial ----------------------------------------------------
+    def start(self, ia: int) -> List[List[Tuple[float, float]]]:
+        """Begin an annulus' search, its first history, and return every recorded draw of the annulus.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        draws : list of list of tuple
+            The positions of every draw of the annulus' records, history after history, in index order:
+            what the runner's sampler hands out (:class:`klip_tpe.positions.ReplaySampler`).
+        """
+        self.ia, self.seg, self.pos = ia, 0, 0
+        self.checks.setdefault(ia, {"n": 0, "same": 0, "exact": 0, "differ": [], "max_diff": 0.0,
+                                    "x_differ": 0, "histories": len(self.segments.get(ia) or [])})
+        return [d for seg in self.segments.get(ia) or [] for r in seg for d in record_draws(r)]
+
+    def _seg(self) -> List[Dict[str, Any]]:
+        segs = self.segments.get(self.ia) or []
+        return segs[self.seg] if self.seg < len(segs) else []
+
+    def take(self, k: int) -> List[RecordedTrial]:
+        """Return the next ``k`` recorded trials of this history, fewer where it ends.
+
+        Records of the seed and the re-seeded trial, which the runner evaluates itself, are passed over.
+
+        Parameters
+        ----------
+        k : int
+            Number of trials.
+
+        Returns
+        -------
+        trials : list of RecordedTrial
+            The trials.
+        """
+        seg, out = self._seg(), []
+        while len(out) < k and self.pos < len(seg):
+            r = seg[self.pos]
+            self.pos += 1
+            if str(r.get("phase")) in ("seed", "reseed"):
+                continue
+            out.append(RecordedTrial(r))
+        return out
+
+    def shares_for(self, index: int) -> Optional[List[float]]:
+        """Return the cards' shares a trial of this history went out with, None for the run's as set.
+
+        Parameters
+        ----------
+        index : int
+            The trial's index in the annulus' history.
+
+        Returns
+        -------
+        shares : list of float or None
+            Its ``meta['card_shares']``.
+        """
+        seg = self._seg()
+        if 0 <= index < len(seg):
+            cs = (seg[index].get("meta") or {}).get("card_shares")
+            return [float(v) for v in cs] if isinstance(cs, list) and cs else None
+        return None
+
+    def shares_for_tag(self, tag: str) -> Optional[List[float]]:
+        """Return the cards' shares a trial of this history went out with, from its tag.
+
+        Parameters
+        ----------
+        tag : str
+            The trial's tag, ``aN_eM`` for the trial of index ``M - 1`` and ``aN_seed`` for the seed.
+
+        Returns
+        -------
+        shares : list of float or None
+            Its ``meta['card_shares']``, None for the run's share as set or a tag of no trial.
+        """
+        tail = str(tag).rsplit("_", 1)[-1]
+        if tail == "seed":
+            return self.shares_for(0)
+        if tail.startswith("e") and tail[1:].isdigit():
+            return self.shares_for(int(tail[1:]) - 1)
+        return None
+
+    def reset_after(self, index: int) -> Optional[float]:
+        """Return the contrast the run restarted the annulus at after a trial, None where it went on.
+
+        Parameters
+        ----------
+        index : int
+            The trial's index in the annulus' history.
+
+        Returns
+        -------
+        contrast : float or None
+            The next history's contrast when the trial ends a history that a re-calibration restarted.
+        """
+        segs = self.segments.get(self.ia) or []
+        seg = self._seg()
+        if self.seg + 1 < len(segs) and seg and index == int(seg[-1]["index"]):
+            return float(segs[self.seg + 1][0]["contrast"])
+        return None
+
+    def next_history(self) -> None:
+        """Go on to the annulus' next history, after a re-calibration."""
+        self.seg, self.pos = self.seg + 1, 0
+
+    def search_done(self) -> bool:
+        """Return whether every record of the annulus has been handed out."""
+        segs = self.segments.get(self.ia) or []
+        return self.seg >= len(segs) - 1 and self.pos >= len(self._seg())
+
+    # -- the checks -----------------------------------------------------------------------
+    def check(self, rec) -> None:
+        """Check a reproduced trial against its record.
+
+        Parameters
+        ----------
+        rec : EvalRecord
+            The reproduced trial, its ``index`` set.
+        """
+        if self.ia is None:
+            return
+        seg = self._seg()
+        i = int(rec.index)
+        c = self.checks[self.ia]
+        if not 0 <= i < len(seg):
+            c["differ"].append({"index": i, "why": "not in the records"})
+            return
+        src = seg[i]
+        c["n"] += 1
+        same, d = _same(rec.score, src.get("score"))
+        if same:
+            c["same"] += 1
+            if d == 0.0:
+                c["exact"] += 1
+        else:
+            c["differ"].append({"history": self.seg + 1, "index": i, "score": rec.score, "recorded": src.get("score")})
+        if np.isfinite(d):
+            c["max_diff"] = max(c["max_diff"], d)
+        if not np.allclose(np.asarray(rec.x, float), np.asarray(src["x"], float), rtol=0.0, atol=1e-12):
+            c["x_differ"] += 1
+
+    def check_annulus(self, ia: int, result) -> None:
+        """Check an annulus' reproduced winner against the run's ``winner.json``.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        result : AnnulusResult
+            The reproduced annulus.
+        """
+        w: Dict[str, Any] = {}
+        try:
+            with open(os.path.join(self.run_dir, f"annulus{ia + 1:02d}", "winner.json")) as f:
+                w = json.load(f)
+        except (OSError, ValueError):
+            pass
+        got = {"winner_index": int(result.winner_index), "winner_score": float(result.winner_score),
+               "validated": bool(result.validated), "contrast": float(result.contrast)}
+        rec = {k: w.get(k) for k in got}
+        same_score, _ = _same(got["winner_score"], rec["winner_score"])
+        self.winners[ia] = {"reproduced": got, "recorded": rec,
+                            "same": bool(rec["winner_index"] == got["winner_index"] and same_score
+                                         and rec["validated"] == got["validated"])}
+
+    def report(self) -> Dict[str, Any]:
+        """Return the comparison of the reproduction with the run's records.
+
+        Returns
+        -------
+        report : dict
+            ``source``, ``annuli`` (each annulus' trials checked, the same, to the bit, those that differ,
+            the largest difference, and its winner reproduced and recorded), ``notes``, ``same`` and
+            ``complete``, whether the records held the whole run.
+        """
+        ann = []
+        for ia in sorted(set(self.checks) | set(self.winners)):
+            c = dict(self.checks.get(ia) or {})
+            ann.append(dict(c, annulus=ia + 1, winner=self.winners.get(ia)))
+        same = all(not a.get("differ") and not a.get("x_differ") and (a["winner"] is None or a["winner"]["same"])
+                   for a in ann)
+        return {"source": self.run_dir, "annuli": ann, "notes": list(self.notes), "same": bool(same),
+                "complete": bool(self.complete_run)}
+
+    def lines(self) -> List[str]:
+        """Return the comparison for the log, two lines an annulus, its trials and its winner, and one for the run."""
+        rep = self.report()
+        out = []
+        for a in rep["annuli"]:
+            n = int(a.get("n") or 0)
+            line = (f"reproduce: annulus {a['annulus']}: {n} trials, {a.get('same', 0)} scores as recorded "
+                    f"({a.get('exact', 0)} to the bit, largest difference {float(a.get('max_diff') or 0.0):.3g})")
+            if a.get("differ"):
+                line += f", {len(a['differ'])} differ (the first at eval {int(a['differ'][0]['index']) + 1})"
+            if a.get("x_differ"):
+                line += f", {a['x_differ']} configurations differ"
+            out.append(line)
+            w = a.get("winner")
+            if w is not None:
+                g, r = w["reproduced"], w["recorded"]
+                ri = None if r["winner_index"] is None else int(r["winner_index"]) + 1
+                out.append(f"reproduce: annulus {a['annulus']}: winner eval {g['winner_index'] + 1}, validated "
+                           f"{g['winner_score']:.3f}" + (", as recorded" if w["same"] else
+                                                         f", where the run elected eval {ri} at {r['winner_score']}"))
+        out.append("reproduce: " + ("the run reproduced as recorded" if rep["same"] else
+                                 "the reproduction differs from the records, see reproduce_report.json"))
+        return out
+
+    def write(self, out_dir: str) -> str:
+        """Write ``reproduce_report.json`` into a run directory.
+
+        Parameters
+        ----------
+        out_dir : str
+            The reproduction's run directory.
+
+        Returns
+        -------
+        path : str
+            The file.
+        """
+        path = os.path.join(out_dir, "reproduce_report.json")
+        with open(path, "w") as f:
+            json.dump(self.report(), f, indent=1, default=float)
+        return path

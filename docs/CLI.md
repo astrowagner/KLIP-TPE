@@ -3,8 +3,8 @@
 Generated from `klip-tpe <command> --help` (`python scripts/gen_cli_doc.py`).  `near` and
 `generic` share the same search and protocol arguments, and `--instrument near | nomic | generic`
 selects the data adapter (`klip-tpe generic` is `near --instrument generic`).  `resume`,
-`extend`, `fit-chain`, `rereduce`, `rescore`, `elect` and `extract` take the same data arguments as
-the run they read.
+`extend`, `reproduce`, `fit-chain`, `rereduce`, `rescore`, `elect` and `extract` take the same data
+arguments as the run they read.
 
 
 ## `klip-tpe generic`
@@ -589,11 +589,12 @@ options:
                         trials between 8 and 64, from how long the main thread
                         waited for the oldest trial and how idle the workers
                         were, and the trajectory then depends on the machine's
-                        timing. A number stays as set, 1 for one trial at a
-                        time. TPE proposes from a posterior a few trials old,
-                        which changes the search's trajectory. A run keeps its
-                        batch across resumes, and klip-tpe resume --batch
-                        changes it
+                        timing (klip-tpe reproduce reproduces such a run from
+                        its records). A number stays as set, 1 for one trial
+                        at a time. TPE proposes from a posterior a few trials
+                        old, which changes the search's trajectory. A run
+                        keeps its batch across resumes, and klip-tpe resume
+                        --batch changes it
   --batch-mode {pipeline,sync}
                         with --batch: send the next proposal as soon as the
                         oldest trial is in (pipeline, the default), or propose
@@ -1389,11 +1390,12 @@ options:
                         trials between 8 and 64, from how long the main thread
                         waited for the oldest trial and how idle the workers
                         were, and the trajectory then depends on the machine's
-                        timing. A number stays as set, 1 for one trial at a
-                        time. TPE proposes from a posterior a few trials old,
-                        which changes the search's trajectory. A run keeps its
-                        batch across resumes, and klip-tpe resume --batch
-                        changes it
+                        timing (klip-tpe reproduce reproduces such a run from
+                        its records). A number stays as set, 1 for one trial
+                        at a time. TPE proposes from a posterior a few trials
+                        old, which changes the search's trajectory. A run
+                        keeps its batch across resumes, and klip-tpe resume
+                        --batch changes it
   --batch-mode {pipeline,sync}
                         with --batch: send the next proposal as soon as the
                         oldest trial is in (pipeline, the default), or propose
@@ -2248,6 +2250,409 @@ options:
   --run-dir RUN_DIR
   --n-iter N_ITER [N_ITER ...]
                         new total evaluations per annulus
+
+generic cubes (--instrument generic / klip-tpe generic):
+  --cube CUBE [CUBE ...]
+                        registered cube(s), (n, ny, nx) FITS; one per
+                        partition
+  --angles ANGLES [ANGLES ...]
+                        derotation angles FITS (one per cube; CCW to North-up)
+  --psf PSF [PSF ...]   generic: off-axis PSF template FITS (one, or one per
+                        cube); nomic: airy (default) | frame | gaussian
+  --ref-cube REF_CUBE [REF_CUBE ...]
+                        PSF-reference cube(s) for RDI/ARDI (one per cube)
+  --names NAMES [NAMES ...]
+                        partition names (default: cube file stems)
+  --star-flux STAR_FLUX [STAR_FLUX ...]
+                        star flux per cube, in the science frames' own units
+                        and in the template's normalization aperture; omit it
+                        and the contrast axis is in template units
+  --pxscale PXSCALE     arcsec / px. generic: the cubes' scale. near: the
+                        plate scale the pixel constants follow (lambda/D, the
+                        FWHM). A new run takes 0.0445, the scale of the 2026
+                        astrometry. A run keeps the scale it was made with
+                        (run_setup.json), and one made before 2026-11-01,
+                        which did not record it, 0.0456
+  --lam LAM             wavelength (m)
+  --diam DIAM           aperture diameter (m) for lambda/D
+  --angle-sign ANGLE_SIGN
+                        -1 flips the derotation-angle sign
+  --crop-half CROP_HALF
+                        crop to 2h+1 px around --center (generic default: full
+                        frame; nomic default: 75)
+  --center CENTER CENTER
+                        star pixel (x y); default: array center
+  --wv-index WV_INDEX   channel of a 4-d IFS cube
+  --no-tags             no data-derived frame-quality tags (no frame
+                        selection)
+  --forbidden-pa PA HALFWIDTH
+                        near / generic / ales: no injection within HALFWIDTH
+                        deg of position angle PA (a known companion's azimuth,
+                        a disk, a line through the star); may repeat
+  --mask-line PA HALFWIDTH
+                        near / generic / ales: leave the pixels within
+                        HALFWIDTH px of the line through the star at position
+                        angle PA (both sides) out of the noise apertures; may
+                        repeat. Pair it with --forbidden-pa on the same PA and
+                        PA+180, so injections stay off it too
+
+LBTI/ALES (--instrument ales):
+  --ales-dataset NAME   a public ALES data set in the release layout,
+                        downloaded once into $KLIP_TPE_DATA
+                        (klip_tpe.datasets: lbti_ales_mwc758), one partition
+                        per night and wavelength group, in place of --root
+  --ales-nights NIGHT [NIGHT ...]
+                        with --ales-dataset: the nights to load, as dates
+                        (20191114) or labels (n1), all by default
+  --ales-target NAME    prefix of the product files under --root
+                        (NAME_cube_cen_clean.fits ...; default TARGET)
+  --ales-ref NAME       reference star whose products sit beside the target's
+                        (e.g. REF): its group means become each group's RDI
+                        library (default: none, RDI off)
+  --ales-reflib         search the reference star as a library: nkeep_psfref,
+                        the reference means most correlated with each target
+                        frame, searched from 0 (plain ADI, to the bit) to the
+                        whole pool, on top of the ADI references (needs
+                        --ales-ref)
+  --ales-ref-bin N      the reference star's frames in consecutive means of N
+                        before anything else (default 5; 1 = every frame)
+  --ales-reflib-science {all,searched}
+                        the science pool of the searched library: every frame
+                        the ADI rule admits (default) or a searched count too,
+                        nkeep_altroll, whose 0 is pure RDI
+  --ales-sdi            ADI, SDI and RDI in one KLIP step: the other groups'
+                        frames, rescaled to each group's wavelength, join its
+                        library as a pool; nkeep_sdi (the rows most correlated
+                        with each target frame among those the displacement
+                        rule admits) is searched from 0 (no SDI) to --ales-
+                        sdi-cap. A reference star given (--ales-ref) is the
+                        library's third pool, searched. nkeep_sdi =
+                        nkeep_psfref = 0 is plain ADI, to the bit
+  --ales-sdi-cap N      most-correlated SDI rows a target frame may take, the
+                        top of nkeep_sdi (default 100; the per-target cost
+                        grows with the square of the basis)
+  --ales-sdi-lenders {all,selected}
+                        which groups lend SDI rows: every group, excluded ones
+                        too (default), or only the groups the configuration
+                        includes
+  --ales-groups N       wavelength groups over the usable channels, equally
+                        spaced in ln(lambda) (default 20; 15 = one R = 40
+                        resolution element each)
+  --ales-channels C0 C1
+                        first and last usable channel, inclusive (default 6
+                        88)
+  --ales-only gNN [gNN ...]
+                        load these groups only (checks and short runs)
+  --ales-max-excluded N
+                        the group flags may switch off at most N groups; a
+                        proposal past that has groups switched back on,
+                        nearest --ales-prefer-um first (default 10; -1 = no
+                        bound)
+  --ales-prefer-um UM   wavelength the group bound restores groups towards
+                        (default 3.7)
+  --ales-representative gNN
+                        the group whose FWHM and matched filter stand for the
+                        combined image (default: the group at the mean
+                        wavelength)
+  --ales-angle-offset DEG
+                        added to LBT_PARA once: the derotation is CCW by
+                        LBT_PARA + this (default 180)
+  --ales-tag-r-in PX    inner radius of the frame-quality tags' annulus
+                        (default 2 spaxels: the star's core and halo; 6, the
+                        generic default, is background-dominated here)
+  --ales-cache DIR      directory for the group cubes as .npy, written once
+                        and read back after (a group mean reads the whole
+                        cube, which may sit on a slow volume)
+  --ales-selection {binary,two_slot}
+                        group flags: one 0/1 dimension per group (default) or
+                        --max-drop drop slots
+
+pyNOMIC (--instrument nomic):
+  --obj OBJ [OBJ ...]   pyNOMIC object name(s) (the <obj>_NOMIC_*.npz prefix)
+  --frames FRAMES       frame directory under the working dir (masked |
+                        aligned)
+  --binned              use pyNOMIC's <obj>_NOMIC_binned_evaluated.npz frames
+  --pre-bin PRE_BIN     mean-bin every N frames at load time (memory)
+  --parang-sign PARANG_SIGN
+                        -1 flips the parallactic-angle sign
+  --truenorth TRUENORTH
+  --fwhm-px FWHM_PX     override the FWHM (default: Airy fit / 1.028 l/D)
+  --name NAME           partition-name prefix (default: --obj)
+  --r-ee R_EE           core radius (px) for the frame PSF normalization (1.5
+                        l/D)
+  --groups GROUPS [GROUPS ...]
+                        image groups as partitions: 'auto' (pyNOMIC's star-
+                        position split), JD split times, or @file with one
+                        integer label per frame; default: no grouping
+                        (partitions = chop states)
+  --group-min-frames GROUP_MIN_FRAMES
+                        groups with fewer frames are left out
+  --group-smooth GROUP_SMOOTH
+                        smoothing kernel (frames) of the auto split
+```
+
+## `klip-tpe reproduce`
+
+```
+usage: klip-tpe reproduce [-h] [--instrument {near,nomic,generic,ales}]
+                          [--root ROOT [ROOT ...]] [--cube CUBE [CUBE ...]]
+                          [--angles ANGLES [ANGLES ...]] [--psf PSF [PSF ...]]
+                          [--ref-cube REF_CUBE [REF_CUBE ...]]
+                          [--names NAMES [NAMES ...]]
+                          [--star-flux STAR_FLUX [STAR_FLUX ...]]
+                          [--pxscale PXSCALE] [--lam LAM] [--diam DIAM]
+                          [--angle-sign ANGLE_SIGN] [--crop-half CROP_HALF]
+                          [--center CENTER CENTER] [--wv-index WV_INDEX]
+                          [--no-tags] [--forbidden-pa PA HALFWIDTH]
+                          [--mask-line PA HALFWIDTH] [--ales-dataset NAME]
+                          [--ales-nights NIGHT [NIGHT ...]]
+                          [--ales-target NAME] [--ales-ref NAME]
+                          [--ales-reflib] [--ales-ref-bin N]
+                          [--ales-reflib-science {all,searched}] [--ales-sdi]
+                          [--ales-sdi-cap N]
+                          [--ales-sdi-lenders {all,selected}]
+                          [--ales-groups N] [--ales-channels C0 C1]
+                          [--ales-only gNN [gNN ...]] [--ales-max-excluded N]
+                          [--ales-prefer-um UM] [--ales-representative gNN]
+                          [--ales-angle-offset DEG] [--ales-tag-r-in PX]
+                          [--ales-cache DIR]
+                          [--ales-selection {binary,two_slot}]
+                          [--nights NIGHTS [NIGHTS ...]]
+                          [--backend {klip,pyklip,vip}]
+                          [--rotate {auto,scipy,opencv}] [--obj OBJ [OBJ ...]]
+                          [--frames FRAMES] [--binned] [--pre-bin PRE_BIN]
+                          [--parang-sign PARANG_SIGN] [--truenorth TRUENORTH]
+                          [--fwhm-px FWHM_PX] [--name NAME] [--r-ee R_EE]
+                          [--groups GROUPS [GROUPS ...]]
+                          [--group-min-frames GROUP_MIN_FRAMES]
+                          [--group-smooth GROUP_SMOOTH]
+                          [--max-frames MAX_FRAMES] [--workers WORKERS]
+                          [--pool {auto,processes,threads}]
+                          [--threads-per-job THREADS_PER_JOB]
+                          [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                          [--gpu-adapt-every GPU_ADAPT_EVERY]
+                          [--gpu-workers GPU_WORKERS]
+                          [--gpu-device GPU_DEVICE]
+                          [--weighting {equal,sqrt_texp}]
+                          [--partition-combine {coverage,inverse_variance,scalar}]
+                          [--fast] [--klip-gram {target,zone}] [--no-library]
+                          [--no-clean-subtract] [--ladder-pair]
+                          [--n-min-ref N_MIN_REF] [--ref-frac REF_FRAC]
+                          [--bin-min N] [--bin-max N] [--known RHO PA]
+                          [--psflib DIR] [--north {files,constant}]
+                          [--cube-name NAME]
+                          [--drop-frames NIGHT:INDEX[,INDEX...]]
+                          [--subtract-sources FILE] [--subtract-line FILE]
+                          [--inject-sources FILE] [--metric {mawet,fmmf}]
+                          [--run-dir RUN_DIR] [--out OUT] [--batch BATCH]
+                          [--display] [--no-display]
+                          [--display-every DISPLAY_EVERY]
+                          [--pdf-every PDF_EVERY] [--movie-every MOVIE_EVERY]
+                          [--show [SHOW]] [--aliens]
+                          [--window-scale WINDOW_SCALE]
+                          [--stitch-scale {radial,tile,one}]
+
+options:
+  -h, --help            show this help message and exit
+  --instrument {near,nomic,generic,ales}
+                        near: NEAR campaign tree under --root; nomic: pyNOMIC
+                        working directory under --root; generic: any
+                        registered cube (--cube/--angles/--psf ...); ales: an
+                        LBTI/ALES reduction's products under --root,
+                        wavelength groups as partitions
+  --root ROOT [ROOT ...]
+                        NEAR: data root. nomic: pyNOMIC working directory (one
+                        per --obj, or one for all). generic: optional base
+                        directory for the run directory. ales: the reduction's
+                        products directory, read only (the run goes to --run-
+                        dir), or --ales-dataset
+  --nights NIGHTS [NIGHTS ...]
+  --backend {klip,pyklip,vip}
+                        PSF-subtraction engine: built-in annular KLIP
+                        (default), pyKLIP or VIP (must be installed)
+  --rotate {auto,scipy,opencv}
+                        the library a new run rotates its frames with: auto
+                        (default, or KLIP_TPE_ROTATE): OpenCV 5 when
+                        installed, about 5x faster, else scipy. A resumed run
+                        keeps the one it recorded
+  --max-frames MAX_FRAMES
+                        use only the first N frames per night (tests)
+  --workers WORKERS     worker budget, the threads the jobs running together
+                        may use: 'auto' (default) = one per physical core,
+                        'all' = every logical CPU (hardware threads included;
+                        'auto' before 2026-10-27), an integer pins it, -k =
+                        'auto' less k
+  --pool {auto,processes,threads}
+                        how the budget is spent: forked worker processes
+                        (default; the IDL bridges) or threads
+  --threads-per-job THREADS_PER_JOB
+                        threads per partition job on average (default 2, 4
+                        before 2026-10-27). The pool gets workers / threads-
+                        per-job processes, never fewer than min(workers, 2 x
+                        partitions). A job expected to take long gets up to 4x
+                        as many and a light one 1
+  --gpu-share GPU_SHARE
+                        percentage of the search's trials each card reduces
+                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
+                        rest on the CPU workers, or of their injected draws
+                        under --gpu-place split. 'auto' (the default for a new
+                        run, where Linux shows a card and the module is there,
+                        else 0): start at 50 of the trials (12 of the draws
+                        under split) and re-balance every --gpu-adapt-every
+                        trials, so that a card's trials take as long as the
+                        CPU workers' (under split: from the job times, so that
+                        they finish together). A number, or one per card
+                        (12,8), stays as set. A run keeps its share, and each
+                        trial's, across resumes (card.json, the checkpoint)
+  --gpu-place {whole,split}
+                        where the share sends the search's trials. 'whole'
+                        (the default for a new run): each trial, clean
+                        reduction and all, to one card or to the CPU workers,
+                        by the hash of the trial's tag, so a trial never waits
+                        on the other device. 'split': each trial sends a card
+                        its share of its injected draws, lowest hash of the
+                        evaluation, the draw and the night first, and its
+                        clean reduction stays on the CPU, as runs started
+                        before 2026-11-29 do. A run keeps its placement across
+                        resumes (card.json, the checkpoint), and a change
+                        starts the automatic share again
+  --gpu-adapt-every GPU_ADAPT_EVERY
+                        trials between two re-balances of --gpu-share auto
+                        (default 25)
+  --gpu-workers GPU_WORKERS
+                        worker processes on each card, sharing it (default 3).
+                        At large bins one leaves the card idle while it
+                        prepares the next job
+  --gpu-device GPU_DEVICE
+                        the card the card workers use, as CUDA_VISIBLE_DEVICES
+                        takes it: an index in CUDA's order or a UUID (nvidia-
+                        smi -L). Several, as 0,1, or 'all' use every card
+                        named, each with its own workers and share. Default:
+                        what the run has been using (card.json), else
+                        CUDA_VISIBLE_DEVICES, which is then recorded, so a
+                        resume keeps the card
+  --weighting {equal,sqrt_texp}
+  --partition-combine {coverage,inverse_variance,scalar}
+                        how the partitions' images are combined
+                        (RunConfig.partition_combine). 'coverage' (the default
+                        for new runs) weights each partition at each pixel by
+                        the fraction of its residual frames with data there,
+                        so a partition's coverage edge draws no line and
+                        frames without NaN combine as before, but where a turn
+                        brings in a frame's corner. 'inverse_variance' weights
+                        it by its frames there over its noise per frame, which
+                        also weights partitions without NaN and can favor an
+                        over-subtracted one. 'scalar' takes one weight per
+                        partition, as runs made before 2026-11-28 do.
+                        --weighting multiplies in. A resumed run keeps its
+                        own, and rereduce, elect and rescore take it for their
+                        reductions
+  --fast                single-basis KLIP (angsep/anglemax not searched)
+  --klip-gram {target,zone}
+                        how the per-target KLIP forms each target's reference
+                        covariance. 'target' (default) works from its
+                        references' pixels and forms all modes. 'zone' reads
+                        it off one Gram matrix per zone and projects the
+                        target without forming the modes, the same KLIP to
+                        float64 rounding but not to the bit, and about twice
+                        as fast per target at small bins. A run keeps the mode
+                        it was started or last resumed with (its
+                        klip_gram.json) unless this is given
+  --no-library
+  --no-clean-subtract
+  --ladder-pair         two-source annulus: use the pre-2026-09-05 two-rung
+                        radial ladder instead of both sources at the annulus'
+                        area-weighted mid radius (only to reproduce older IDL
+                        runs)
+  --n-min-ref N_MIN_REF
+  --ref-frac REF_FRAC
+  --bin-min N           generic / ales: floor of the temporal bin, as a
+                        projection (MinBinGuard): a draw below it is evaluated
+                        at N frames per bin. Cost, not correctness: on a long
+                        sequence bin 1 costs tens of times more than bin 5
+                        (default 1 = no floor)
+  --bin-max N           generic / ales: top of the searched temporal-bin
+                        range, frames per bin (default: ales 30, generic
+                        nframes / 8). A winner sitting on it
+                        (distance_to_bounds bin = 0) wants it higher
+  --known RHO PA
+  --psflib DIR          near: the PSF library's directory (default
+                        ROOT/psflib), e.g. psflib_v2. Recorded in
+                        run_setup.json and kept on resume, extend and rereduce
+                        when not typed
+  --north {files,constant}
+                        near: each frame's true north at derotation and in the
+                        injection azimuth. files (a new run's default): each
+                        night's AB_truenorth_clean.txt, one number per frame,
+                        where there is one, else 36.5 deg. constant: 36.5 deg
+                        for every frame. Recorded in run_setup.json with each
+                        file's SHA-1. resume, extend and rereduce keep the
+                        run's own and refuse a recorded file that is gone or
+                        has changed. A run made before 2026-11-01 used 36.5
+  --cube-name NAME      near: the cube read in each night's directory (default
+                        AB_cube_skysub_cen_clean.fits, or AB_cube_crop150.fits
+                        where only that is there), e.g. a reduction's
+                        AB_cube_skysub_cen_clean_abline.fits. Recorded in the
+                        run's checkpoint, and kept on resume and extend when
+                        not typed
+  --drop-frames NIGHT:INDEX[,INDEX...]
+                        near: frames left out of a night at load, before the
+                        frame tags, the frame cut, binning and the injections
+                        see them: the night (n4 or 4), a colon and the frames'
+                        indices in the night's cube, counted from 0, e.g.
+                        n4:551. It may repeat, and 'none' drops nothing (on
+                        rereduce, in place of the run's list). Recorded in the
+                        run's checkpoint, and kept on resume and extend when
+                        not typed
+  --subtract-sources FILE
+                        point sources taken out of every frame once, at load:
+                        one per line, rho (arcsec), PA (deg) and contrast,
+                        each injected with the negative of its contrast by the
+                        injection code, so placement, true north, center, flux
+                        unit and throughput are a draw's. Every reduction sees
+                        the edited frames, the KLIP-FM model cube does not.
+                        Recorded in the run's checkpoint, and kept on resume
+                        and extend when not typed
+  --subtract-line FILE  a line through the star taken out of every frame once,
+                        at load, from a node file: 'pa', 'step' (px) and
+                        optional 'rho_max' lines, then |s| (arcsec) with the
+                        ridge's peak contrast on each half-line. The chain is
+                        a source every step px from the first node to rho_max
+                        (default the crop edge), each at a(s) step / L, with L
+                        the injection PSF's line integral; as --subtract-
+                        sources otherwise (klip-tpe fit-chain --line-nodes
+                        writes such a file)
+  --inject-sources FILE
+                        point sources added to every frame once, at load,
+                        after any subtraction: one per line, rho (arcsec), PA
+                        (deg) and contrast, by the code a draw's injection
+                        uses, e.g. planets put on a line to see what its
+                        subtraction does to them. Every reduction sees them,
+                        the KLIP-FM model cube does not. Recorded in the run's
+                        checkpoint, and kept on resume and extend when not
+                        typed
+  --metric {mawet,fmmf}
+                        detection metric: 'mawet' (default) filters with the
+                        injection PSF; 'fmmf' forward-models that PSF through
+                        each configuration's own subtraction and filters with
+                        the result (klip_tpe.fmmf)
+  --run-dir RUN_DIR     the run to reproduce, or 'last' (default) for the
+                        newest on record
+  --out OUT             the reproduction's run directory (default <run-
+                        dir>_reproduced)
+  --batch BATCH         trials in flight while reproducing, which changes no
+                        result (default: the run's last)
+  --display
+  --no-display
+  --display-every DISPLAY_EVERY
+  --pdf-every PDF_EVERY
+  --movie-every MOVIE_EVERY
+  --show [SHOW]
+  --aliens
+  --window-scale WINDOW_SCALE
+  --stitch-scale {radial,tile,one}
+                        how the stitched image cells are scaled (as for the
+                        run commands)
 
 generic cubes (--instrument generic / klip-tpe generic):
   --cube CUBE [CUBE ...]

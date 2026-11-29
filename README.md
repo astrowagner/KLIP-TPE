@@ -166,6 +166,7 @@ klip-tpe near     --instrument nomic --root <pyNOMIC workdir> --obj <name> [--gr
 klip-tpe near     --instrument ales --root <ALES products> --ales-target <name> [--ales-groups 20] [...] # ALES IFS
 klip-tpe resume   --run-dir <dir>|last  <same data arguments>                                        # continue
 klip-tpe extend   --run-dir <dir> --n-iter <new totals>                                              # more evaluations
+klip-tpe reproduce --run-dir <dir> [--out <dir>]  <same data arguments>                               # a run again, from its records
 klip-tpe plots    --run-dir <dir>                                                                    # figures
 klip-tpe render   --run-dir <dir> [--every N]                                                        # every panel, afterwards
 klip-tpe extract  --run-dir <dir> --rho <as> --pa <deg> --contrast <c>                               # a companion's fit
