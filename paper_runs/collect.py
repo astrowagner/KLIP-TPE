@@ -159,7 +159,7 @@ def build(which):
     # the search optimized (A2's first annulus re-measured at 8.2 a winner that validated 14.3).
     fpa, pmask = R.bp_disk(red) if which in ("A", "A2", "B", "B2") else ((), None)
     obj, samp = generic.default_config(red, known=[known], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=run_flatten(which))
+                                       flatten=run_flatten(which), declip_isolated=R.DECLIP_ISOLATED)
     return red, space, obj, samp
 
 

@@ -1091,7 +1091,7 @@ def make_guard(reducer: PartitionedReducer, n_min_ref: int = 10, ref_frac: float
 
 def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, known=(),
                    measured_kernel: bool = True, metric: str = "mawet", forbidden_pa=(),
-                   pixel_mask: Optional[np.ndarray] = None):
+                   pixel_mask: Optional[np.ndarray] = None, declip_isolated: bool = True):
     """Build the objective and the position sampler with the production metric settings.
 
     The two-source area-midpoint rule lives in ``RunConfig.pair_area_midpoint``, applied by the
@@ -1115,6 +1115,10 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
         Pixels kept out of the noise apertures, True to exclude, in the cropped frame's shape, such
         as :func:`klip_tpe.metrics.line_mask` for the A-B line.  Use it with ``forbidden_pa``, as
         :func:`klip_tpe.instruments.generic.default_config` explains.
+    declip_isolated : bool, default True
+        Whether the despike spares a pixel whose neighbors stand out with it, such as a core
+        (:func:`klip_tpe.metrics.declip`).  False despikes as the IDL predecessor does, as runs made
+        before 2026-11-29 did.
 
     Returns
     -------
@@ -1125,7 +1129,8 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
     """
     kfn = reducer.matched_filter_kernel if measured_kernel else None
     const = near_constants(getattr(reducer, "pxscale", None))       # the reducer's scale
-    kw = dict(pxscale=const["pxscale"], fwhm=const["fwhm_px"], kernel_fn=kfn, known=list(known))
+    kw = dict(pxscale=const["pxscale"], fwhm=const["fwhm_px"], kernel_fn=kfn, known=list(known),
+              declip_isolated=bool(declip_isolated))
     if pixel_mask is not None:
         kw["pixel_mask"] = np.asarray(pixel_mask, bool)
     if str(metric).lower() == "fmmf":

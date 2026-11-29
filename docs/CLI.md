@@ -57,6 +57,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--drop-frames NIGHT:INDEX[,INDEX...]]
                         [--subtract-sources FILE] [--subtract-line FILE]
                         [--inject-sources FILE] [--metric {mawet,fmmf}]
+                        [--declip-isolated | --no-declip-isolated]
                         [--run-dir RUN_DIR]
                         [--ann-edges ANN_EDGES [ANN_EDGES ...]]
                         [--ann-extra IN:OUT [IN:OUT ...]]
@@ -297,6 +298,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     output directory (default:
                         <root>/comb/opt/run_YYYYMMDD_HHMMSS, the IDL layout;
                         generic and ales: ./runs/run_...)
@@ -867,6 +877,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--cube-name NAME] [--drop-frames NIGHT:INDEX[,INDEX...]]
                      [--subtract-sources FILE] [--subtract-line FILE]
                      [--inject-sources FILE] [--metric {mawet,fmmf}]
+                     [--declip-isolated | --no-declip-isolated]
                      [--run-dir RUN_DIR]
                      [--ann-edges ANN_EDGES [ANN_EDGES ...]]
                      [--ann-extra IN:OUT [IN:OUT ...]]
@@ -1104,6 +1115,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     output directory (default:
                         <root>/comb/opt/run_YYYYMMDD_HHMMSS, the IDL layout;
                         generic and ales: ./runs/run_...)
@@ -1675,6 +1695,7 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
+                       [--declip-isolated | --no-declip-isolated]
                        [--run-dir RUN_DIR] [--batch BATCH] [--display]
                        [--no-display] [--display-every DISPLAY_EVERY]
                        [--pdf-every PDF_EVERY]
@@ -1867,6 +1888,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     run directory, or 'last' (default) for the newest
                         run_* under <root>/comb/opt
   --batch BATCH         change the trials in flight from here on: a number, or
@@ -2075,6 +2105,7 @@ usage: klip-tpe extend [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
+                       [--declip-isolated | --no-declip-isolated]
                        --run-dir RUN_DIR --n-iter N_ITER [N_ITER ...]
 
 options:
@@ -2261,6 +2292,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR
   --n-iter N_ITER [N_ITER ...]
                         new total evaluations per annulus
@@ -2458,6 +2498,7 @@ usage: klip-tpe reproduce [-h] [--instrument {near,nomic,generic,ales}]
                           [--drop-frames NIGHT:INDEX[,INDEX...]]
                           [--subtract-sources FILE] [--subtract-line FILE]
                           [--inject-sources FILE] [--metric {mawet,fmmf}]
+                          [--declip-isolated | --no-declip-isolated]
                           [--run-dir RUN_DIR] [--out OUT] [--batch BATCH]
                           [--display] [--no-display]
                           [--display-every DISPLAY_EVERY]
@@ -2651,6 +2692,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the run to reproduce, or 'last' (default) for the
                         newest on record
   --out OUT             the reproduction's run directory (default <run-
@@ -2863,6 +2913,7 @@ usage: klip-tpe fit-chain [-h] [--instrument {near,nomic,generic,ales}]
                           [--drop-frames NIGHT:INDEX[,INDEX...]]
                           [--subtract-sources FILE] [--subtract-line FILE]
                           [--inject-sources FILE] [--metric {mawet,fmmf}]
+                          [--declip-isolated | --no-declip-isolated]
                           [--run-dir RUN_DIR] [--chain FILE]
                           [--line-nodes FILE] [--per-night] [--line-pa PA]
                           [--halfwidth PX] [--rho-range RMIN RMAX]
@@ -3053,6 +3104,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the finished run (default: the newest on record)
   --chain FILE          one source per line: rho (arcsec), PA (deg), contrast
                         per unit node value, and a node label; a source shared
@@ -3274,6 +3334,7 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--drop-frames NIGHT:INDEX[,INDEX...]]
                          [--subtract-sources FILE] [--subtract-line FILE]
                          [--inject-sources FILE] [--metric {mawet,fmmf}]
+                         [--declip-isolated | --no-declip-isolated]
                          [--run-dir RUN_DIR] [--verify-sources FILE]
                          [--stitch-blend {mosaic,own,weighted}]
                          [--stitch-injections {all,own}] [--overlap-pads |
@@ -3468,6 +3529,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the finished run (default: the newest on record)
   --verify-sources FILE
                         the final verify's injections: one per line, rho
@@ -3730,6 +3800,7 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--drop-frames NIGHT:INDEX[,INDEX...]]
                         [--subtract-sources FILE] [--subtract-line FILE]
                         [--inject-sources FILE] [--metric {mawet,fmmf}]
+                        [--declip-isolated | --no-declip-isolated]
                         [--run-dir RUN_DIR] [--entrants-from [RUN ...]]
                         [--annuli ANNULI] [--draws DRAWS]
                         [--tiles {apart,together}] [--base-winners FILE]
@@ -3929,6 +4000,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the base run, whose stitch and winners the candidates
                         are scored in (default: the newest on record)
   --entrants-from [RUN ...]
@@ -4206,6 +4286,7 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--drop-frames NIGHT:INDEX[,INDEX...]]
                       [--subtract-sources FILE] [--subtract-line FILE]
                       [--inject-sources FILE] [--metric {mawet,fmmf}]
+                      [--declip-isolated | --no-declip-isolated]
                       [--run-dir RUN_DIR] [--entrants-from [RUN ...]]
                       [--out DIR] [--pa N] [--step FWHM] [--cover FWHM]
                       [--z Z] [--sweeps SWEEPS] [--finalists N]
@@ -4403,6 +4484,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the finished run (default: the newest on record)
   --entrants-from [RUN ...]
                         other finished runs of the same frames, annuli and
@@ -4674,6 +4764,7 @@ usage: klip-tpe extract [-h] [--instrument {near,nomic,generic,ales}]
                         [--drop-frames NIGHT:INDEX[,INDEX...]]
                         [--subtract-sources FILE] [--subtract-line FILE]
                         [--inject-sources FILE] [--metric {mawet,fmmf}]
+                        [--declip-isolated | --no-declip-isolated]
                         [--run-dir RUN_DIR] [--rho AS] [--pa DEG]
                         [--contrast CONTRAST] [--annulus N] [--config EVAL]
                         [--out DIR] [--label LABEL] [--box-rho AS]
@@ -4872,6 +4963,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR     the finished run (default: the newest on record)
   --rho AS              the companion's starting separation, in arcsec
                         (required but with --render)
@@ -5140,6 +5240,7 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
+                       [--declip-isolated | --no-declip-isolated]
                        --run-dir RUN_DIR [--every EVERY] [--pdf-every N]
                        [--annulus ANNULUS [ANNULUS ...]] [--dpi DPI]
                        [--out OUT] [--no-movie]
@@ -5329,6 +5430,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --run-dir RUN_DIR
   --every EVERY         every Nth evaluation of each annulus (its last is
                         always drawn)
@@ -5541,6 +5651,7 @@ usage: klip-tpe replay [-h] [--instrument {near,nomic,generic,ales}]
                        [--drop-frames NIGHT:INDEX[,INDEX...]]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
+                       [--declip-isolated | --no-declip-isolated]
                        --idl-log IDL_LOG [--run-dir RUN_DIR] [--n N]
                        [--repeat REPEAT] [--contrast CONTRAST]
                        [--ann-edges ANN_EDGES [ANN_EDGES ...]] [--k-max K_MAX]
@@ -5730,6 +5841,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --idl-log IDL_LOG
   --run-dir RUN_DIR
   --n N
@@ -5930,6 +6050,7 @@ usage: klip-tpe compare [-h] [--instrument {near,nomic,generic,ales}]
                         [--drop-frames NIGHT:INDEX[,INDEX...]]
                         [--subtract-sources FILE] [--subtract-line FILE]
                         [--inject-sources FILE] [--metric {mawet,fmmf}]
+                        [--declip-isolated | --no-declip-isolated]
                         --idl-run IDL_RUN --out OUT [--annulus ANNULUS]
                         [--ann-edges ANN_EDGES [ANN_EDGES ...]]
                         [--contrast CONTRAST] [--contrast-from-idl]
@@ -6124,6 +6245,15 @@ options:
                         injection PSF; 'fmmf' forward-models that PSF through
                         each configuration's own subtraction and filters with
                         the result (klip_tpe.fmmf)
+  --declip-isolated     the despike before the matched filter spares a pixel
+                        whose neighbors stand out with it, such as an
+                        undersampled core, and still replaces a hot pixel (the
+                        default for a new run). A command on a run takes the
+                        run's own rule, and resume, extend and reproduce
+                        refuse another
+  --no-declip-isolated  despike as the IDL predecessor does, as runs made
+                        before 2026-11-29 did (the default of compare, replay
+                        and --from-idl-setup)
   --idl-run IDL_RUN     IDL run directory (optimize_tpe_results.txt +
                         run_setup.txt)
   --out OUT             output directory (incremental: re-run to pick up new

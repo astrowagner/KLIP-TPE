@@ -126,7 +126,8 @@ def main(argv=None):
     # the metric's flattening as the stage pins it: on for the ground-based benches
     # (run_demos.FLATTEN_GROUND), off for the JWST ones
     flatten = R.FLATTEN_GROUND if B["target"] in ("betapic", "hd95086") else False
-    obj, samp = generic.default_config(red, known=known, forbidden_pa=fpa, pixel_mask=pmask, flatten=flatten)
+    obj, samp = generic.default_config(red, known=known, forbidden_pa=fpa, pixel_mask=pmask, flatten=flatten,
+                                       declip_isolated=R.DECLIP_ISOLATED)
     cfg = RunConfig(ann_edges=edges, n_iter=1, n_init=1, seed=a.seed, search_mode="tpe",
                     n_sources=B["n_sources"], validation=ValidationConfig(n_top=1, n_valid=1),
                     calibration=CalibrationConfig(forced=(list(a.forced) if a.forced else [0.0] * nann)),

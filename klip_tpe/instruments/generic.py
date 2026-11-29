@@ -624,7 +624,7 @@ def make_guard(reducer: PartitionedReducer, n_min_ref: int = 10, ref_frac: float
 
 def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, known=(),
                    metric: str = "mawet", forbidden_pa=(), disk_mask=None, disk_mask_clear_fwhm: float = 0.0,
-                   **metric_kw):
+                   declip_isolated: bool = True, **metric_kw):
     """Build the detection objective and the position sampler.
 
     Parameters
@@ -652,6 +652,11 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
         becomes the sampler's ``forbidden_mask``, both halves for a disk of any shape.
     disk_mask_clear_fwhm : float, default 0.0
         Margin kept clear around the disk mask for the injections, in FWHM.
+    declip_isolated : bool, default True
+        Whether the despike spares a pixel whose neighbors stand out with it, such as a core
+        (:func:`klip_tpe.metrics.declip`).  False despikes as the IDL predecessor does, as runs made
+        before 2026-11-29 did.  It does nothing, and is recorded as False, without a despike
+        (``declip_nsig=None``).
     metric_kw : dict
         More keywords for the metric, such as ``pixel_mask``.
 
@@ -675,8 +680,11 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
         if pm is not None and np.shape(pm) != dm.shape:
             raise ValueError(f"pixel_mask {np.shape(pm)} and disk_mask {dm.shape} differ in shape")
         metric_kw["pixel_mask"] = dm if pm is None else (np.asarray(pm, bool) | dm)
+    # a user's note of 2026-11-28 (FLIP): at 2.3 px per FWHM the IDL predecessor's despike took part of
+    # HIP 65426 b's core, and the isolated rule came within 2.0 in S/N of no despike on every image
+    isolated = bool(declip_isolated) and metric_kw.get("declip_nsig", 6.0) is not None
     kw = dict(pxscale=reducer.pxscale, fwhm=reducer.fwhm, kernel_fn=reducer.matched_filter_kernel,
-              known=list(known), **metric_kw)
+              known=list(known), declip_isolated=isolated, **metric_kw)
     if kind in ("fmmf", "fm", "forward"):
         from ..fmmf import FMMFSNR
         m = FMMFSNR(**kw)

@@ -2235,6 +2235,34 @@ class Runner:
         if isinstance(self.reducer, PartitionedReducer):
             self.reducer.card_place_run = self._card_place()
 
+    def _despike_sync(self, run_dir: Optional[str] = None) -> None:
+        """Give the objective's metric the despike rule a run was made with, as its ``run_setup.json`` says.
+
+        The instruments' builders spare a core (``declip_isolated``, :func:`klip_tpe.metrics.declip`) by
+        default since 2026-11-29.  A run's record says ``declip_isolated`` only when it is on, so a run whose
+        record lacks it despikes as the IDL predecessor does, whether made before then or with the rule
+        off.  A resumed or reproduced run keeps its own rule whatever its objective was built with, since one
+        search would otherwise mix two.
+
+        Parameters
+        ----------
+        run_dir : str or None, default None
+            The run whose record to follow, None for this runner's own.
+        """
+        try:
+            with open(os.path.join(run_dir or self.run_dir, "run_setup.json")) as f:
+                rec = (json.load(f).get("objective") or {}).get("metric")
+        except (OSError, ValueError, AttributeError):
+            return
+        m = getattr(self.objective, "metric", None)
+        if not isinstance(rec, dict) or m is None or not hasattr(m, "declip_isolated"):
+            return
+        want = bool(rec.get("declip_isolated", False))
+        if bool(m.declip_isolated) != want:
+            m.declip_isolated = want
+            self.log(f"  the despike {'spares a core (declip_isolated)' if want else 'follows the IDL predecessor'}, "
+                     f"as the run's run_setup.json records, whatever the objective was built with")
+
     def _card_trial_where(self, tag: str, shares: Optional[Sequence[float]]) -> Optional[int]:
         """Return where a whole trial goes, a card or the CPU workers, None when the trials are split.
 
@@ -5548,6 +5576,7 @@ class Runner:
                 callbacks=callbacks, resume="never")
         r._repro = plan
         r._repro_place = st.get("card_place") or "split"
+        r._despike_sync(src_dir)
         log(f"reproduction of {src_dir} into {out_dir}: {sum(len(sg) for v in plan.segments.values() for sg in v)} "
             f"records of {len(plan.segments)} annuli, {cfg.batch} trials in flight")
         return r
@@ -9026,6 +9055,7 @@ class Runner:
                     self._ann_histories[ia] = h
         self._resumed = True
         self._card_place_sync()
+        self._despike_sync()
         self.log(f"resumed {self.run_dir}: annulus {self.ia + 1}, "
                  f"{0 if self.history is None else len(self.history)} evaluations, "
                  f"contrast {self.contrast:.3e}")

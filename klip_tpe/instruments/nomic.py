@@ -750,7 +750,7 @@ def make_guard(reducer: PartitionedReducer, n_min_ref: int = 10, ref_frac: float
 
 
 def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, known=(),
-                   metric: str = "mawet"):
+                   metric: str = "mawet", declip_isolated: bool = True):
     """Build the objective, the matched-filter Mawet S/N with the Airy kernel, and the position sampler.
 
     Parameters
@@ -763,6 +763,10 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
         Real companions, as ``(rho_arcsec, pa_deg)``.
     metric : {"mawet", "fmmf"}, default "mawet"
         The metric.  "fmmf" forward-models the kernel through each subtraction.
+    declip_isolated : bool, default True
+        Whether the despike spares a pixel whose neighbors stand out with it, such as a core
+        (:func:`klip_tpe.metrics.declip`).  False despikes as the IDL predecessor does, as runs made
+        before 2026-11-29 did.
 
     Returns
     -------
@@ -772,7 +776,7 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
         The sampler of injection positions.
     """
     kw = dict(pxscale=reducer.pxscale, fwhm=reducer.fwhm, kernel_fn=reducer.matched_filter_kernel,
-              known=list(known))
+              known=list(known), declip_isolated=bool(declip_isolated))
     if str(metric).lower() == "fmmf":
         from ..fmmf import FMMFSNR
         metric = FMMFSNR(**kw)

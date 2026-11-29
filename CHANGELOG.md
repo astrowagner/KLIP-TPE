@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (new runs despike sparing a core)
+
+- **New runs despike sparing a core** (`declip_isolated`, `klip_tpe.metrics.declip`): the instruments'
+  builders (`generic`, `near`, `nomic` and `ales.default_config`) and the run commands take it by
+  default, and `--no-declip-isolated` (`default_config(declip_isolated=False)`) despikes as the IDL
+  predecessor does.  A user's note of 2026-11-28 (FLIP's rerun of tutorial 03's searches) found the
+  rule within 2.0 in S/N of no despike on all 27 distinct winner images scored, where the IDL rule read
+  HIP 65426 b 1.12 to 1.89 times lower at NIRCam's 2.3 px per FWHM.  At NEAR's 6 px per FWHM no core
+  passes the threshold, so the rule changes almost nothing there.  Without a despike
+  (`declip_nsig=None`, the ALES default) the rule is recorded as off.
+- **A run keeps the rule it was made with.**  `run_setup.json` records `declip_isolated` only when it is
+  on, and a resumed or reproduced run takes the rule its record gives, whatever its objective was built
+  with (`Runner._despike_sync`).  `resume`, `extend`, `reproduce` and a run command on a check-pointed
+  directory refuse another (`cli._despike_for_run`), and the commands that only read a run take its
+  rule unless one is typed.
+- `compare`, `replay` and `--from-idl-setup` keep the IDL predecessor's despike, and so does a
+  `MawetPeakSNR` or `FMMFSNR` built directly, so a record without the key means that rule.  The paper's
+  stages pin it (`paper_runs/run_demos.py`, `DECLIP_ISOLATED`), and so do the scripts that rebuild them.
+- Docs: RUNNING.md, TUTORIALS.md (the stored outputs predate the change), CLI.md.  Tests:
+  `tests/test_despike_default.py`.
+
 ## Unreleased — 2026-11-29 (a step PDF every 200 evaluations whatever the run's pace)
 
 - **The step PDF every `--pdf-force-every` evaluations, 200 by default, is drawn even while another panel

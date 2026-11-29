@@ -689,7 +689,7 @@ def _rebuild(inst: str, setup: dict, a, log, full_setup: Optional[dict] = None) 
         red = R.hip65426_objects(engine=a.backend)
         space = generic.make_space(red, k_klip_max=18, search_angles=False)
         space.project = generic.make_guard(red, k_max=18, n_min_ref=4)
-        obj, samp = generic.default_config(red, known=[R.HIP])
+        obj, samp = generic.default_config(red, known=[R.HIP], declip_isolated=R.DECLIP_ISOLATED)
         ann = [float(v) for v in setup["ann_edges"]]
         return dict(red=red, ann=ann, obj=obj, samp=samp, px=float(red.pxscale), space=space,
                     planet=tuple(R.HIP), carter=False)

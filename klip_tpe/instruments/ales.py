@@ -1264,9 +1264,10 @@ def default_config(reducer: PartitionedReducer, clean_subtract: bool = True, kno
     """Build the Mawet objective with the representative group's FWHM and matched filter, and the sampler.
 
     It is :func:`~klip_tpe.instruments.generic.default_config` with the metric's despiking off
-    (``declip_nsig=None``, which ``metric_kw`` may set back).  ALES samples the PSF at 2.1 to 3.0
-    spaxels per FWHM, and a point source's peak stands far enough above its neighbors that the
-    despiking would cut a companion's peak and its S/N.
+    (``declip_nsig=None``, which ``metric_kw`` may set back, sparing a core unless
+    ``declip_isolated=False``).  ALES samples the PSF at 2.1 to 3.0 spaxels per FWHM, and a point
+    source's peak stands far enough above its neighbors that the IDL predecessor's despiking would cut a
+    companion's peak and its S/N.
 
     Parameters
     ----------

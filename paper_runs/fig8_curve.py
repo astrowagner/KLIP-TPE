@@ -91,15 +91,16 @@ def build(R, generic, stage):
         guard = generic.make_guard(red, k_max=30)
         fpa, pmask = R.bp_disk(red)
         obj, samp = generic.default_config(red, known=[R.BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                           flatten=R.FLATTEN_GROUND)
+                                           flatten=R.FLATTEN_GROUND, declip_isolated=R.DECLIP_ISOLATED)
     elif stage == "C":
         red = R.hd95086_objects()
         guard = generic.make_guard(red, k_max=30)
-        obj, samp = generic.default_config(red, known=[R.HD], flatten=R.FLATTEN_GROUND)
+        obj, samp = generic.default_config(red, known=[R.HD], flatten=R.FLATTEN_GROUND,
+                                           declip_isolated=R.DECLIP_ISOLATED)
     elif stage == "D2":
         red = R.hip65426_objects(engine="pyklip")
         guard = generic.make_guard(red, k_max=18, n_min_ref=4)
-        obj, samp = generic.default_config(red, known=[R.HIP], flatten=False)
+        obj, samp = generic.default_config(red, known=[R.HIP], flatten=False, declip_isolated=R.DECLIP_ISOLATED)
     else:
         raise SystemExit(f"unknown stage {stage!r}: one of {', '.join(STAGES)}")
     return red, obj, samp, guard

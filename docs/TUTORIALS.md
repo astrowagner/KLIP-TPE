@@ -4,7 +4,9 @@ The tutorials are Jupyter notebooks in `tutorials/`. Each one is written as
 `tutorials/NN_name.py`, with `# %%` cell markers, and `python tutorials/_build_notebooks.py`
 turns the scripts into `.ipynb` files (`--execute` also runs them and stores the outputs).
 Tutorials 1 to 7 are stored with their outputs, so they read as documents without running
-anything. Notebooks 1, 2, 4 and 7 run on data the package downloads itself. Notebooks 3, 5 and 6 need
+anything.  The outputs were made before 2026-11-29, when new runs despiked as the IDL predecessor
+does.  A notebook run again spares an undersampled core (`declip_isolated`, docs/RUNNING.md), so its
+S/N differ, most at NIRCam's and MIRI's sampling. Notebooks 1, 2, 4 and 7 run on data the package downloads itself. Notebooks 3, 5 and 6 need
 JWST data from MAST and the STPSF model of the coronagraph.
 
 | # | Notebook | Data | What it covers |

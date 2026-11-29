@@ -651,8 +651,20 @@ residual the rule can raise a source's S/N instead, since there it takes noise t
   wings in, at the cost of ring samples, and the sidelobe rule (`--sidelobes`) leaves out the arc
   where ADI or a second roll puts a source's negative copies.
 
-Both default to the IDL predecessor's behavior, so the existing runs and the paper's reproduce, and
-a run records either only when it is set.
+`declip_isolated` is on in new runs since 2026-11-29.  The instruments' builders (`generic`, `near`,
+`nomic` and `ales.default_config`) and the run commands take it, and `--no-declip-isolated` turns it
+off.  FLIP's rerun of tutorial 03's searches (a user's note of 2026-11-28) found it within 2.0 in S/N
+of no despike on all 27 distinct winner images scored, where the IDL rule read HIP 65426 b 1.12 to
+1.89 times lower.  A run keeps the rule it was made with.  `run_setup.json` records
+`declip_isolated` only when it is on, and a resumed or reproduced run takes the rule its record
+gives, whatever its objective was built with (`Runner._despike_sync`).  `resume`, `extend`,
+`reproduce` and a run command on a check-pointed directory refuse another, and the commands that
+only read a run take its rule unless one is typed.  `compare`, `replay` and `--from-idl-setup`
+despike as the IDL predecessor does, and so does a `MawetPeakSNR` built directly, so a record
+without the key means that rule.  The paper's stages pin the IDL rule
+(`paper_runs/run_demos.py`, `DECLIP_ISOLATED`), so they score as their numbers did.
+
+`noise_image` stays `"own"` by default, the IDL predecessor's, and a run records it only when set.
 
 ### The card (`--gpu-share`, `--gpu-place`, `--gpu-adapt-every`, `--gpu-workers`, `--gpu-device`)
 

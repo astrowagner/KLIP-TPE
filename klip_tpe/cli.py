@@ -67,6 +67,7 @@ def _near_objects(a, log=print):
         # before the reducer and its workers: a new run records it, a resume takes its own
         from .klip import set_rotation_backend
         set_rotation_backend(a.rotate)
+    _despike_for_run(a)
     if getattr(a, "instrument", "near") == "nomic":
         return _nomic_objects(a, log)
     if getattr(a, "instrument", "near") == "generic":
@@ -101,7 +102,8 @@ def _near_objects(a, log=print):
     objective, sampler = near.default_config(red, clean_subtract=not a.no_clean_subtract,
                                              metric=getattr(a, "metric", "mawet"),
                                              known=[tuple(k) for k in (a.known or [])],
-                                             forbidden_pa=_forbidden(a), pixel_mask=_line_mask(red, a, log))
+                                             forbidden_pa=_forbidden(a), pixel_mask=_line_mask(red, a, log),
+                                             declip_isolated=_despike(a))
     guard = near.make_guard(red, n_min_ref=a.n_min_ref, ref_frac=a.ref_frac) if not a.fast else None
     red.start_workers()                    # logs the worker budget and the pool kind it got
     thr = None
@@ -623,6 +625,88 @@ def _idl_constants(a) -> None:
     if "north" not in given:
         a.north = "constant"
     print(f"  the IDL's constants: --pxscale {a.pxscale:g}, --north {a.north if isinstance(a.north, str) else 'as given'}")
+
+
+def _recorded_despike(run_dir) -> Optional[bool]:
+    """Return the despike rule a run was made with, from its ``run_setup.json``.
+
+    Parameters
+    ----------
+    run_dir : str or None
+        The run directory.
+
+    Returns
+    -------
+    isolated : bool or None
+        Whether the run's metric spares a core (``declip_isolated``, recorded only when on), None
+        without a readable record of the run's metric.
+    """
+    import json
+    path = os.path.join(str(run_dir), "run_setup.json") if run_dir else None
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path) as f:
+            metric = (json.load(f).get("objective") or {}).get("metric")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return bool(metric.get("declip_isolated", False)) if isinstance(metric, dict) else None
+
+
+def _despike(a) -> bool:
+    """Return the despike rule :func:`_despike_for_run` settled, True for a namespace it never saw.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed command line.
+
+    Returns
+    -------
+    isolated : bool
+        Whether the metric spares a core.
+    """
+    v = getattr(a, "declip_isolated", None)
+    return True if v is None else bool(v)
+
+
+def _despike_for_run(a) -> None:
+    """Settle ``--declip-isolated`` for a command.
+
+    A new run spares a core unless ``--no-declip-isolated`` is typed, the default since a user's note of
+    2026-11-28 (FLIP), and ``compare``, ``replay`` and ``--from-idl-setup`` despike as the IDL predecessor
+    does unless ``--declip-isolated`` is typed.  A command on a run takes the run's own rule where none is
+    typed.  ``resume``, ``extend``, ``reproduce`` and a run command on a check-pointed directory go on with
+    the run's search, so they refuse a typed rule that differs.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed command line, changed in place.
+
+    Raises
+    ------
+    SystemExit
+        If a command that goes on with a run's search is given another despike rule than the run's.
+    """
+    typed = getattr(a, "declip_isolated", None)
+    func = getattr(a, "func", None)
+    run_dir = getattr(a, "run_dir", None)
+    rec = _recorded_despike(run_dir)
+    if func is cmd_near:
+        from .runner import checkpoint_candidates
+        if not (run_dir and checkpoint_candidates(run_dir)):
+            rec = None                     # a new run, whatever an earlier start left in the directory
+    if rec is not None:
+        goes_on = func in (cmd_resume, cmd_extend, cmd_reproduce, cmd_near)
+        if goes_on and typed is not None and bool(typed) != rec:
+            ours = "--declip-isolated" if rec else "--no-declip-isolated"
+            raise SystemExit(f"{os.path.basename(os.path.abspath(str(run_dir)))} despikes with {ours} "
+                             f"(run_setup.json), and its search goes on with that rule. A new run takes another")
+        a.declip_isolated = rec if typed is None else bool(typed)
+        return
+    idl = func in (cmd_compare, cmd_replay) or bool(getattr(a, "from_idl_setup", None))
+    a.declip_isolated = (not idl) if typed is None else bool(typed)
 
 
 def _data_edits_for_run(a) -> None:
@@ -1428,6 +1512,7 @@ def _generic_objects(a, log=print):
     objective, sampler = generic.default_config(red, clean_subtract=not a.no_clean_subtract,
                                                 known=[tuple(k) for k in (a.known or [])],
                                                 metric=getattr(a, "metric", "mawet"), forbidden_pa=_forbidden(a),
+                                                declip_isolated=_despike(a),
                                                 **({} if pm is None else {"pixel_mask": pm}))
     guard = generic.make_guard(red, n_min_ref=a.n_min_ref, ref_frac=a.ref_frac,
                                bin_min=getattr(a, "bin_min", 1) or 1) if not a.fast else None
@@ -1516,7 +1601,8 @@ def _nomic_objects(a, log=print):
     _set_klip_gram(red, a, log)
     objective, sampler = nomic.default_config(red, clean_subtract=not a.no_clean_subtract,
                                               metric=getattr(a, "metric", "mawet"),
-                                              known=[tuple(k) for k in (a.known or [])])
+                                              known=[tuple(k) for k in (a.known or [])],
+                                              declip_isolated=_despike(a))
     guard = nomic.make_guard(red, n_min_ref=a.n_min_ref, ref_frac=a.ref_frac) if not a.fast else None
     return red, objective, sampler, guard, None
 
@@ -1607,6 +1693,7 @@ def _ales_objects(a, log=print):
                                              known=[tuple(k) for k in (a.known or [])],
                                              forbidden_pa=_forbidden(a),
                                              metric=getattr(a, "metric", "mawet"),
+                                             declip_isolated=_despike(a),
                                              **({} if pm is None else {"pixel_mask": pm}))
     guard = None
     if not a.fast:
@@ -1858,6 +1945,15 @@ def _add_near_args(p):
                    help="detection metric: 'mawet' (default) filters with the injection PSF; "
                         "'fmmf' forward-models that PSF through each configuration's own subtraction "
                         "and filters with the result (klip_tpe.fmmf)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--declip-isolated", dest="declip_isolated", action="store_true", default=None,
+                   help="the despike before the matched filter spares a pixel whose neighbors stand out with it, "
+                        "such as an undersampled core, and still replaces a hot pixel (the default for a new run). "
+                        "A command on a run takes the run's own rule, and resume, extend and reproduce refuse "
+                        "another")
+    g.add_argument("--no-declip-isolated", dest="declip_isolated", action="store_false", default=None,
+                   help="despike as the IDL predecessor does, as runs made before 2026-11-29 did (the default "
+                        "of compare, replay and --from-idl-setup)")
 
 
 def _protocol_args(p):

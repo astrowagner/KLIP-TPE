@@ -46,6 +46,12 @@ from klip_tpe.reducer import Dataset
 #: and pin False.
 FLATTEN_GROUND = True
 
+#: Every stage of the paper was made while the instruments' builders despiked as the IDL predecessor
+#: does.  On 2026-11-29 klip-tpe turned the builders' default to the despike that spares a core
+#: (``declip_isolated``).  Pinned here, so a stage re-run today scores on the metric its paper numbers
+#: used.
+DECLIP_ISOLATED = False
+
 #: figures, which read this same OUT: this folder, or ``$RUNS_DIR`` when it is set
 #: (rerun_paper.sh and long_run.sh read it too).  Point it outside a synced folder:
 #: Dropbox cannot keep up with a fast search's rewrites and files "conflicted copies" of
@@ -195,7 +201,7 @@ def run_A():
     space.project = generic.make_guard(red, k_max=30)
     fpa, pmask = bp_disk(red)
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=FLATTEN_GROUND)
+                                       flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([400, 300, 300], [80, 60, 60])
     cfg = RunConfig(ann_edges=[8, 16, 26, 40], n_iter=n_iter, n_init=n_init, seed=11,
                     validation=ValidationConfig(n_top=3, n_valid=5), n_sources=3,
@@ -216,7 +222,7 @@ def run_A2():
     space.project = generic.make_guard(red, k_max=30)
     fpa, pmask = bp_disk(red)
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=FLATTEN_GROUND)
+                                       flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([400, 300, 300], [80, 60, 60])
     cfg = RunConfig(ann_edges=[6, 12, 24, 40], n_iter=n_iter, n_init=n_init, seed=11,
                     validation=ValidationConfig(n_top=3, n_valid=5), n_sources=3,
@@ -236,7 +242,7 @@ def run_B():
     space.project = generic.make_guard(red, k_max=12, n_min_ref=5)
     fpa, pmask = bp_disk(red)
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=FLATTEN_GROUND)
+                                       flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget(400, 80)
     cfg = RunConfig(ann_edges=[8, 22], n_iter=n_iter, n_init=n_init, seed=12, n_sources=3,
                     validation=ValidationConfig(n_top=3, n_valid=5),
@@ -273,7 +279,8 @@ def run_C():
     red = hd95086_objects()
     space = generic.make_space(red, k_klip_max=30)
     space.project = generic.make_guard(red, k_max=30)
-    obj, samp = generic.default_config(red, known=[HD], flatten=FLATTEN_GROUND)
+    obj, samp = generic.default_config(red, known=[HD], flatten=FLATTEN_GROUND,
+                                       declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([350, 300], [70, 60])
     cfg = RunConfig(ann_edges=[20, 45, 75], n_iter=n_iter, n_init=n_init, seed=13, n_sources=3,
                     validation=ValidationConfig(n_top=3, n_valid=5),
@@ -407,7 +414,7 @@ def hip65426b_negfc(refit=False):
     red = hip65426_objects(engine="pyklip")
     space = generic.make_space(red, k_klip_max=18, search_angles=False)
     space.project = generic.make_guard(red, k_max=18, n_min_ref=4)
-    obj, samp = generic.default_config(red, known=[HIP], flatten=False)
+    obj, samp = generic.default_config(red, known=[HIP], flatten=False, declip_isolated=DECLIP_ISOLATED)
     cfg = RunConfig(ann_edges=[6, 20, 45], n_iter=1, n_init=1, seed=14, n_sources=2, defaults={"k_klip": 10},
                     validation=ValidationConfig(n_top=1, n_valid=1), save_fits=False, save_eval_images=False,
                     write_setup_files=False, fm_curve=False)
@@ -454,7 +461,7 @@ def run_D(engine="pyklip", subtract=False):
     # nkeep_psfref on the built-in engine.
     space = generic.make_space(red, k_klip_max=18, search_angles=False)
     space.project = generic.make_guard(red, k_max=18, n_min_ref=4)
-    obj, samp = generic.default_config(red, known=[HIP], flatten=False)
+    obj, samp = generic.default_config(red, known=[HIP], flatten=False, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([200, 150], [40, 30])
     # 2, not 4: NIRCam's coronagraphic field is small enough that four sources at one
     # contrast perturb the KLIP basis each other sees.  The Mawet ring still holds 9 clean
@@ -481,7 +488,7 @@ def run_E():
     red = generic.make_reducer(dsets, star_flux=sf, max_workers=workers(), log=lambda s: None, **inst)
     fpa, pmask = bp_disk(red)
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=FLATTEN_GROUND)
+                                       flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
 
     def make_runner(mode, seed, run_dir):
         space = generic.make_space(red, k_klip_max=30)
@@ -507,7 +514,7 @@ def run_F():
                                partition_label="group", **inst)
     fpa, pmask = bp_disk(red)
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
-                                       flatten=FLATTEN_GROUND)
+                                       flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
 
     def make_runner(mode, seed, run_dir):
         space = generic.make_space(red, k_klip_max=12, max_drop=2)
@@ -585,6 +592,7 @@ def _bench_hi(tag, groups, modes, k_max, max_drop, defaults, forced, ann_edges, 
     kn = list(known if known is not None else [BP])
     fpa, pmask = bp_disk(red) if kn == [BP] else ((), None)     # only beta Pic has the disk
     obj, samp = generic.default_config(red, known=kn, forbidden_pa=fpa, pixel_mask=pmask,
+                                       declip_isolated=DECLIP_ISOLATED,
                                        **({} if flatten is None else {"flatten": flatten}))
 
     def make_runner(mode, seed, run_dir):
