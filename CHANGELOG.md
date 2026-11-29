@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (the slow CI job prints where a stalled test waits)
+
+- CI's slow job runs pytest with `-o faulthandler_timeout=600`, so a test that runs past 10 minutes prints
+  every thread's traceback in the job's log.  The job stalled until its 90-minute limit on 2026-11-27 and
+  2026-11-28, as it had four times before, and each time the log said nothing of where.  A test that is
+  only slow prints the tracebacks once and goes on.  No package changes.
+
 ## Unreleased — 2026-11-29 (a run reproduced from its records)
 
 - **`klip-tpe reproduce --run-dir RUN`** (`Runner.reproduce`, `klip_tpe.reproduce.RecordedRun`) reproduces a
