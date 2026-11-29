@@ -21,7 +21,7 @@ from .klip import arcdist_deg, bin_angles, frame_selection_mask
 from .space import SearchSpace
 
 __all__ = ["ref_fraction", "max_feasible_angsep", "min_feasible_anglemax", "ReferenceCountGuard",
-           "FrameSelectionGuard", "MinBinGuard", "compose", "ReferenceLibraryGuard"]
+           "FrameSelectionGuard", "MinBinGuard", "compose", "ReferenceLibraryGuard", "fold_highpass", "fold_k_klip"]
 
 
 def ref_fraction(bangles: np.ndarray, angsep: float, anglemax: float, arcdist: float, nminref: int) -> float:
@@ -518,3 +518,107 @@ def compose(*projections):
     _f.describe = lambda: {"name": "compose", "steps": [getattr(p, "describe", lambda: str(p))() for p in ps]}
     _f.steps = ps
     return _f
+
+
+def fold_highpass(x: np.ndarray, space: SearchSpace) -> np.ndarray:
+    """Record each high-pass width at the one width of those that give its image.
+
+    The boxcar of :func:`klip_tpe.klip.highpass` is raised by one when its width is even, and a width of 1 or
+    less filters nothing, so 0 and 1 give one image, and so do each even width and the odd width above it.
+    A width of 1 or less goes to the least such width in the range, and an even width to the odd one above
+    it, or stays where that one is past the range.
+
+    Parameters
+    ----------
+    x : ndarray, shape (ndim,)
+        The point, in the space's coordinates, sanitized.
+    space : SearchSpace
+        The space.  Its ``filter`` dimensions that take whole values without a grid are folded.
+
+    Returns
+    -------
+    x : ndarray, shape (ndim,)
+        The point folded, a copy.
+
+    Notes
+    -----
+    A user's note of 2026-11-28 (FLIP's rerun of tutorial 03's searches) found the PSF-filter search's 16
+    winners to be 9 distinct images, filters 0 and 1 giving one and 4 and 5 another, so the search spent
+    evaluations telling such pairs apart.
+    """
+    x = np.asarray(x, float).copy()
+    for i, p in enumerate(space.params):
+        if (p.base != "filter" and p.name != "filter") or p.kind != "int" or p.grid is not None:
+            continue
+        w = int(round(float(x[i])))
+        if w <= 1:
+            w = int(max(p.lo, 0))
+        elif w % 2 == 0 and w + 1 <= p.hi:
+            w += 1
+        x[i] = float(w)
+    return x
+
+
+def fold_k_klip(x: np.ndarray, space: SearchSpace, pool_fn: Callable[[Any, Dict[str, Any], float], Optional[int]],
+                zone: Optional[Sequence[float]] = None) -> np.ndarray:
+    """Record ``k_klip`` within the references a configuration leaves, past which it reduces as that many do.
+
+    KLIP clips ``k_klip`` to the references a target has, in this package's engine and in pyKLIP alike, so
+    every ``k_klip`` past the most references any target can have gives one image.  Such a ``k_klip`` goes to
+    that number, or on a grid to the first grid value at or above it, which then stands for all of them.
+
+    Parameters
+    ----------
+    x : ndarray, shape (ndim,)
+        The point, in the space's coordinates, sanitized.
+    space : SearchSpace
+        The space.
+    pool_fn : callable
+        ``pool_fn(partition, params, outrad)``, the most references any of the partition's targets can have
+        under the parameters, None where it is not known
+        (:meth:`klip_tpe.reducer.PartitionedReducer.reference_pool`).
+    zone : sequence of 2 floats or None, default None
+        The annulus' inner and outer radii, in pixels.  None takes ``outrad`` from the configuration.
+
+    Returns
+    -------
+    x : ndarray, shape (ndim,)
+        The point folded, a copy.
+
+    Notes
+    -----
+    A user's note of 2026-11-28 (FLIP) found every ``k_klip`` from 2 up giving one image in tutorial 03's ADI,
+    since the basis holds only the other roll's two frames.  A global ``k_klip`` over several partitions folds
+    only past the largest of the selected partitions' numbers, and not at all when one of them is not known.
+    """
+    dims = [i for i, p in enumerate(space.params) if p.base == "k_klip" or p.name == "k_klip"]
+    if not dims:
+        return np.asarray(x, float)
+    x = np.asarray(x, float).copy()
+    cfg = space.decode(x)
+    outrad = float(zone[1]) if zone is not None else float(cfg.params.get("outrad", 70.0))
+    parts = list(space.partitions) or [None]
+    pools: Dict[Any, Optional[int]] = {}
+    for pid in parts:
+        try:
+            v = pool_fn(pid, cfg.params_for(pid) if pid is not None else dict(cfg.params), outrad)
+        except Exception:
+            v = None
+        pools[pid] = None if v is None else int(v)
+    chosen = [pid for pid in parts if pid is None or not cfg.selected or pid in cfg.selected]
+    for i in dims:
+        p = space.params[i]
+        if p.partition is not None:
+            pool = pools.get(p.partition)
+        else:
+            vals = [pools[pid] for pid in chosen]
+            pool = None if not vals or any(v is None for v in vals) else max(vals)
+        if pool is None:
+            continue
+        top = float(min(max(pool, 1), p.hi))
+        grid = getattr(p, "grid", None)
+        if grid is not None and len(grid):
+            above = [float(g) for g in grid if float(g) >= top]
+            top = min(above) if above else float(p.hi)
+        x[i] = float(np.clip(x[i], p.lo, max(top, p.lo)))
+    return x

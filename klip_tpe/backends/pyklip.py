@@ -395,6 +395,45 @@ class PyKLIPReducer(KLIPReducer):
         self._native_lib = {"n_alt": n_alt, "n_ref": n_ref, "modes": list(ok),
                             "default_mode": str(default_mode)}
 
+    def reference_pool(self, params: Dict[str, Any], outrad: float) -> Optional[int]:
+        """Return the most references any target can have under a configuration, None where it is not known.
+
+        pyKLIP picks references with ``moves >= movement``, so the frames at a target's own angle are never among
+        them, and clips ``numbasis`` to the references it keeps, ``maxnumbasis`` of them (``max(numbasis)``
+        unless searched).  ADI counts the bins at another angle than the target's, the most of any target, RDI
+        the reference star's frames, and ADI+RDI both.  ``angsep`` and ``anglemax`` only take references away.
+        A frame cut can move the bins' angles, so where one is possible and a bin holds several frames, ADI
+        counts every other bin.
+
+        Parameters
+        ----------
+        params : dict
+            The configuration's parameters for this partition, the reducer's defaults filling the rest.
+        outrad : float
+            The annulus' outer radius, in pixels, which sets the bins' span of angle.
+
+        Returns
+        -------
+        pool : int or None
+            The number.
+        """
+        p = dict(self.defaults)
+        p.update(params or {})
+        n_ref = 0 if self.data.ref_cube is None else int(np.asarray(self.data.ref_cube).shape[0])
+        mode = str(p.get("mode", "ADI")).upper()
+        if "RDI" in mode and n_ref == 0:
+            mode = "ADI"                                  # as _subtract falls back
+        bang = self._bins_for_pool(p, outrad)
+        bin_ = int(max(round(float(p.get("bin", 1) or 1)), 1))
+        if bang.size == 0:
+            adi = 0
+        elif self.data.tags is not None and bin_ > 1:
+            adi = int(bang.size - 1)
+        else:
+            d = np.abs((bang[:, None] - bang[None, :] + 180.0) % 360.0 - 180.0)
+            adi = int((d > 1e-7).sum(axis=1).max())
+        return {"ADI": adi, "RDI": n_ref}.get(mode, adi + n_ref)
+
     def reference_params(self):
         """Return the searched dimensions of pyKLIP's own library, when it is searched.
 

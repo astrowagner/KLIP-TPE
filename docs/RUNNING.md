@@ -55,6 +55,25 @@ problem `docs/IDL_FINDINGS.md` §1 describes, which the search itself cannot see
 alone is logged and the run goes on.  `--no-liveness-check` skips the check, and a resume
 is not re-checked.
 
+A new run also records each proposal at one point of the configurations that reduce identically
+(`RunConfig.fold_equivalent`, `Runner._fold`), so the search no longer spends evaluations telling
+them apart.  FLIP's rerun of tutorial 03's searches (a user's note of 2026-11-28) found the PSF-filter
+search's 16 winners to be 9 distinct images, for two reasons.
+
+* The high-pass box is raised by one when even, and a width of 1 or less filters nothing
+  (`klip.highpass`), so widths 0 and 1 go to 0 and each even width to the odd one above it
+  (`feasibility.fold_highpass`).
+* KLIP clips `k_klip` to a target's references, so a `k_klip` past the most references any target can
+  have goes to that number, on a grid to the first grid value at or above it
+  (`feasibility.fold_k_klip`, the reducers' `reference_pool`).  pyKLIP counts the frames at another
+  angle than the target's in ADI, two in tutorial 03, the reference star's frames in RDI, and both in
+  ADI+RDI.  This package's engine counts every bin, the reference cube's frames under RDI and both under
+  ARDI, an upper bound.  A searched library keeps its own guard.
+
+The reductions don't change, only the points the TPE learns from.  A run saved before, a run with
+`--from-idl-setup` and the paper's stages (`paper_runs/run_demos.py`, `FOLD_EQUIVALENT`) search every
+value as before.
+
 ## Jupyter
 
 `notebooks/near2_production_run.ipynb`: the same protocol built from the Python API

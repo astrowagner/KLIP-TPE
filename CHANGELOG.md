@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (a search no longer tells apart configurations that reduce identically)
+
+- **A new run records each proposal at one point of the configurations that reduce identically**
+  (`RunConfig.fold_equivalent`, `Runner._fold`).  A user's note of 2026-11-28 (FLIP's rerun of tutorial
+  03's searches) found the PSF-filter search's 16 winners to be 9 distinct images, the search spending
+  evaluations on such configurations.
+  - **High-pass widths** (`feasibility.fold_highpass`): `klip.highpass` raises an even width by one and
+    leaves 1 or less unfiltered, so 0 and 1 go to 0 and each even width to the odd one above it.
+  - **`k_klip` past the references** (`feasibility.fold_k_klip`): KLIP clips `k_klip` to a target's
+    references, so a larger one goes to the most references any target can have, on a grid to the first
+    grid value at or above it.  The reducers count them (`reference_pool`).  pyKLIP's are the frames at
+    another angle than the target's in ADI (two in tutorial 03, where every `k_klip` from 2 up gave one
+    image), the reference star's frames in RDI and both in ADI+RDI.  This package's engine counts every
+    bin, the reference cube's frames under RDI and both under ARDI, an upper bound.  A searched library
+    keeps its own guard.
+- The reductions don't change, only the points the TPE learns from: a folded configuration and its
+  original give one image to the bit, in pyKLIP and this package's engine.
+- A run saved before searches every value as it did (no `fold_equivalent` in its checkpoint), and so do
+  `--from-idl-setup` (`idl_compare.matched_run_config`) and the paper's stages
+  (`paper_runs/run_demos.py`, `FOLD_EQUIVALENT`).  A reducer that is not this package's folds nothing.
+- Docs: RUNNING.md, TUTORIALS.md.  Tests: `tests/test_fold_equivalent.py`.
+
 ## Unreleased — 2026-11-29 (new runs despike sparing a core)
 
 - **New runs despike sparing a core** (`declip_isolated`, `klip_tpe.metrics.declip`): the instruments'

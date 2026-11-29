@@ -52,6 +52,11 @@ FLATTEN_GROUND = True
 #: used.
 DECLIP_ISOLATED = False
 
+#: And while a search told apart the configurations that reduce identically (the high-pass widths of one
+#: boxcar, a ``k_klip`` past the references).  ``RunConfig.fold_equivalent`` folds them since 2026-11-29,
+#: which changes a search's trajectory, so the stages pin the search they ran.
+FOLD_EQUIVALENT = False
+
 #: figures, which read this same OUT: this folder, or ``$RUNS_DIR`` when it is set
 #: (rerun_paper.sh and long_run.sh read it too).  Point it outside a synced folder:
 #: Dropbox cannot keep up with a fast search's rewrites and files "conflicted copies" of
@@ -203,7 +208,8 @@ def run_A():
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
                                        flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([400, 300, 300], [80, 60, 60])
-    cfg = RunConfig(ann_edges=[8, 16, 26, 40], n_iter=n_iter, n_init=n_init, seed=11,
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[8, 16, 26, 40], n_iter=n_iter, n_init=n_init, seed=11,
                     validation=ValidationConfig(n_top=3, n_valid=5), n_sources=3,
                     calibration=CalibrationConfig(target=(4.0, 6.0), aim=5.0, n_remeasure=3),
                     defaults={"k_klip": 10}, fm_curve=True, verify=True, param_verify=True,
@@ -224,7 +230,8 @@ def run_A2():
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
                                        flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([400, 300, 300], [80, 60, 60])
-    cfg = RunConfig(ann_edges=[6, 12, 24, 40], n_iter=n_iter, n_init=n_init, seed=11,
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[6, 12, 24, 40], n_iter=n_iter, n_init=n_init, seed=11,
                     validation=ValidationConfig(n_top=3, n_valid=5), n_sources=3,
                     calibration=CalibrationConfig(target=(4.0, 6.0), aim=5.0, n_remeasure=3),
                     defaults={"k_klip": 10}, fm_curve=True, verify=True, param_verify=True,
@@ -244,7 +251,8 @@ def run_B():
     obj, samp = generic.default_config(red, known=[BP], forbidden_pa=fpa, pixel_mask=pmask,
                                        flatten=FLATTEN_GROUND, declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget(400, 80)
-    cfg = RunConfig(ann_edges=[8, 22], n_iter=n_iter, n_init=n_init, seed=12, n_sources=3,
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[8, 22], n_iter=n_iter, n_init=n_init, seed=12, n_sources=3,
                     validation=ValidationConfig(n_top=3, n_valid=5),
                     calibration=CalibrationConfig(target=(4.0, 6.0), aim=5.0, n_remeasure=3),
                     defaults={"k_klip": 5}, fm_curve=True, save_eval_images=False)
@@ -282,7 +290,8 @@ def run_C():
     obj, samp = generic.default_config(red, known=[HD], flatten=FLATTEN_GROUND,
                                        declip_isolated=DECLIP_ISOLATED)
     n_iter, n_init = budget([350, 300], [70, 60])
-    cfg = RunConfig(ann_edges=[20, 45, 75], n_iter=n_iter, n_init=n_init, seed=13, n_sources=3,
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[20, 45, 75], n_iter=n_iter, n_init=n_init, seed=13, n_sources=3,
                     validation=ValidationConfig(n_top=3, n_valid=5),
                     calibration=CalibrationConfig(target=(4.0, 6.0), aim=5.0, n_remeasure=3),
                     defaults={"k_klip": 10}, fm_curve=True, verify=True, save_eval_images=False)
@@ -415,7 +424,8 @@ def hip65426b_negfc(refit=False):
     space = generic.make_space(red, k_klip_max=18, search_angles=False)
     space.project = generic.make_guard(red, k_max=18, n_min_ref=4)
     obj, samp = generic.default_config(red, known=[HIP], flatten=False, declip_isolated=DECLIP_ISOLATED)
-    cfg = RunConfig(ann_edges=[6, 20, 45], n_iter=1, n_init=1, seed=14, n_sources=2, defaults={"k_klip": 10},
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[6, 20, 45], n_iter=1, n_init=1, seed=14, n_sources=2, defaults={"k_klip": 10},
                     validation=ValidationConfig(n_top=1, n_valid=1), save_fits=False, save_eval_images=False,
                     write_setup_files=False, fm_curve=False)
     runner = Runner(red, space, obj, samp, cfg, os.path.join(OUT, "_negfc", "_runner"), log=lambda s: None)
@@ -467,7 +477,8 @@ def run_D(engine="pyklip", subtract=False):
     # contrast perturb the KLIP basis each other sees.  The Mawet ring still holds 9 clean
     # apertures at 4 (measured on this run's own stitch), so it is mutual contamination
     # that sets this, not ring starvation -- n_sources_rule's packing cap would allow 4.
-    cfg = RunConfig(ann_edges=[6, 20, 45], n_iter=n_iter, n_init=n_init, seed=14, n_sources=2,
+    cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                    ann_edges=[6, 20, 45], n_iter=n_iter, n_init=n_init, seed=14, n_sources=2,
                     validation=ValidationConfig(n_top=3, n_valid=5),
                     calibration=CalibrationConfig(target=(4.0, 6.0), aim=5.0, n_remeasure=3),
                     # each trial scored as the mean of 3 fresh source draws, as MIRI does.
@@ -493,7 +504,8 @@ def run_E():
     def make_runner(mode, seed, run_dir):
         space = generic.make_space(red, k_klip_max=30)
         space.project = generic.make_guard(red, k_max=30)
-        cfg = RunConfig(ann_edges=[8, 22], n_iter=300, n_init=60, seed=seed, search_mode=mode, n_sources=3,
+        cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                        ann_edges=[8, 22], n_iter=300, n_init=60, seed=seed, search_mode=mode, n_sources=3,
                         validation=ValidationConfig(n_top=3, n_valid=5),
                         calibration=CalibrationConfig(forced=[3.0e-4]),    # measured on the current axis, see run_E2
                         defaults={"k_klip": 10}, fm_curve=False, save_fits=False, save_eval_images=False,
@@ -519,7 +531,8 @@ def run_F():
     def make_runner(mode, seed, run_dir):
         space = generic.make_space(red, k_klip_max=12, max_drop=2)
         space.project = generic.make_guard(red, k_max=12, n_min_ref=5)
-        cfg = RunConfig(ann_edges=[8, 22], n_iter=300, n_init=60, seed=seed, search_mode=mode,
+        cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                        ann_edges=[8, 22], n_iter=300, n_init=60, seed=seed, search_mode=mode,
                         n_sources=3, validation=ValidationConfig(n_top=3, n_valid=5),
                         calibration=CalibrationConfig(forced=[3.0e-4]),    # measured on the current axis, see run_F2
                         defaults={"k_klip": 5}, fm_curve=False, save_fits=False,
@@ -603,7 +616,8 @@ def _bench_hi(tag, groups, modes, k_max, max_drop, defaults, forced, ann_edges, 
         for pr in (add_params or ()):
             space.add(pr())
         space.project = generic.make_guard(red, k_max=k_max, n_min_ref=n_min_ref)
-        cfg = RunConfig(ann_edges=ann_edges, n_iter=n_iter, n_init=n_init, seed=seed, search_mode=mode,
+        cfg = RunConfig(fold_equivalent=FOLD_EQUIVALENT,
+                        ann_edges=ann_edges, n_iter=n_iter, n_init=n_init, seed=seed, search_mode=mode,
                         n_sources=n_sources, validation=ValidationConfig(n_top=n_top, n_valid=n_valid),
                         calibration=CalibrationConfig(forced=_forced_list(forced, ann_edges)),
                         defaults=defaults, n_remeasure=n_remeasure,

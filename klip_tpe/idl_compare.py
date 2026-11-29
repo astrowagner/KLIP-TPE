@@ -341,7 +341,8 @@ def matched_run_config(run_setup_path: str, seed: Optional[int] = None, **overri
               ee_aperture="whole",                  # and normalizes its stamps by whole pixels
               stitch_injections="own",              # on each annulus' own injections (--stitch-injections)
               stitch_blend="weighted",              # and blends a 2 px band at each seam (--stitch-blend)
-              partition_combine="scalar")           # with one weight per night (--partition-combine)
+              partition_combine="scalar",           # with one weight per night (--partition-combine)
+              fold_equivalent=False)                # and searches every value of equivalent configurations
     # keep only fields RunConfig knows (older/newer setup files may differ)
     import dataclasses
     fields = {f.name for f in dataclasses.fields(RunConfig)}

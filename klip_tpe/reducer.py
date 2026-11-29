@@ -28,7 +28,8 @@ import numpy as np
 
 from .injection import (InjectionModel, _check_float32_headroom, add_crop, cube_peak, inject_frames,
                         interp_order, place_source, prepare_sources)
-from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_by_groups, bin_frames,
+from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_angles, bin_by_groups,
+                   bin_frames,
                    bin_groups, bin_values, bins_with_data, coverage_map, derotate, destripe, frame_blocks,
                    frame_selection_mask, group_bounds, group_mean, highpass_stack, klip_annular, nw_ang_comb,
                    residual_masks, residual_noise, run_blocks, zone_indices)
@@ -1046,6 +1047,61 @@ class KLIPReducer(Reducer):
             Angle of each frame, in degrees.
         """
         return self.data.angles
+
+    #: whether ``filter`` is this package's boxcar high-pass (:func:`klip_tpe.klip.highpass`), so that widths 0
+    #: and 1, and each even width and the odd width above it, give one image (:func:`~klip_tpe.feasibility.fold_highpass`)
+    highpass_boxcar = True
+
+    def _bins_for_pool(self, p: Dict[str, Any], outrad: float) -> np.ndarray:
+        """Return the mean angle of each bin the reduction makes of every frame, for :meth:`reference_pool`.
+
+        Parameters
+        ----------
+        p : dict
+            The parameters, ``bin`` among them.
+        outrad : float
+            The annulus' outer radius, in pixels.
+
+        Returns
+        -------
+        angles : ndarray
+            Each bin's mean parallactic angle, in degrees, at least as many bins as any frame cut leaves.
+        """
+        bin_ = int(max(round(float(p.get("bin", 1) or 1)), 1))
+        ann_out = min(float(outrad) + float(self.zone_pad), float(self.outrad_cap))
+        return bin_angles(np.asarray(self.data.angles, float), bin_, self.dth_max_deg(ann_out))
+
+    def reference_pool(self, params: Dict[str, Any], outrad: float) -> Optional[int]:
+        """Return the most references any target can have under a configuration, None where it is not known.
+
+        KLIP clips ``k_klip`` to a target's references, so every ``k_klip`` past this number reduces as this
+        number does (:func:`klip_tpe.feasibility.fold_k_klip`).  It counts the bins the reduction makes of every
+        frame, all of them, since at ``angsep = 0`` one basis per zone holds every frame, and under RDI the
+        reference cube's frames instead, under ARDI both.  A frame cut, ``angsep`` and ``anglemax`` only take
+        references away, so no target has more.
+
+        Parameters
+        ----------
+        params : dict
+            The configuration's parameters for this partition, the reducer's defaults filling the rest.
+        outrad : float
+            The annulus' outer radius, in pixels, which sets the bins' span of angle.
+
+        Returns
+        -------
+        pool : int or None
+            The number, None with a searched library (:meth:`set_reference_library`), whose guard keeps
+            ``k_klip`` within its counts.
+        """
+        if getattr(self, "_reflib_spec", None) is not None:
+            return None
+        p = dict(self.defaults)
+        p.update(params or {})
+        n_bins = int(self._bins_for_pool(p, outrad).size)
+        n_ref = 0 if self.data.ref_cube is None else int(np.asarray(self.data.ref_cube).shape[0])
+        if not _flag(p.get("use_rdi", False)) or n_ref == 0:
+            return n_bins
+        return n_ref if str(p.get("rdi_mode", "ardi")).lower() == "rdi" else n_ref + n_bins
 
     def frame_tags(self, pid=None):
         """Return the frames' quality tags.
@@ -3372,6 +3428,35 @@ class PartitionedReducer(Reducer):
             The tags.
         """
         return self.reducers[pid].frame_tags()
+
+    @property
+    def highpass_boxcar(self) -> bool:
+        """Whether every partition's ``filter`` is this package's boxcar high-pass (:func:`klip_tpe.klip.highpass`)."""
+        return bool(self.reducers) and all(bool(getattr(r, "highpass_boxcar", False)) for r in self.reducers.values())
+
+    def reference_pool(self, pid, params: Dict[str, Any], outrad: float) -> Optional[int]:
+        """Return the most references any target of one partition can have, its reducer's ``reference_pool``.
+
+        Parameters
+        ----------
+        pid : object or None
+            Identifier of the partition, None for the only one.
+        params : dict
+            The configuration's parameters for the partition.
+        outrad : float
+            The annulus' outer radius, in pixels.
+
+        Returns
+        -------
+        pool : int or None
+            The number, None where the partition's reducer does not know it.
+        """
+        if pid is None:
+            if len(self.reducers) != 1:
+                return None
+            pid = next(iter(self.reducers))
+        fn = getattr(self.reducers.get(pid), "reference_pool", None)
+        return fn(params, outrad) if callable(fn) else None
 
     @property
     def has_nan(self) -> bool:

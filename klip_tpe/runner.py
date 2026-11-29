@@ -584,6 +584,10 @@ class RunConfig:
     ee_aperture: str = "exact"            # "exact" (each pixel by its area) | "whole": the stamps' normalization
     stitch_overlap_pads: bool = False     # pad the stitch's tile edges between overlapping annuli
     stitch_injections: str = "all"        # "all" (every annulus' validation sources in each) | "own"
+    #: Record each proposal at one point of the configurations that reduce as it does (:meth:`Runner._fold`):
+    #: the high-pass widths that give one boxcar, and a ``k_klip`` past the references the configuration
+    #: leaves.  A run saved before 2026-11-29 has none and searches every value as it did.
+    fold_equivalent: bool = True
     #: the library the run rotates its frames with, "scipy" | "opencv" (klip.set_rotation_backend):
     #: a new run takes KLIP_TPE_ROTATE (default auto: OpenCV 5 when installed, else scipy) and
     #: records it, and a resume keeps it.  None in a run recorded before 2026-11-10: scipy.
@@ -744,6 +748,8 @@ class RunConfig:
         d.setdefault("klip_nan_fit", "zero")
         d.setdefault("nw_var", "all")
         d.setdefault("snr_noise", False)
+        # and one saved before 2026-11-29 searched every value of the equivalent configurations
+        d.setdefault("fold_equivalent", False)
         return _from_dict_filtered(cls, d)
 
 
@@ -3669,10 +3675,46 @@ class Runner:
 
     def _project(self, x: np.ndarray, is_random: bool) -> np.ndarray:
         x = self.space.sanitize(x)
-        if self.space.project is not None:
+        fold = bool(getattr(self.cfg, "fold_equivalent", False))
+        if self.space.project is not None or fold:
             zone = self._zone(self.ia, self.space.decode(x)) if self.cfg.opt_width else self._annulus(self.ia)
-            x = self.space.project(x, self.space, rng=self.rng, is_random=is_random, zone=zone)
-            x = self.space.sanitize(x)
+            if self.space.project is not None:
+                x = self.space.project(x, self.space, rng=self.rng, is_random=is_random, zone=zone)
+                x = self.space.sanitize(x)
+            if fold:
+                x = self.space.sanitize(self._fold(x, zone))
+        return x
+
+    def _fold(self, x: np.ndarray, zone) -> np.ndarray:
+        """Record a proposal at one point of the configurations that reduce as it does (``RunConfig.fold_equivalent``).
+
+        The high-pass widths that give one boxcar go to one of them (:func:`~klip_tpe.feasibility.fold_highpass`)
+        where every partition's high-pass is this package's, and a ``k_klip`` past the references the
+        configuration leaves goes to their number (:func:`~klip_tpe.feasibility.fold_k_klip`) where the reducer
+        counts them.  A user's note of 2026-11-28 (FLIP) found tutorial 03's searches spending evaluations on
+        such configurations.
+
+        Parameters
+        ----------
+        x : ndarray, shape (ndim,)
+            The point, sanitized and projected.
+        zone : sequence of 2 floats or None
+            The annulus' inner and outer radii, in pixels.
+
+        Returns
+        -------
+        x : ndarray, shape (ndim,)
+            The point folded.
+        """
+        from .feasibility import fold_highpass, fold_k_klip
+        if bool(getattr(self.reducer, "highpass_boxcar", False)):
+            x = fold_highpass(x, self.space)
+        fn = getattr(self.reducer, "reference_pool", None)
+        if callable(fn):
+            if not isinstance(self.reducer, PartitionedReducer):
+                def fn(pid, params, outrad, _f=fn):
+                    return _f(params, outrad)
+            x = fold_k_klip(x, self.space, fn, zone)
         return x
 
     # -- k handling ------------------------------------------------------------
