@@ -152,6 +152,8 @@ importance instead of the night panels.
 * `show="auto"` — inline in a notebook, window otherwise.
 * `every`, `pdf_every`, `movie_every` — render / PDF / progress-movie cadence.  Frames go to
   `steps/`, the per-annulus movie to `annulusNN/progress.gif` (+ `.mp4`), the full movie to `opt_steps.gif`.
+* `pdf_force_every` — the PDF this often (200 evaluations) is drawn even while another panel is, as each
+  annulus' last is.
 * `aliens=True` — the IDL launch movie during the first calibration.
 * `title` — the run's name on the panels and books (default: the run directory's name).
 

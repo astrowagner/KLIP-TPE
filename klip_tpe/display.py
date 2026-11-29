@@ -5104,7 +5104,12 @@ class LiveDisplay(RunCallback):
     pdf_every
         write ``annulusNN/eval_NNNN_panel.pdf`` every this many evaluations.  A PDF due
         while a panel is still being drawn goes with the next panel drawn, so the run
-        never waits for one (:meth:`_skip_pdf`).
+        never waits for one (:meth:`_skip_pdf`).  0 writes none, forced ones included.
+    pdf_force_every
+        draw the step PDF every this many evaluations even while another panel is being
+        drawn, as the annulus' last always is, so a run faster than its PDFs still has
+        those.  It waits behind the panel being drawn, and the next one is forced only
+        once it is done (:meth:`_forced_pending`).  0 forces none.
     save_png, show, cmap, dpi
         as named; ``show=True`` keeps an interactive window (``plt.ion``).
     movie
@@ -5118,7 +5123,7 @@ class LiveDisplay(RunCallback):
     def __init__(self, run_dir: str, every: int = 1, pdf_every: int = 10, save_png: bool = True, show: bool = False,
                  cmap: str = "inferno", dpi: int = 100, movie: bool = True, log=None, aliens: bool = False,
                  window_scale: float = 1.0, movie_every: Optional[int] = None, title: Optional[str] = None,
-                 stitch_scale: Optional[str] = None):
+                 stitch_scale: Optional[str] = None, pdf_force_every: int = 200):
         """``aliens=True`` plays IDL's five-act launch movie in the live window during the
         first annulus' calibration and writes ``intro_frames/`` + ``intro.gif``; off by
         default (the calibration panel alone is shown).  ``movie_every`` (evaluations;
@@ -5138,6 +5143,7 @@ class LiveDisplay(RunCallback):
         self.window_scale = float(window_scale)     # live window = panel size x this (1.0 = the IDL 1850 x 990 window, 1:1 pixels)
         self.every = max(int(every), 1)
         self.pdf_every = max(int(pdf_every), 0)
+        self.pdf_force_every = max(int(pdf_force_every or 0), 0)
         # show: False | True/"window" (matplotlib GUI window) | "inline" (update an output cell in
         # place, Jupyter) | "auto" (inline inside a notebook kernel, window otherwise)
         mode = show if isinstance(show, str) else ("window" if show else "")
@@ -5419,11 +5425,25 @@ class LiveDisplay(RunCallback):
             self._renders: List[Tuple[Any, str]] = []
         return self._rex
 
-    def _submit_render(self, png: Optional[str], fn, *args, **kw) -> None:
-        """Run ``fn`` on the render thread.  When it draws a panel for the window, a second
-        draw at the window's own pixel size follows (~1 s, against ~4 s for the panel), so
-        the window shows text rendered for its screen instead of resampled to it.  None is
-        returned where the PNG is already that size."""
+    def _submit_render(self, png: Optional[str], fn, *args, **kw):
+        """Run ``fn`` on the render thread.
+
+        When it draws a panel for the window, a second draw at the window's own pixel size follows (~1 s,
+        against ~4 s for the panel), so the window shows text rendered for its screen instead of resampled to
+        it.  The job's result is that copy, None where the PNG is already that size.
+
+        Parameters
+        ----------
+        png : str or None
+            The panel's PNG, None for a job that draws none.
+        fn : callable
+            The job, called as ``fn(*args, **kw)``.
+
+        Returns
+        -------
+        future : concurrent.futures.Future
+            The job's future.
+        """
         want = LiveDisplay._win_px if (png and self.show and not self.inline) else None
 
         def _job():
@@ -5440,6 +5460,7 @@ class LiveDisplay(RunCallback):
         from .parallel import IDLE_HOOKS
         if self.show and self._show_latest not in IDLE_HOOKS:
             IDLE_HOOKS.append(self._show_latest)
+        return fut
 
     #: how long to let the render thread finish before giving up on this evaluation's panel
     RENDER_GRACE = 0.25
@@ -5463,6 +5484,9 @@ class LiveDisplay(RunCallback):
     _pdf_due_n = 0
     _pdf_drawn_n = 0
     _pdf_skipped_n = 0
+    #: the last forced PDF's panel: its message to the panel process, or its future on the render thread
+    _forced_id: Optional[int] = None
+    _forced_fut = None
 
     def _render_room(self, grace: Optional[float] = None) -> bool:
         """Return whether a panel can be drawn now without putting one behind another.
@@ -5552,10 +5576,11 @@ class LiveDisplay(RunCallback):
     def _skip_pdf(self, runner) -> None:
         """Record, and explain once, a step PDF that went without its panel.
 
-        The PDF goes with the next panel drawn instead, named for that panel's evaluation, and the annulus'
-        last evaluation always gets one.  Every PDF due used to be drawn.  On NOMIC's Procyon runs one took
-        about 13 s and came due every 5 s, so they queued up for the whole annulus, and the run waited up to
-        15 min at each annulus' end before it gave up on the panel process.
+        The PDF goes with the next panel drawn instead, named for that panel's evaluation.  The annulus' last
+        evaluation always gets one, and so does one every :attr:`pdf_force_every` evaluations
+        (:meth:`_forced_pending`).  Every PDF due used to be drawn.  On NOMIC's Procyon runs one took about
+        13 s and came due every 5 s, so they queued up for the whole annulus, and the run waited up to 15 min
+        at each annulus' end before it gave up on the panel process.
 
         Parameters
         ----------
@@ -5567,9 +5592,13 @@ class LiveDisplay(RunCallback):
         if self._pdf_warned:
             return
         self._pdf_warned = True
+        n = self.pdf_force_every
+        also = (f"Those of evaluations {n}, {2 * n}, ... and of the annulus' last are drawn even so "
+                f"(--pdf-force-every). " if n else "That of the annulus' last is drawn even so. ")
         self._say(runner, f"a step PDF came due while a panel was still being drawn, so it goes with the next "
-                          f"panel drawn instead, and so do later ones -- the run does not wait for them. Draw them "
-                          f"all afterwards with  klip-tpe render --run-dir {self.run_dir} --pdf-every {self.pdf_every}")
+                          f"panel drawn instead, and so do later ones -- the run does not wait for them. {also}Draw "
+                          f"them all afterwards with  klip-tpe render --run-dir {self.run_dir} --pdf-every "
+                          f"{self.pdf_every}")
 
     def _pdf_report(self, runner, ia: int) -> None:
         """Log how many of an annulus' step PDFs were drawn, when some were skipped, and start the counts again.
@@ -5608,6 +5637,30 @@ class LiveDisplay(RunCallback):
         self._pdf_owed = False
         self._pdf_drawn_n += 1
         return os.path.join(self._ann_dir(runner.ia), f"eval_{i + 1:04d}_panel.pdf")
+
+    def _forced_pending(self) -> bool:
+        """Return whether the last forced PDF's panel still waits to be drawn or is being drawn.
+
+        A forced PDF waits behind the panel being drawn.  Were the next one forced too while it still waited,
+        forced PDFs coming faster than they are drawn would queue up as every PDF due once did, so the next
+        one goes with the next panel drawn instead, as any PDF due then does.
+
+        Returns
+        -------
+        pending : bool
+            True while it is, in the panel process or on the render thread.
+
+        Notes
+        -----
+        A user's note of 2026-11-29 asked for a PDF every 200 evaluations whatever the run's pace.  A PDF due
+        while a panel was being drawn went with the next panel drawn, at whatever evaluation that was, so where
+        a run's PDFs fell, and how many there were, followed its pace.
+        """
+        pp = self._pp
+        if pp is not None and pp.broken is None:
+            return pp.pending(self._forced_id)
+        fut = self._forced_fut
+        return fut is not None and not fut.done()
 
     #: the main thread must hand the GUI a turn at least this often or macOS stops
     #: compositing the window (it is marked unresponsive after ~2 s)
@@ -5867,15 +5920,15 @@ class LiveDisplay(RunCallback):
 
     def _on_eval_remote(self, pp, runner, record, inj, i: int, cur_inj, cur_clean, is_best: bool, last: bool,
                         pdf_want: bool, movie_due: bool, drawn: bool, calib: bool,
-                        cur_noise: Optional[np.ndarray] = None) -> None:
+                        cur_noise: Optional[np.ndarray] = None, forced: bool = False) -> None:
         """Hand a drawn evaluation's panel to the panel process.
 
         The process gets the records it lacks, the best images when they changed, this evaluation's images
         and the panel's numbers, and builds the annulus' data, the contrast preview and the stitched cells
         itself.  The main thread builds the data only for the calibration panel, once an annulus.  A panel
-        is skipped at once when the process is still drawing one, but for the annulus' last evaluation, and
-        a new best evaluation's preview still goes for the panels to come.  A PDF that is skipped goes with
-        the next panel drawn (:meth:`_skip_pdf`).
+        is skipped at once when the process is still drawing one, but for the annulus' last evaluation and a
+        forced PDF's, and a new best evaluation's preview still goes for the panels to come.  A PDF that is
+        skipped goes with the next panel drawn (:meth:`_skip_pdf`).
 
         Parameters
         ----------
@@ -5907,6 +5960,8 @@ class LiveDisplay(RunCallback):
             Whether the calibration panel waits for it.
         cur_noise : ndarray or None, default None
             Its clean image's expected noise, for its S/N maps.
+        forced : bool, default False
+            Whether its PDF is drawn even while another panel is (:meth:`_forced_pending`).
         """
         if calib:
             ad = self._data(runner)
@@ -5919,7 +5974,7 @@ class LiveDisplay(RunCallback):
             if movie_due:
                 self._submit_progress_movie(runner.ia)
             return
-        if not (last or self._render_room()):
+        if not (last or forced or self._render_room()):
             if is_best and cur_clean is not None:
                 self._remote_sync(pp, runner)
                 pp.send({"op": "best_curve", "i": i, "clean": cur_clean})
@@ -5949,16 +6004,19 @@ class LiveDisplay(RunCallback):
             os.makedirs(os.path.dirname(png), exist_ok=True)
         self._note_trial(record)        # its time so far: everything but drawing this panel
         timing = self._timing(runner, per)
-        pp.send({"op": "panel", "i": i, "is_best": bool(is_best), "live": True, "corner": True, "stitch": True,
-                 "stitch_sources": self._stitch_sources(runner) if runner.ia > 0 else None,
-                 "cur": {"cur_clean": cur_clean, "cur_inj": cur_inj, "cur_noise": cur_noise},
-                 "img": {"fm_unavailable": getattr(self, "_fm_note", None), "best_index": bi, "fm_image": fm_img,
-                         "fm_sources": fm_src,
-                         "fm_label": None if bi is None else f"KLIP-FM preview (best, eval {bi + 1})"},
-                 "tail": self._curve_tail(runner, runner.ia),
-                 "kw": {"elapsed_s": elapsed, "eta_s": eta, "eta_full_s": eta_full, "cmap": self.cmap, "loop_s": per,
-                        "last_s": last_s, "step_label": "NEW BEST" if is_best else "", "timing": timing},
-                 "png": _abs(png), "pdf": _abs(pdf), "box": self._window_box(png)}, reply=True)
+        mid = pp.send({"op": "panel", "i": i, "is_best": bool(is_best), "live": True, "corner": True, "stitch": True,
+                       "stitch_sources": self._stitch_sources(runner) if runner.ia > 0 else None,
+                       "cur": {"cur_clean": cur_clean, "cur_inj": cur_inj, "cur_noise": cur_noise},
+                       "img": {"fm_unavailable": getattr(self, "_fm_note", None), "best_index": bi,
+                               "fm_image": fm_img, "fm_sources": fm_src,
+                               "fm_label": None if bi is None else f"KLIP-FM preview (best, eval {bi + 1})"},
+                       "tail": self._curve_tail(runner, runner.ia),
+                       "kw": {"elapsed_s": elapsed, "eta_s": eta, "eta_full_s": eta_full, "cmap": self.cmap,
+                              "loop_s": per, "last_s": last_s, "step_label": "NEW BEST" if is_best else "",
+                              "timing": timing},
+                       "png": _abs(png), "pdf": _abs(pdf), "box": self._window_box(png)}, reply=True)
+        if forced:
+            self._forced_id = mid
         if png:
             self._paths.append(png); self._ann_frames.append(png)
             self._step += 1
@@ -6538,6 +6596,7 @@ class LiveDisplay(RunCallback):
             self._last_images = {}
             self._pdf_owed = False
             self._pdf_due_n = self._pdf_drawn_n = self._pdf_skipped_n = 0
+            self._forced_id = self._forced_fut = None
         self._eta_mark(runner, "search")
         if record.index > len(self._records):
             # resumed mid-annulus: the evaluations before the restart are in results.jsonl
@@ -6569,6 +6628,11 @@ class LiveDisplay(RunCallback):
         # with every=2 and pdf_every=10 the panel of evaluation 10 was never drawn (only
         # evaluations 1, 3, 5, ... are) and neither came round until the annulus ended.
         pdf_due = bool(self.pdf_every) and ((i + 1) % self.pdf_every == 0 or last)
+        # The PDF every pdf_force_every evaluations is drawn even while another panel is, as the last's is, so
+        # a run faster than its PDFs still has those.  Only one waits at a time (_forced_pending).
+        force_due = bool(self.pdf_every and self.pdf_force_every) and (i + 1) % self.pdf_force_every == 0
+        pdf_due = pdf_due or force_due
+        forced = force_due and not self._forced_pending()
         movie_due = bool(self.movie and self.movie_every and self.save_png) and \
             ((i + 1) % self.movie_every == 0 or last)
         drawn = bool(is_best or last or pdf_due or (i % self.every == 0))
@@ -6587,7 +6651,7 @@ class LiveDisplay(RunCallback):
         pp = self._panel_proc()
         if pp is not None:
             self._on_eval_remote(pp, runner, record, inj, i, cur_inj, cur_clean, is_best, last, pdf_want, movie_due,
-                                 drawn, calib, cur_noise=self._noise(runner, clean) if drawn else None)
+                                 drawn, calib, cur_noise=self._noise(runner, clean) if drawn else None, forced=forced)
             return
         ad = self._data(runner)
         if calib:
@@ -6606,10 +6670,10 @@ class LiveDisplay(RunCallback):
                 self._submit_progress_movie(runner.ia)
             return
         # The panel for the annulus' final evaluation is part of the result and always gets
-        # drawn.  Any other one is skipped when the render thread is still busy, so the
-        # window's lag stays the cost of one panel instead of growing with the run, and a PDF
-        # due with it goes with the next panel drawn.
-        if not (last or self._render_room()):
+        # drawn, and so does a forced PDF's.  Any other one is skipped when the render thread
+        # is still busy, so the window's lag stays the cost of one panel instead of growing
+        # with the run, and a PDF due with it goes with the next panel drawn.
+        if not (last or forced or self._render_room()):
             self._skip_panel()
             if pdf_want:
                 self._skip_pdf(runner)
@@ -6666,7 +6730,9 @@ class LiveDisplay(RunCallback):
                         contrast_note=note, corner_partition=pid, timing=timing)
         # the step panel renders on a worker thread (Agg figure, ~2-4 s) so the evaluation loop
         # does not wait for it; the window shows each panel as soon as it is finished
-        self._submit_render(png, _job)
+        fut = self._submit_render(png, _job)
+        if forced:
+            self._forced_fut = fut
         if movie_due:
             self._submit_progress_movie(runner.ia)
         self._show_latest()

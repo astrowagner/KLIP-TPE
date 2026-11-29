@@ -1980,9 +1980,13 @@ def _protocol_args(p):
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1, help="render cadence in evaluations")
     p.add_argument("--pdf-every", type=int, default=10,
-                   help="write annulusNN/eval_NNNN_panel.pdf every N evaluations and at each annulus' last (0 = none). "
-                        "One due while a panel is being drawn goes with the next panel drawn, so the run never waits "
-                        "for them. klip-tpe render --pdf-every N draws them all afterwards")
+                   help="write annulusNN/eval_NNNN_panel.pdf every N evaluations and at each annulus' last (0 = none, "
+                        "forced ones included). One due while a panel is being drawn goes with the next panel drawn, "
+                        "so the run never waits for them. klip-tpe render --pdf-every N draws them all afterwards")
+    p.add_argument("--pdf-force-every", type=int, default=200, metavar="N",
+                   help="draw the step PDF every N evaluations even while another panel is being drawn, as each "
+                        "annulus' last always is, so a run faster than its PDFs still has those (0 = none forced). "
+                        "One waits for the panel being drawn, and the next is forced only once it is drawn")
     p.add_argument("--movie-every", type=int, default=None,
                    help="rebuild annulusNN/progress.gif + .mp4 every N evaluations (default: --pdf-every; 0 = annulus end only)")
     p.add_argument("--show", nargs="?", const="window", default=False,
@@ -2440,7 +2444,8 @@ def _callbacks(a):
     from .display import LiveDisplay
     return [LiveDisplay(a.run_dir, every=a.display_every, pdf_every=a.pdf_every, show=getattr(a, "show", False),
                         aliens=getattr(a, "aliens", False), window_scale=getattr(a, "window_scale", 1.0),
-                        movie_every=getattr(a, "movie_every", None), stitch_scale=getattr(a, "stitch_scale", None))]
+                        movie_every=getattr(a, "movie_every", None), stitch_scale=getattr(a, "stitch_scale", None),
+                        pdf_force_every=getattr(a, "pdf_force_every", 200))]
 
 
 def latest_run_dir(root: str) -> str:
@@ -3759,6 +3764,7 @@ def _build_parser():
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1)
     p.add_argument("--pdf-every", type=int, default=10)
+    p.add_argument("--pdf-force-every", type=int, default=200)
     p.add_argument("--movie-every", type=int, default=None)
     p.add_argument("--show", nargs="?", const="window", default=False)
     p.add_argument("--aliens", action="store_true")
@@ -3780,6 +3786,7 @@ def _build_parser():
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1)
     p.add_argument("--pdf-every", type=int, default=10)
+    p.add_argument("--pdf-force-every", type=int, default=200)
     p.add_argument("--movie-every", type=int, default=None)
     p.add_argument("--show", nargs="?", const="window", default=False)
     p.add_argument("--aliens", action="store_true")

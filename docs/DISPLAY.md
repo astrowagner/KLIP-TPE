@@ -150,7 +150,8 @@ run_dir/
   annulusNN/
     calibration.json, calibration_panel.png     contrast calibration ladder
     evals/evalNNNN_{inj,clean}.fits.gz          per-evaluation image crops (render_steps rebuilds frames post hoc)
-    eval_NNNN_panel.pdf                         the panel as PDF every pdf_every evaluations (or the next panel drawn)
+    eval_NNNN_panel.pdf                         the panel as PDF every pdf_every evaluations (or the next panel drawn),
+                                                every pdf_force_every and the last whatever is being drawn
     progress.gif / progress.mp4                 this annulus' movie, rebuilt every movie_every evaluations
     val_candNN_trials.pkl                       validation checkpoints
     validation_panel.png                        the validation stage: candidates x trials
@@ -197,10 +198,14 @@ interpreter for its 2-4 s, and a search with trials in flight ran at a fraction 
 NEAR2 measured the main thread's steps 2 to 4 times slower in s7e (2026-11-16), and a NEAR-shaped
 synthetic search took 373 ms a trial with the panels on the render thread, 94-111 ms with them
 in their own process and 83-87 ms without them.  A panel asked for while the process draws another is skipped
-at once, but for an annulus' last evaluation.  A PDF due then goes with the next panel drawn, named
-for that panel's evaluation, and the log says so once and gives each annulus' count at its end.
+at once, but for an annulus' last evaluation and a forced PDF's.  A PDF due then goes with the next panel
+drawn, named for that panel's evaluation, and the log says so once and gives each annulus' count at its end.
 The run used to draw every PDF due.  On NOMIC's Procyon runs one took about 13 s and came due every
 5 s, so they queued up for the whole annulus, and the run waited at each annulus' end for up to 2 h.
+The PDF every `--pdf-force-every` evaluations, 200 by default, is drawn even while another panel is,
+as an annulus' last is, so a run faster than its PDFs still has those.  It waits for the panel being
+drawn, and the next one is forced only once it is drawn, so forced PDFs never queue up.  `--pdf-every 0`
+writes none, forced ones included.
 The process runs at a lower priority than the workers and finishes what it was sent when the run is stopped.
 `KLIP_TPE_PANELS=thread` draws the panels on the run's render thread as before, and so does a run
 whose panel process cannot start or stops, with a line in the log.  The annulus-done frames and

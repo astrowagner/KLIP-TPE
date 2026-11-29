@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-11-29 (a step PDF every 200 evaluations whatever the run's pace)
+
+- **The step PDF every `--pdf-force-every` evaluations, 200 by default, is drawn even while another panel
+  is being drawn** (`LiveDisplay(pdf_force_every=)`, `LiveDisplay._forced_pending`), as each annulus' last
+  evaluation's always was.  A PDF due while a panel is being drawn goes with the next panel drawn, at
+  whatever evaluation that is, so where a run's PDFs fell, and how many there were, followed its pace.  A
+  forced PDF waits for the panel being drawn, and the next one is forced only once it is drawn, so forced
+  PDFs never queue up.  `--pdf-every 0` still writes none.  A user's note of 2026-11-29 asked for a PDF
+  every 200 evaluations, so that a run faster than its PDFs still has some.
+- `klip-tpe resume` and `klip-tpe reproduce` take `--pdf-force-every` too.  `PanelProcess.pending` says
+  whether one message awaits its report, and `LiveDisplay._submit_render` returns the job's future.
+- Docs: DISPLAY.md, RUNNING.md, README.md, CLI.md.  Tests: `tests/test_step_pdfs.py`.
+
 ## Unreleased — 2026-11-29 (the slow CI job prints where a stalled test waits)
 
 - CI's slow job runs pytest with `-o faulthandler_timeout=600`, so a test that runs past 10 minutes prints

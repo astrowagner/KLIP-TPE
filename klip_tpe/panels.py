@@ -212,6 +212,24 @@ class PanelProcess:
         with self._cv:
             return any(v == op for v in self._pending.values())
 
+    def pending(self, mid: Optional[int]) -> bool:
+        """Return whether one message awaits its report.
+
+        Parameters
+        ----------
+        mid : int or None
+            The message's number, as :meth:`send` returned it.
+
+        Returns
+        -------
+        pending : bool
+            True while it is queued or being done, False for None.
+        """
+        if mid is None:
+            return False
+        with self._cv:
+            return mid in self._pending
+
     def take(self) -> List[Dict[str, Any]]:
         """Return the reports that came in since the last call.
 

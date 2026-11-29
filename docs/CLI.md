@@ -106,8 +106,8 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--stitch-injections {all,own}] [--overlap-pads |
                         --no-overlap-pads] [--display] [--no-display]
                         [--display-every DISPLAY_EVERY]
-                        [--pdf-every PDF_EVERY] [--movie-every MOVIE_EVERY]
-                        [--show [SHOW]] [--aliens]
+                        [--pdf-every PDF_EVERY] [--pdf-force-every N]
+                        [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
                         [--window-scale WINDOW_SCALE]
                         [--stitch-scale {radial,tile,one}] [--no-fm-curve]
                         [--fm-preview] [--no-fm-preview]
@@ -637,10 +637,16 @@ options:
                         render cadence in evaluations
   --pdf-every PDF_EVERY
                         write annulusNN/eval_NNNN_panel.pdf every N
-                        evaluations and at each annulus' last (0 = none). One
-                        due while a panel is being drawn goes with the next
-                        panel drawn, so the run never waits for them. klip-tpe
-                        render --pdf-every N draws them all afterwards
+                        evaluations and at each annulus' last (0 = none,
+                        forced ones included). One due while a panel is being
+                        drawn goes with the next panel drawn, so the run never
+                        waits for them. klip-tpe render --pdf-every N draws
+                        them all afterwards
+  --pdf-force-every N   draw the step PDF every N evaluations even while
+                        another panel is being drawn, as each annulus' last
+                        always is, so a run faster than its PDFs still has
+                        those (0 = none forced). One waits for the panel being
+                        drawn, and the next is forced only once it is drawn
   --movie-every MOVIE_EVERY
                         rebuild annulusNN/progress.gif + .mp4 every N
                         evaluations (default: --pdf-every; 0 = annulus end
@@ -908,8 +914,8 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--stitch-injections {all,own}] [--overlap-pads |
                      --no-overlap-pads] [--display] [--no-display]
                      [--display-every DISPLAY_EVERY] [--pdf-every PDF_EVERY]
-                     [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
-                     [--window-scale WINDOW_SCALE]
+                     [--pdf-force-every N] [--movie-every MOVIE_EVERY]
+                     [--show [SHOW]] [--aliens] [--window-scale WINDOW_SCALE]
                      [--stitch-scale {radial,tile,one}] [--no-fm-curve]
                      [--fm-preview] [--no-fm-preview] [--no-liveness-check |
                      --strict-liveness]
@@ -1438,10 +1444,16 @@ options:
                         render cadence in evaluations
   --pdf-every PDF_EVERY
                         write annulusNN/eval_NNNN_panel.pdf every N
-                        evaluations and at each annulus' last (0 = none). One
-                        due while a panel is being drawn goes with the next
-                        panel drawn, so the run never waits for them. klip-tpe
-                        render --pdf-every N draws them all afterwards
+                        evaluations and at each annulus' last (0 = none,
+                        forced ones included). One due while a panel is being
+                        drawn goes with the next panel drawn, so the run never
+                        waits for them. klip-tpe render --pdf-every N draws
+                        them all afterwards
+  --pdf-force-every N   draw the step PDF every N evaluations even while
+                        another panel is being drawn, as each annulus' last
+                        always is, so a run faster than its PDFs still has
+                        those (0 = none forced). One waits for the panel being
+                        drawn, and the next is forced only once it is drawn
   --movie-every MOVIE_EVERY
                         rebuild annulusNN/progress.gif + .mp4 every N
                         evaluations (default: --pdf-every; 0 = annulus end
@@ -1665,8 +1677,9 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
                        [--run-dir RUN_DIR] [--batch BATCH] [--display]
                        [--no-display] [--display-every DISPLAY_EVERY]
-                       [--pdf-every PDF_EVERY] [--movie-every MOVIE_EVERY]
-                       [--show [SHOW]] [--aliens]
+                       [--pdf-every PDF_EVERY]
+                       [--pdf-force-every PDF_FORCE_EVERY]
+                       [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
                        [--window-scale WINDOW_SCALE]
                        [--stitch-scale {radial,tile,one}]
 
@@ -1865,6 +1878,7 @@ options:
   --no-display
   --display-every DISPLAY_EVERY
   --pdf-every PDF_EVERY
+  --pdf-force-every PDF_FORCE_EVERY
   --movie-every MOVIE_EVERY
   --show [SHOW]
   --aliens
@@ -2447,9 +2461,10 @@ usage: klip-tpe reproduce [-h] [--instrument {near,nomic,generic,ales}]
                           [--run-dir RUN_DIR] [--out OUT] [--batch BATCH]
                           [--display] [--no-display]
                           [--display-every DISPLAY_EVERY]
-                          [--pdf-every PDF_EVERY] [--movie-every MOVIE_EVERY]
-                          [--show [SHOW]] [--aliens]
-                          [--window-scale WINDOW_SCALE]
+                          [--pdf-every PDF_EVERY]
+                          [--pdf-force-every PDF_FORCE_EVERY]
+                          [--movie-every MOVIE_EVERY] [--show [SHOW]]
+                          [--aliens] [--window-scale WINDOW_SCALE]
                           [--stitch-scale {radial,tile,one}]
 
 options:
@@ -2646,6 +2661,7 @@ options:
   --no-display
   --display-every DISPLAY_EVERY
   --pdf-every PDF_EVERY
+  --pdf-force-every PDF_FORCE_EVERY
   --movie-every MOVIE_EVERY
   --show [SHOW]
   --aliens
