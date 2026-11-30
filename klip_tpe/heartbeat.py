@@ -203,6 +203,11 @@ class Heartbeat:
         """Write the file atomically, never raising.
 
         A reader never sees a partial file, and a full disk or a vanished directory never touches the search.
+
+        Returns
+        -------
+        path : file
+            The heartbeat file, rewritten whole from :meth:`snapshot`.
         """
         st = self.snapshot()
         tmp = f"{self.path}.{os.getpid()}.tmp"

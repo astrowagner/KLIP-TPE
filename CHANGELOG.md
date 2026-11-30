@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — 2026-11-30 (the cards' lines give a resumed run's share, and outputs include files and state)
+
+- **The pool's lines on the cards give the automatic share a resumed run left** (`PartitionedReducer.card_shares_run`,
+  `Runner._card_shares_kept`, `Runner._card_place_sync`).  The trials go out at that share, while the lines, as
+  each card starts and comes up, gave the share as set: `50 % of the search's trials` on a NOMIC run left at
+  34.2 % (a user's note of 2026-11-30).  A share that starts again, at another placement or number of cards, is
+  the one as set.
+- **The documentation rule counts the files a function writes, and the state it changes, among its outputs**,
+  each with an entry in a Returns or Yields section even where the function returns nothing (confirmed
+  2026-11-30).  `tests/test_docstrings.py` asks such a section of every function in its modules whose own body
+  writes a file (`_writes_file`: an `open` that writes or appends, `json.dump`, `np.save`, `savefig`,
+  `writeto`, `os.replace`, the `durable` writers and the like).  The 20 it found got one, among them
+  `durable.write` and `durable.append_line`, `heartbeat.Heartbeat.write`, `cli._card_for_run` and
+  `cli._klip_gram_for_run`, and the `rescore`, `elect`, `extract` and `testbed` commands.  No check sees the
+  state changed.  The functions of the card share, the pool, the resume and the restore list theirs
+  (`Runner._card_adapt`, `_card_adapt_whole`, `_card_place_sync`, `_append`, `_restore_best_images`,
+  `ProcessPool._dispatch`, `_take`, `_to_card`, `_card_result`, `_fail_all`, `PartitionedReducer._plan`,
+  `cli._register`, `cli._fill_from_registry`).  The modules not yet brought up to the rule take it as they are.
+- Docs: RUNNING.md.  Tests: `tests/test_card_whole.py`, `tests/test_docstrings.py`.
+
 ## Unreleased — 2026-11-30 (the share of whole trials weighs the jobs by their cost)
 
 - **`--gpu-share auto` under whole trials measures each side's work in the jobs' estimated cost**

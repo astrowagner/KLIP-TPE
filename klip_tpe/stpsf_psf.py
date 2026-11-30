@@ -570,6 +570,11 @@ def _write_cache(path: str, g: Dict[str, Any]) -> None:
         Path of the file.
     g : dict
         The grid.
+
+    Returns
+    -------
+    path : file
+        The cache file, the grid's slices and separations as FITS, written over.
     """
     from astropy.io import fits
     hdr = fits.Header()

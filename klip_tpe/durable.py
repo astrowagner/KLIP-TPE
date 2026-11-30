@@ -144,6 +144,11 @@ def write(path: str, data: Union[str, bytes], keep: Optional[str] = None) -> Non
         Where the version being replaced goes first, so the save before the newest stays on disk as well,
         None for nowhere.
 
+    Returns
+    -------
+    path : file
+        The file, holding all of ``data``.  ``keep`` holds what it replaced, when given.
+
     Notes
     -----
     The move to ``keep`` comes after the new data are durable, so a crash always leaves one complete
@@ -188,6 +193,11 @@ def append_line(path: str, line: str) -> None:
         The log.
     line : str
         The line, without its newline or with it.
+
+    Returns
+    -------
+    path : file
+        The log, with ``line`` added at its end on a line of its own.
     """
     with open(path, "ab+") as f:
         sep = b""

@@ -333,3 +333,34 @@ def test_trials_in_flight_take_the_share_of_a_new_placement(tmp_path):
     q, items, logs = resumed(None, old)
     assert not q._card_place_moved() and [it["card_shares"] for it in items] == [[24.0], [21.9], [24.0]]
     assert not any("in flight went out" in ln for ln in logs)
+
+
+def test_the_cards_lines_give_the_share_a_resumed_run_left(tmp_path):
+    """A resumed run's trials go out at the automatic share where it left it, and the pool's lines on the
+    cards give that share.  They gave the share as set, 50 % of the trials on a NOMIC run left at 34.2 %
+    (a user's note of 2026-11-30).  A share that starts again, at another placement, is the one as set."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 50.0, 25, "whole"
+    pr.card_factory = lambda r: object()
+    d = str(tmp_path / "run")
+    r = _runner(pr, space, obj, samp, cfg, d)
+    r.ia, r.history, r._card_shares = 0, None, [34.2]
+    st = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    q = _runner(pr, space, obj, samp, cfg, d)
+    q._apply_checkpoint(st, same_frames=False)
+    q._resumed = True
+    q._card_place_sync()
+    assert pr.card_shares_run == [34.2] and list(pr._card_spec().shares) == [34.2]
+    line = describe_card({"share": 34.2, "workers": 1, "ready": 1, "place": "whole", "info": {"name": "Card A"}})
+    assert line == "1 worker on Card A, 34.2 % of the search's trials, each wholly"
+    assert q._card_shares_now() == [34.2], "the trials go out at the same share"
+    pr.card_place = "split"
+    q2 = _runner(pr, space, obj, samp, cfg, d)
+    q2._apply_checkpoint(st, same_frames=False)
+    q2._resumed = True
+    q2._card_place_sync()
+    assert pr.card_shares_run is None and list(pr._card_spec().shares) == [50.0]
+    fresh = _runner(pr, space, obj, samp, cfg, str(tmp_path / "new"))
+    fresh._card_place_sync()
+    assert pr.card_shares_run is None, "a new run starts at the share as set"

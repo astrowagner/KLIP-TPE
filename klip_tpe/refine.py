@@ -1492,6 +1492,11 @@ def _atomic_json(path: str, obj: Any) -> None:
         Path of the file.
     obj : object
         The object.
+
+    Returns
+    -------
+    path : file
+        The file, holding ``obj`` as JSON, replaced whole.
     """
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -2294,6 +2299,11 @@ def _write_reports(out_dir: str, report: Dict[str, Any], log: Optional[Callable[
         The report.
     log : callable or None
         Function that takes the line saying where the reports went.  None logs nothing.
+
+    Returns
+    -------
+    rescore.json, rescore.txt : file
+        The re-score's report in ``out_dir``, as JSON and as text.
     """
     _atomic_json(os.path.join(out_dir, "rescore.json"), report)
     mode = report.get("tiles", "together")

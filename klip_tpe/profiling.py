@@ -179,6 +179,11 @@ class MainThreadSampler:
         top : int, default 40
             Number of functions per table.
 
+        Returns
+        -------
+        path : file
+            The report, rewritten whole from the samples so far.
+
         Notes
         -----
         The report goes to a temporary file that is then moved over the old one.  An error leaves the old one.

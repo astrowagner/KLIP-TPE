@@ -765,14 +765,16 @@ changes the placement sends the checkpoint's trials in flight with the share of 
 since theirs were of the other kind, of the trials or of their injected draws, and says so in the
 log.  Read as the new kind, a resume from split to whole sent 5 of its first 30 trials to the card,
 at the 24 % of the draws they had gone out with, and the card then idled for 23 minutes (a user's
-note of 2026-11-30).  A run made again from scratch measures other times and so sends the card other
-trials, which changes its scores by about 1e-5 of the noise.  A number, or one per card (`12,8`),
-stays as set and reproduces from scratch.  A run keeps `auto` or its numbers across resumes in
-`card.json`, as it keeps `--klip-gram`, and a resume that names another share writes it there with
-the time.  Until 2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30 before, and the runs
-started then keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card workers, run
-`run_20261114_232646`) a fixed 12 of the draws never ran slower than 30 and halved the search's time
-at small bins, and the card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
+note of 2026-11-30).  The pool's lines on the cards, as each starts and comes up, give the share the
+run left, which its trials go out with.  They gave the share as set until 2026-11-30.  A run made
+again from scratch measures other times and so sends the card other trials, which changes its scores
+by about 1e-5 of the noise.  A number, or one per card (`12,8`), stays as set and reproduces from
+scratch.  A run keeps `auto` or its numbers across resumes in `card.json`, as it keeps
+`--klip-gram`, and a resume that names another share writes it there with the time.  Until
+2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30 before, and the runs started then
+keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card workers, run `run_20261114_232646`) a
+fixed 12 of the draws never ran slower than 30 and halved the search's time at small bins, and the
+card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
 
 `--gpu-workers` (1 by default, 3 before 2026-11-29) is how many worker processes share each card,
 and a run keeps its number (`card.json`).  Each makes a CUDA context of its own, and without NVIDIA's

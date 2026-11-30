@@ -679,6 +679,13 @@ class _Readings:
             Why it is NaN.
         keep : bool, default True
             Whether it goes to the file, as every reading but a failed reduction's does.
+
+        Returns
+        -------
+        data : dict
+            The readings, with this one under ``key``.
+        path : file
+            The readings file, with the reading appended as a line of JSON when ``keep`` is set.
         """
         self.data[key] = (float(snr), why)
         if keep and self.path:
@@ -1061,6 +1068,13 @@ class FinalGrid:
         ``state_<time>`` and the stage starts afresh, saying so.  Under the linear mosaic the seams'
         responses are kept there too (``stitch_mosaic.json``, :meth:`klip_tpe.runner.Runner.keep_mosaic`),
         so a stage started again measures none of them twice, though the run records none.
+
+        Returns
+        -------
+        readings : _Readings
+            The readings kept in the directory, none on a fresh start.
+        options.json : file
+            The stage's options in the state directory, written on a fresh start.
         """
         if not self.state_dir:
             return
@@ -2126,6 +2140,11 @@ def _atomic_text(path: str, text: str) -> None:
         Path of the file.
     text : str
         Its content.
+
+    Returns
+    -------
+    path : file
+        The file, holding ``text``, replaced whole.
     """
     with open(path + ".tmp", "w") as f:
         f.write(text)

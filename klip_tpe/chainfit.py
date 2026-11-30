@@ -177,6 +177,11 @@ def write_line_nodes(path: str, spec: Dict[str, Any], a1: Sequence[float], a2: S
         Errors of ``a2``.
     comment : str, default ""
         A first comment line.
+
+    Returns
+    -------
+    path : file
+        The node file, written over, with the errors as comments.
     """
     with open(path, "w") as f:
         if comment:

@@ -486,6 +486,11 @@ def _write_fits(path: str, data: np.ndarray, header: Optional[Dict[str, Any]] = 
         The map.
     header : dict or None, default None
         Keywords, any value FITS refuses written as its text.
+
+    Returns
+    -------
+    path : file
+        The FITS file, written over.
     """
     from astropy.io import fits
     h = fits.Header()

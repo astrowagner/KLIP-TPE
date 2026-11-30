@@ -3343,6 +3343,9 @@ class PartitionedReducer(Reducer):
     card_place: Optional[str] = None
     #: the run's own placement, which the runner sets for the lines on the cards when ``card_place`` is None
     card_place_run: Optional[str] = None
+    #: the automatic share where a resumed run left it, one a card, which the runner sets for the pool's
+    #: lines on the cards and its share of a job that carries none, None for the share as set
+    card_shares_run: Optional[List[float]] = None
     #: the card, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it (set in the card workers
     #: alone), None for the environment's, one card
     card_device: Any = None
@@ -3825,12 +3828,16 @@ class PartitionedReducer(Reducer):
         -------
         spec : CardSpec or None
             The specification, or None without a share, a card reducer or a partition the card can
-            reduce.
+            reduce.  Its shares are the run's automatic share where it left it (``card_shares_run``), when
+            set, so the cards' lines give the share the trials go out with.
         """
         shares = self.card_shares_start()
         share = max(shares) if shares else 0.0
         if share <= 0:
             return None
+        kept = getattr(self, "card_shares_run", None)
+        if kept is not None and len(kept) == len(shares):
+            shares = [float(v) for v in kept]
         factory = self.card_factory or _gpu_card_factory()
         if factory is None:
             self._log(f"  card: a share of {share:g} % was asked, but klip_tpe.gpu_reducer is not there: CPU only")
@@ -4261,8 +4268,11 @@ class PartitionedReducer(Reducer):
         Returns
         -------
         plan : tuple of 2 lists or None
-            Threads and expected wall time of each job, or None when a partition has no estimate.  Each
-            request's ``cost`` gets its estimate.
+            Threads and expected wall time of each job, or None when a partition has no estimate.
+        cost : float
+            Set on each job's request to its estimate, when every job has one.
+        _recent_costs : collections.deque
+            The latest jobs' estimates, these ones added, against whose mean the threads are scaled.
         """
         costs = []
         for r, req in jobs:

@@ -18,6 +18,10 @@ What this test checks, on each module in ``DONE``:
   ``__init__`` may leave its parameters to the class docstring.
 * A function that returns a value has a ``Returns`` section, a generator a ``Yields`` section,
   with 1 to 3 sentences per entry.  A property only needs its summary.
+* A function that writes a file has a ``Returns`` (or ``Yields``) section too, since the rule counts
+  the files a function writes among its outputs, with the state it changes (2026-11-30).  The check
+  sees a file written in the function's own body (:func:`_writes_file`), and the state changed is
+  left to the reader.
 * A dataclass documents every field in an ``Attributes`` (or ``Parameters``) section.
 
 ``python tests/test_docstrings.py klip_tpe/MODULE.py`` lists what a module still lacks.
@@ -238,6 +242,51 @@ def _returns_value(fn: ast.AST) -> Tuple[bool, bool]:
     return ret, gen
 
 
+#: calls that write a file by their name alone, the package's own writers among them (``durable``)
+_WRITE_CALLS = {"savefig", "writeto", "to_csv", "to_parquet", "write_text", "write_bytes", "append_line",
+                "repair_tail"}
+#: calls that write a file by their module and name, such as ``json.dump``
+_WRITE_MODULE_CALLS = {("json", "dump"), ("pickle", "dump"), ("np", "save"), ("np", "savez"),
+                       ("np", "savez_compressed"), ("np", "savetxt"), ("numpy", "save"), ("numpy", "savez"),
+                       ("numpy", "savez_compressed"), ("numpy", "savetxt"), ("os", "replace"), ("os", "rename"),
+                       ("shutil", "copy"), ("shutil", "copy2"), ("shutil", "copyfile"), ("shutil", "copytree"),
+                       ("shutil", "move"), ("durable", "write")}
+
+
+def _writes_file(fn: ast.AST) -> bool:
+    """Tell whether a function's own body writes a file.
+
+    Parameters
+    ----------
+    fn : ast.AST
+        The function's node.
+
+    Returns
+    -------
+    writes : bool
+        True for an ``open`` with a mode that writes, appends or creates, or a call in
+        :data:`_WRITE_CALLS` or :data:`_WRITE_MODULE_CALLS`.
+    """
+    for node in _own_nodes(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+        if name == "open":
+            mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"),
+                                                                 None)
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) & set("wax+"):
+                return True
+        elif name in _WRITE_CALLS:
+            return True
+        elif isinstance(f, ast.Attribute):
+            base = f.value
+            mod = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else "")
+            if (mod, name) in _WRITE_MODULE_CALLS:
+                return True
+    return False
+
+
 def _decorators(fn: ast.AST) -> List[str]:
     """List the names of a function's or class's decorators.
 
@@ -330,6 +379,14 @@ def _check_function(where: str, fn: ast.AST, problems: List[str], class_doc: Opt
     elif ret:
         if "Returns" not in sec:
             problems.append(f"{where}: returns a value but has no Returns section")
+        else:
+            got = entries(sec["Returns"])
+            if not got:
+                problems.append(f"{where}: an empty Returns section")
+            _check_entries(where, sec, "Returns", list(got), problems)
+    elif _writes_file(fn):
+        if "Returns" not in sec:
+            problems.append(f"{where}: writes a file but has no Returns section")
         else:
             got = entries(sec["Returns"])
             if not got:
@@ -437,6 +494,11 @@ def test_the_checker_finds_what_is_missing(tmp_path):
     ----------
     tmp_path : pathlib.Path
         Temporary directory from pytest, where the faulty module is written.
+
+    Returns
+    -------
+    bad.py : file
+        The faulty module, written in ``tmp_path``.
     """
     bad = tmp_path / "bad.py"
     bad.write_text('''
@@ -453,6 +515,28 @@ def f(a, b=2):
 class C:
     def m(self):
         return 1
+
+def w(path):
+    \"\"\"Writes a thing.
+
+    Parameters
+    ----------
+    path : str
+        The file.
+    \"\"\"
+    with open(path, "a") as f:
+        f.write("x")
+
+def r(path):
+    \"\"\"Reads a thing.
+
+    Parameters
+    ----------
+    path : str
+        The file.
+    \"\"\"
+    with open(path) as f:
+        f.read()
 ''')
     old = globals()["ROOT"]
     try:
@@ -463,6 +547,7 @@ class C:
     assert "no Parameters entry for 'b'" in got and "'a' has 4 sentences" in got
     assert "returns a value but has no Returns section" in got
     assert "C: no docstring" in got and "C.m: no docstring" in got
+    assert "w: writes a file but has no Returns section" in got and " r: " not in got
 
 
 if __name__ == "__main__":

@@ -954,6 +954,14 @@ def _klip_gram_for_run(a, record: bool = True) -> None:
         The parsed command line, changed in place.
     record : bool, default True
         Whether a change is written to ``klip_gram.json``.  False keeps it for this command only.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its ``klip_gram`` settled.
+    klip_gram.json : file
+        The run's record of the mode, rewritten with the change and its time when this command line
+        changes the mode and ``record`` is set.
     """
     import json
     import time
@@ -1203,6 +1211,14 @@ def _card_for_run(a, record: bool = True) -> None:
         command line names the cards.
     record : bool, default True
         Whether a change is written to ``card.json``.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its card settings settled as the entry above lists them.
+    card.json : file
+        The run's record of the cards, rewritten with the change and its time when this command line
+        changes one and ``record`` is set.
 
     Raises
     ------
@@ -2626,6 +2642,11 @@ def _register(run_dir, argv=None) -> None:
         The command line recorded in place of this one.  A resume passes the complete command line it
         resolved to, since recording ``klip-tpe resume --show`` would leave the next resume an entry
         with no data root.
+
+    Returns
+    -------
+    runs.jsonl : file
+        The run registry (:func:`klip_tpe.registry.registry_path`), with a line for this run appended.
     """
     try:
         from .registry import register
@@ -2724,6 +2745,12 @@ def _fill_from_registry(a, argv=None) -> None:
         The parsed command line, changed in place.
     argv : sequence of str or None, default None
         This command line, for :func:`_explicit_dests`.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, each option restored from the record and ``_record_argv`` set to the command
+        line this resume runs.
 
     Raises
     ------
@@ -3117,6 +3144,11 @@ def cmd_rescore(a):
     a : argparse.Namespace
         The parsed command line.
 
+    Returns
+    -------
+    rescore.log : file
+        The log, appended in ``--out``, beside the re-score's reports (:func:`klip_tpe.refine.rescore`).
+
     Raises
     ------
     SystemExit
@@ -3188,6 +3220,11 @@ def cmd_elect(a):
     ----------
     a : argparse.Namespace
         The parsed command line.
+
+    Returns
+    -------
+    elect.log : file
+        The log, appended in ``--out``, beside the elected winners' products and curve.
 
     Raises
     ------
@@ -3302,6 +3339,11 @@ def cmd_extract(a):
     ----------
     a : argparse.Namespace
         The parsed command line.
+
+    Returns
+    -------
+    extract.log : file
+        The log, appended in ``--out``, beside the extraction's files (:func:`klip_tpe.extract.write_extract`).
 
     Raises
     ------
@@ -3429,6 +3471,11 @@ def cmd_testbed(a):
     ----------
     a : argparse.Namespace
         The parsed command line.  The results go to ``--out`` as JSON when it is given.
+
+    Returns
+    -------
+    out : file
+        The results as JSON at ``--out``, when it is given.
     """
     from .testbed import compare_density_models
     out = compare_density_models(nblock=a.nblock, bdim=a.bdim, n_iter=a.n_iter, n_init=a.n_init, nseed=a.nseed,

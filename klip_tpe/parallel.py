@@ -1497,6 +1497,11 @@ class ProcessPool:
         -------
         card : _Card or None
             The card, None when the job goes to the CPU workers.
+        card_eligible : int
+            The jobs a card could have taken, one more for this one when it could.
+        marked, refused, marked_cost, lost_cost : int, dict, float, float
+            The card's counts, this job counted in ``marked`` and its cost in ``marked_cost``, and in
+            ``refused`` and ``lost_cost`` too when the card's reducer turns it away.
         """
         if not getattr(req, "card", False) or pid not in self.card.reducers:
             return None
@@ -1649,6 +1654,19 @@ class ProcessPool:
         item : tuple
             The message, ``("card-ready", index, info)``, ``("card-failed", index, why)`` or
             ``("card", job_id, result, seconds, index)``.
+
+        Returns
+        -------
+        future : concurrent.futures.Future
+            The job's, given its result, or the job back among the CPU workers' waiting jobs.
+        ready, gone, ok : int, set, bool
+            The card's workers warmed up and those that could not start, and whether the card is in the run.
+        busy, jobs, memory, errors : float, int, int, int
+            The card's counts, with the job's seconds, and its result, its want of memory or its failure.
+        cost, cost_busy, cost_jobs, lost_cost : float, float, int, float
+            The same over the jobs with a cost estimate, a job sent back for memory counting in ``lost_cost``.
+        _notes : list of str
+            The lines for the log, with the card's coming up, a job sent back or the card going down.
         """
         kind = item[0]
         with self._lock:
@@ -1809,6 +1827,15 @@ class ProcessPool:
         Only as many jobs as workers are ever in the queue, so the order is decided here, when a worker
         comes free, not when a job was submitted, and so is a job's share of the thread budget
         (:meth:`_fit`).
+
+        Returns
+        -------
+        inq : multiprocessing.Queue
+            The CPU workers' queue, with the jobs sent.
+        _sent, _cost_out : dict
+            When each job sent went, and its estimated cost where its request has one, by job id.
+        _busy : int
+            The CPU workers with a job, one more for each job sent.
         """
         while self._waiting and self._busy < self.n:
             _, jid, pid, req = heapq.heappop(self._waiting)
@@ -1960,6 +1987,16 @@ class ProcessPool:
         ----------
         item : tuple
             ``(job_id, result or exception, seconds)``, or a card worker's message.
+
+        Returns
+        -------
+        future : concurrent.futures.Future
+            The job's, given its result or its exception.
+        cpu_busy, cpu_jobs, cpu_work : float, int, float
+            The CPU workers' counts, with the job's seconds from its sending to its result, and those the
+            worker timed reducing.
+        cpu_cost, cpu_cost_busy, cpu_cost_jobs : float, float, int
+            The same over the jobs with a cost estimate, with the job's estimated cost.
         """
         if isinstance(item, tuple) and item and isinstance(item[0], str):
             try:
@@ -2002,6 +2039,13 @@ class ProcessPool:
         ----------
         make_exc : callable
             Function ``n -> exception``, given the number of outstanding jobs.
+
+        Returns
+        -------
+        futures : list of concurrent.futures.Future
+            Every outstanding job's, given the exception, and the pool's emptied.
+        _waiting, _sent, _cost_out : list, dict, dict
+            Emptied, with the threads in flight and each card's jobs out.
         """
         with self._lock:
             futs, self._futures = self._futures, {}

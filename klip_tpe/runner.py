@@ -2284,9 +2284,41 @@ class Runner:
         return (str(was) if was in ("whole", "split") else "split") != self._card_place()
 
     def _card_place_sync(self) -> None:
-        """Give the reducer the run's placement (:meth:`_card_place`), for the pool's line on each card."""
+        """Give the reducer the run's placement and its automatic share, for the pool's line on each card.
+
+        A resumed run's trials go out at the automatic share where it left it (:meth:`_card_shares_kept`),
+        and the pool's lines said the share as set, 50 % of the trials on a NOMIC run left at 34.2 % (a
+        user's note of 2026-11-30).
+
+        Returns
+        -------
+        card_place_run : str
+            Set on the reducer, the run's placement (:meth:`_card_place`).
+        card_shares_run : list of float or None
+            Set on the reducer, the automatic share the run left, None for the share as set.
+        """
         if isinstance(self.reducer, PartitionedReducer):
             self.reducer.card_place_run = self._card_place()
+            self.reducer.card_shares_run = self._card_shares_kept()
+
+    def _card_shares_kept(self) -> Optional[List[float]]:
+        """Return the automatic share a resumed run left, which its trials go out with from the start.
+
+        Returns
+        -------
+        shares : list of float or None
+            One share a card, None without the automatic share, for a new run, or when the share starts
+            again, for another number of cards or another placement (:meth:`_card_shares_now`).
+        """
+        if not self._card_adaptive() or self._card_shares is None:
+            return None
+        try:
+            start = self.reducer.card_shares_start()
+        except ValueError:
+            return None
+        if len(self._card_shares) != len(start) or self._card_place_moved():
+            return None
+        return [float(v) for v in self._card_shares]
 
     def _despike_sync(self, run_dir: Optional[str] = None) -> None:
         """Give the objective's metric the despike rule a run was made with, as its ``run_setup.json`` says.
@@ -2346,14 +2378,14 @@ class Runner:
     def _card_adapt(self, ia: int, rec: Optional[EvalRecord] = None) -> None:
         """Count a search trial in, and every ``card_adapt_every`` trials re-balance the automatic share.
 
-        The cards' and the CPU workers' job rates at full load since the last re-balance set the new shares.
-        Under whole trials (:meth:`_card_place`) each card takes the share of the trials at which it and the
-        CPU workers keep pace (:func:`klip_tpe.parallel.card_balance_whole`).  Otherwise each takes the share
-        of the injected draws at which they would finish the trials' jobs together
-        (:func:`klip_tpe.parallel.card_balance`).  Each change is logged and appended to
-        ``card_shares.jsonl`` in the run directory.  A stretch that measured too few trials or jobs runs on
-        until it has them.  The trials dispatched from then on carry the new shares, and the checkpoint
-        keeps them.
+        The cards' and the CPU workers' rates at full load since the last re-balance set the new shares, of
+        work in the jobs' estimated cost under whole trials and of jobs under split.  Under whole trials
+        (:meth:`_card_place`) each card takes the share of the trials at which it and the CPU workers keep
+        pace (:meth:`_card_adapt_whole`).  Otherwise each takes the share of the injected draws at which they
+        would finish the trials' jobs together (:func:`klip_tpe.parallel.card_balance`).  Each change is
+        logged and appended to ``card_shares.jsonl`` in the run directory.  A stretch that measured too few
+        trials or jobs runs on until it has them.  The trials dispatched from then on carry the new shares,
+        and the checkpoint keeps them.
 
         Parameters
         ----------
@@ -2362,6 +2394,16 @@ class Runner:
         rec : EvalRecord or None, default None
             The trial's record, whose card (``meta['trial_card']``) and time (``reduce_s``) whole trials
             count.
+
+        Returns
+        -------
+        _card_shares : list of float
+            The new shares, when a re-balance changed them.
+        _card_win, _card_since, _card_trials : dict, int, list
+            The counts the stretch is measured from, and the trials counted since with each whole trial's
+            card and time, started again at each re-balance.
+        card_shares.jsonl : file
+            A line appended in the run directory for each change, with the stretch's counts.
         """
         every = self._card_adaptive()
         if not every or getattr(self, "_repro", None) is not None:      # a reproduction takes the recorded shares
@@ -2429,6 +2471,16 @@ class Runner:
             The counts now (:meth:`_card_counts`).
         win : dict
             The counts at the last re-balance.
+
+        Returns
+        -------
+        _card_shares : list of float
+            The new shares, when they changed.  The trials dispatched from then on carry them.
+        _card_win, _card_since, _card_trials : dict, int, list
+            ``now``, and no trials since, once the stretch measured enough to re-balance.
+        card_shares.jsonl : file
+            A line appended in the run directory for each change, with the stretch's counts, rates and
+            balanced shares.
         """
         from .parallel import card_balance_whole
         cur = self._card_shares_now()
@@ -4946,6 +4998,26 @@ class Runner:
         return y
 
     def _append(self, rec: EvalRecord) -> int:
+        """Add a scored trial to the annulus' history, with its flags, its rows in the logs and its setup file.
+
+        Parameters
+        ----------
+        rec : EvalRecord
+            The trial, floored here (:meth:`_floor_score`) and given its index.
+
+        Returns
+        -------
+        i : int
+            Its index in the history.
+        history : History
+            The annulus' history, with the trial's vector, score and flags.  A trial of several draws
+            keeps their number (``draw_n``) and its last draw's score (``draw_last``) among them.
+        results.txt, results.jsonl : file
+            The trial's row and record, appended in the run directory (:meth:`_log_row`).
+        evalNNNN_setup.txt : file
+            The trial's setup in the annulus' directory, when ``write_setup_files`` is set and it did not
+            fail.
+        """
         self._floor_score(rec)
         rec.index = len(self.history)
         fl = {"phase": rec.phase, "raw": rec.raw_score, "wall": rec.wall_s, "sources": rec.sources, "k": rec.k_used}
@@ -6489,7 +6561,18 @@ class Runner:
 
         An evaluation of several draws keeps its last draw's sources, so that draw is the one reduced, and
         its score is compared with that draw's own (a user's note of 2026-11-30).  The evaluation's score,
-        the mean of its draws, stands."""
+        the mean of its draws, stands.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        _best_images : dict
+            The incumbent's images, set from the re-reduction when it succeeds (:meth:`_set_best_images`).
+        """
         if self._best_images or self.history is None or len(self.history) == 0:
             return
         bi, bs = self.history.best()

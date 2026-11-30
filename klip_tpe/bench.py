@@ -259,6 +259,11 @@ def _append_summary(out_dir: str, rows: Iterable[Dict[str, Any]]) -> None:
         The benchmark's directory.
     rows : iterable of dict
         The rows, each with the keys of :data:`SUMMARY_COLUMNS`.
+
+    Returns
+    -------
+    bench_summary.txt : file
+        The benchmark's summary in ``out_dir``, with the rows appended, one a line.
     """
     path = os.path.join(out_dir, "bench_summary.txt")
     new = not os.path.exists(path)
