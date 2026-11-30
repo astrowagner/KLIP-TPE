@@ -981,6 +981,10 @@ BATCH_CARD_FULL = 0.9
 BATCH_DRY_IDLE = 0.5
 BATCH_CARD_IDLE = 0.3
 
+#: the part of the jobs measured on each side that must carry a cost estimate for the automatic share of whole
+#: trials to weigh the jobs by it rather than count them (:meth:`Runner._card_adapt_whole`)
+CARD_COST_COVER = 0.9
+
 
 def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = None,
                cards: Optional[Sequence[float]] = None) -> Tuple[int, str]:
@@ -1570,6 +1574,7 @@ class Runner:
         self._card_trial_shares: Dict[str, List[float]] = {}   # trial tag -> the shares it went out with
         self._card_trial_card: Dict[str, int] = {}          # trial tag -> its card under whole trials, -1 the CPU
         self._card_place_ckpt: Optional[str] = None         # the placement the checkpoint recorded
+        self._card_place_saved: Optional[str] = None        # the same, kept after the change is seen
         self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
         self._card_win: Optional[Dict[str, Any]] = None     # the counts at the last re-balance
         self._card_since = 0                                # search trials since then
@@ -1945,18 +1950,25 @@ class Runner:
         counts : dict or None
             ``marked``, ``jobs`` (reduced), ``refused`` (by reason), ``memory`` (out of memory), ``busy_s``,
             ``workers`` and ``share``, the cards together, ``cards`` (each card's ``jobs``, ``busy_s``,
-            ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted), ``cpu`` (the CPU
-            workers' ``jobs``, ``busy_s`` and ``workers``),
-            ``eligible`` (the jobs a card could have taken) and ``t``, when they were read, None without
-            card workers (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
+            ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted, and the
+            estimated cost of its jobs, ``cost``, ``cost_busy_s``, ``cost_jobs``, ``marked_cost`` and
+            ``lost_cost``), ``cpu`` (the CPU workers' ``jobs``, ``busy_s``, ``workers``, ``cost``,
+            ``cost_busy_s`` and ``cost_jobs``), ``eligible`` (the jobs a card could have taken) and ``t``,
+            when they were read, None without card workers
+            (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
         """
         cs = getattr(self.reducer, "card_summary", lambda: None)()
         if not cs:
             return None
+        def cost(c):                                # the estimated cost of the jobs that had one
+            return {"cost": float(c.get("cost") or 0.0), "cost_busy_s": float(c.get("cost_busy_s") or 0.0),
+                    "cost_jobs": int(c.get("cost_jobs") or 0)}
+
         cards = [{"jobs": int(c.get("jobs") or 0), "busy_s": float(c.get("busy_s") or 0.0),
                   "workers": max(int(c.get("workers") or 1), 1), "up": bool(c.get("up", True)),
                   "marked": int(c.get("marked") or 0), "refused": int(sum((c.get("refused") or {}).values())),
-                  "memory": int(c.get("memory") or 0)}
+                  "memory": int(c.get("memory") or 0), "marked_cost": float(c.get("marked_cost") or 0.0),
+                  "lost_cost": float(c.get("lost_cost") or 0.0), **cost(c)}
                  for c in (cs.get("cards") or [])]
         cpu = cs.get("cpu") or {}
         return {"marked": int(cs.get("marked") or 0), "jobs": int(cs.get("jobs") or 0),
@@ -1964,7 +1976,7 @@ class Runner:
                 "busy_s": float(cs.get("busy_s") or 0.0), "workers": max(int(cs.get("workers") or 1), 1),
                 "share": cs.get("share"), "cards": cards,
                 "cpu": {"jobs": int(cpu.get("jobs") or 0), "busy_s": float(cpu.get("busy_s") or 0.0),
-                        "workers": max(int(cpu.get("workers") or 1), 1)},
+                        "workers": max(int(cpu.get("workers") or 1), 1), **cost(cpu)},
                 "eligible": int(cs.get("eligible") or 0), "t": float(cs.get("t") or time.time())}
 
     def _cpu_counts(self) -> Optional[Dict[str, Any]]:
@@ -2254,6 +2266,23 @@ class Runner:
             return str(was) if was in CARD_PLACES else "split"
         return "whole"
 
+    def _card_place_moved(self) -> bool:
+        """Return whether this resume sends the trials elsewhere than the checkpoint did, whole or split.
+
+        The trials the checkpoint had in flight went out with shares of the other kind then, of the trials
+        or of their injected draws.
+
+        Returns
+        -------
+        moved : bool
+            True on a resume whose placement (:meth:`_card_place`) is not the checkpoint's, which a run
+            saved before 2026-11-29 records as none, its trials split.
+        """
+        if not getattr(self, "_resumed", False):
+            return False
+        was = getattr(self, "_card_place_saved", None)
+        return (str(was) if was in ("whole", "split") else "split") != self._card_place()
+
     def _card_place_sync(self) -> None:
         """Give the reducer the run's placement (:meth:`_card_place`), for the pool's line on each card."""
         if isinstance(self.reducer, PartitionedReducer):
@@ -2384,11 +2413,13 @@ class Runner:
             self.log(f"  card_shares.jsonl: {exc!r}")
 
     def _card_adapt_whole(self, ia: int, now: Dict[str, Any], win: Dict[str, Any]) -> None:
-        """Re-balance the automatic share of whole trials, from the job rates at full load since the last re-balance.
+        """Re-balance the automatic share of whole trials, from the work rates at full load since the last re-balance.
 
         Each card's new share is the one at which it and the CPU workers keep pace
         (:func:`klip_tpe.parallel.card_balance_whole`), its jobs turned away or too large for its memory going
-        to the CPU workers.  The trials' mean times from dispatch go to ``card_shares.jsonl`` too, as a record.
+        to the CPU workers.  The work is the jobs' estimated cost when nearly every job measured had one
+        (:data:`CARD_COST_COVER`), else their number.  The trials' mean times from dispatch go to
+        ``card_shares.jsonl`` too, as a record.
 
         Parameters
         ----------
@@ -2403,15 +2434,32 @@ class Runner:
         cur = self._card_shares_now()
         if not cur:
             return
-        cpu = (now["cpu"]["jobs"] - win["cpu"]["jobs"], now["cpu"]["busy_s"] - win["cpu"]["busy_s"],
-               now["cpu"]["workers"])
+
+        def d(a, b, k):
+            return a.get(k, 0) - b.get(k, 0)
+
+        pairs = list(zip(now["cards"], win["cards"]))
+        sides = [(now["cpu"], win["cpu"])] + [(c, w) for c, w in pairs if c["up"]]
+        # the estimated cost when nearly every job measured had one, on every side that did jobs
+        use_cost = all(d(a, b, "cost_jobs") >= CARD_COST_COVER * d(a, b, "jobs") and d(a, b, "cost_busy_s") > 0
+                       for a, b in sides if d(a, b, "jobs") > 0) and d(now["cpu"], win["cpu"], "cost_jobs") > 0
+
+        def side(a, b):
+            if use_cost:
+                return d(a, b, "cost"), d(a, b, "cost_busy_s"), a["workers"], d(a, b, "cost_jobs")
+            return d(a, b, "jobs"), d(a, b, "busy_s"), a["workers"], d(a, b, "jobs")
+
+        cpu = side(now["cpu"], win["cpu"])
         cards, passed = [], []
-        for c, w in zip(now["cards"], win["cards"]):
-            cards.append(None if not c["up"] else (c["jobs"] - w["jobs"], c["busy_s"] - w["busy_s"], c["workers"]))
-            marked = int(c.get("marked", 0)) - int(w.get("marked", 0))
-            lost = (int(c.get("refused", 0)) - int(w.get("refused", 0))
-                    + int(c.get("memory", 0)) - int(w.get("memory", 0)))
-            passed.append(None if marked <= 0 else min(max(1.0 - lost / marked, 0.0), 1.0))
+        for c, w in pairs:
+            cards.append(side(c, w) if c["up"] else None)
+            marked_cost, lost_cost = d(c, w, "marked_cost"), d(c, w, "lost_cost")
+            marked = d(c, w, "marked")
+            lost = d(c, w, "refused") + d(c, w, "memory")
+            if use_cost and marked_cost > 0:
+                passed.append(min(max(1.0 - lost_cost / marked_cost, 0.0), 1.0))
+            else:
+                passed.append(None if marked <= 0 else min(max(1.0 - lost / marked, 0.0), 1.0))
         new, measured = card_balance_whole(cpu, cards, cur, passed)
         if new is None:
             return                              # too few jobs measured: the stretch goes on
@@ -2424,18 +2472,33 @@ class Runner:
         if new == cur:
             return
         self._card_shares = list(new)
-        rates = ", ".join(f"card {k} {60 * r:.0f}" if len(new) > 1 else f"card {60 * r:.0f}"
-                          for k, r in enumerate(measured["card_rates"]) if r is not None)
+        mu_c = measured["cpu_rate"]
+        if use_cost:
+            each = [(k, r / mu_c) for k, r in enumerate(measured["card_rates"]) if r is not None]
+            what = ("the card did " + f"{each[0][1]:.2f}" if len(new) == 1 else
+                    " and ".join(f"card {k} {x:.2f}" if n else f"card {k} did {x:.2f}"
+                                 for n, (k, x) in enumerate(each)))
+            how = f"at full load {what} times the CPU workers' work, by the jobs' estimated cost"
+        else:
+            rates = ", ".join(f"card {k} {60 * r:.0f}" if len(new) > 1 else f"card {60 * r:.0f}"
+                              for k, r in enumerate(measured["card_rates"]) if r is not None)
+            how = f"jobs a minute at full load {rates}, CPU workers {60 * mu_c:.0f}"
         self.log(f"  card: share of the trials {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} "
-                 f"trials, jobs a minute at full load {rates}, CPU workers {60 * measured['cpu_rate']:.0f}")
+                 f"trials, {how}")
+
+        def counts(a, b):
+            return {"jobs": d(a, b, "jobs"), "busy_s": round(d(a, b, "busy_s"), 3), "workers": a["workers"],
+                    "cost": round(d(a, b, "cost"), 6), "cost_busy_s": round(d(a, b, "cost_busy_s"), 3),
+                    "cost_jobs": d(a, b, "cost_jobs")}
         nc, tc = mean(-1)
         entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
                  "place": "whole", "shares": list(new), "previous": list(cur), "trials": n_trials,
-                 "cpu": {"jobs": cpu[0], "busy_s": round(cpu[1], 3), "workers": cpu[2], "trials": nc, "mean_s": tc},
-                 "cards": [None if c is None else {"jobs": c[0], "busy_s": round(c[1], 3), "workers": c[2],
-                                                   "passed": None if p is None else round(p, 4),
-                                                   "trials": mean(k)[0], "mean_s": mean(k)[1]}
-                           for k, (c, p) in enumerate(zip(cards, passed))],
+                 "units": "cost" if use_cost else "jobs",
+                 "cpu": dict(counts(now["cpu"], win["cpu"]), rate=round(mu_c, 6), trials=nc, mean_s=tc),
+                 "cards": [None if not c["up"] else
+                           dict(counts(c, w), rate=None if r is None else round(r, 6),
+                                passed=None if p is None else round(p, 4), trials=mean(k)[0], mean_s=mean(k)[1])
+                           for k, ((c, w), p, r) in enumerate(zip(pairs, passed, measured["card_rates"]))],
                  "balanced": measured["balanced"], "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
             with open(os.path.join(self.run_dir, "card_shares.jsonl"), "a") as f:
@@ -4888,6 +4951,11 @@ class Runner:
         fl = {"phase": rec.phase, "raw": rec.raw_score, "wall": rec.wall_s, "sources": rec.sources, "k": rec.k_used}
         if rec.meta.get("score_unfloored") is not None:
             fl["unfloored"] = float(rec.meta["score_unfloored"])
+        if int(rec.meta.get("draw_n") or 1) > 1:      # the sources are the last draw's, its score among these
+            fl["draw_n"] = int(rec.meta["draw_n"])
+            last = (rec.meta.get("draw_scores") or [None])[-1]
+            if last is not None:
+                fl["draw_last"] = float(last)
         i = self.history.append(np.array(rec.x), np.nan if rec.score is None else rec.score, fl)
         if self._repro is not None:
             self._repro.check(rec)
@@ -5317,7 +5385,7 @@ class Runner:
                 dispatch(item)
 
         try:
-            for item in self._take_resume_pending():
+            for item in self._resume_items():
                 dispatch(item)
             if not pend and len(self.history) < n_iter:
                 if auto:
@@ -5419,7 +5487,8 @@ class Runner:
         """Return the trials a checkpoint had in flight, rebuilt for :meth:`_search_pipeline`, once.
 
         They must continue this annulus' history, the first being its next evaluation, else they are asked
-        again.  Each keeps the shares it went out with (``card_shares``), so its jobs go to the same cards.
+        again.  Each keeps the shares it went out with (``card_shares``), so its jobs go to the same cards,
+        unless the placement changed (:meth:`_card_place_moved`), when :meth:`_resume_items` drops them.
 
         Returns
         -------
@@ -5437,6 +5506,31 @@ class Runner:
             items.append({"phase": d["phase"], "x": x, "cfg": self.space.decode(x), "tag": d["tag"],
                           "draws": [[Source(*s) for s in dr] for dr in d["draws"]],
                           "rng_after": d["rng_after"], "card_shares": d.get("card_shares")})
+        return items
+
+    def _resume_items(self) -> List[Dict[str, Any]]:
+        """Return the trials a checkpoint had in flight (:meth:`_take_resume_pending`), to go out again.
+
+        Each keeps the shares it went out with, unless this resume changed the placement
+        (:meth:`_card_place_moved`).  Its shares were then of the other kind, of the trials or of their
+        injected draws, so it goes out with the share of the moment, which its record then carries.  Read
+        as the new kind, the old shares had sent 5 of a resume's first 30 trials to the card, which then
+        idled for 23 minutes (a user's note of 2026-11-30).
+
+        Returns
+        -------
+        items : list of dict
+            The trials, as :meth:`_take_resume_pending` builds them.
+        """
+        items = self._take_resume_pending()
+        if any(it.get("card_shares") is not None for it in items) and self._card_place_moved():
+            for it in items:
+                it["card_shares"] = None
+            place = self._card_place()
+            what = {"whole": "the trials", "split": "the injected draws"}
+            self.log(f"  card: the {len(items)} trial(s) in flight went out with shares of "
+                     f"{what['split' if place == 'whole' else 'whole']}, so they go out again with the share of "
+                     f"{what[place]} now")
         return items
 
     #: a stage is worth a log line once it has run this many times the recent median
@@ -6391,7 +6485,11 @@ class Runner:
         """Resume: the incumbent's images are not checkpointed, so reduce the best-so-far
         evaluation once more (same config, same injected positions, same contrast) and
         take that as the best images -- the live display's Best cells, the KLIP-FM
-        preview and the fallback products need them.  One evaluation's cost."""
+        preview and the fallback products need them.  One evaluation's cost.
+
+        An evaluation of several draws keeps its last draw's sources, so that draw is the one reduced, and
+        its score is compared with that draw's own (a user's note of 2026-11-30).  The evaluation's score,
+        the mean of its draws, stands."""
         if self._best_images or self.history is None or len(self.history) == 0:
             return
         bi, bs = self.history.best()
@@ -6400,9 +6498,12 @@ class Runner:
         fl = self.history.flags[bi] if bi < len(self.history.flags) else {}
         srcs = [Source(*s) for s in (fl.get("sources") or [])] or None
         contrast = self.contrast
+        # a checkpoint made before 2026-11-30 keeps no draw count: the run's own, of its search trials
+        n = int(fl.get("draw_n") or max(int(getattr(self.cfg, "n_remeasure", 1) or 1), 1))
+        which = f"draw {n} of {n} of " if n > 1 else ""
         st = self.rng.bit_generator.state                  # the re-reduction must not move the search RNG
         try:
-            self.log(f"[ann {ia+1}] resume: re-reducing the best-so-far eval {bi+1} (score {bs:.3f}) "
+            self.log(f"[ann {ia+1}] resume: re-reducing {which}the best-so-far eval {bi+1} (score {bs:.3f}) "
                      f"to restore its images")
             rec, inj, clean = self.evaluate(self.history.X[bi].copy(), str(fl.get("phase", "tpe")),
                                             contrast=contrast, sources=srcs, tag=f"a{ia+1}_e{bi+1}_rebest")
@@ -6412,8 +6513,16 @@ class Runner:
                 rec.k_used = fl["k"]
             if inj.image is not None and inj.image.ndim == 2 and not rec.meta.get("failed"):
                 self._set_best_images(rec, inj, clean)
-                self.log(f"[ann {ia+1}] resume: best images restored (re-scored {rec.score if rec.score is None else round(rec.score, 3)}"
-                         f" vs logged {bs:.3f}; the logged score stands)  {rec.wall_s:.0f}s")
+                got = "None" if rec.score is None else f"{rec.score:.3f}"
+                if n > 1:
+                    last = fl.get("draw_last")
+                    self.log(f"[ann {ia+1}] resume: best images restored from draw {n} of {n}, re-scored {got}"
+                             + (f" against that draw's logged {float(last):.3f}" if last is not None else "")
+                             + f" (the eval's logged score {bs:.3f}, the mean of its {n} draws, stands)"
+                             f"  {rec.wall_s:.0f}s")
+                else:
+                    self.log(f"[ann {ia+1}] resume: best images restored (re-scored {got} against the logged "
+                             f"{bs:.3f}, which stands)  {rec.wall_s:.0f}s")
         except Exception as exc:
             self.log(f"  resume: could not restore the best images: {exc!r}")
         finally:
@@ -9106,6 +9215,7 @@ class Runner:
         cs = st.get("card_shares")                 # the automatic share where the run left it
         self._card_shares = [float(v) for v in cs] if isinstance(cs, list) and cs else None
         self._card_place_ckpt = st.get("card_place")    # None in a run saved before 2026-11-29
+        self._card_place_saved = self._card_place_ckpt
         self._reproduce_of = st.get("reproduce_of")      # the run this directory reproduces, if any
         self.wall_prev = float(st.get("wall_s", 0.0))
         # A crash can leave half a line at the end of the logs, past every line a checkpoint

@@ -81,6 +81,10 @@ class ReductionRequest:
     card_shares : tuple of float or None, default None
         Each card's share for this job's trial, in percent, which the automatic share sets trial by
         trial.  None takes the pool's.
+    cost : float or None, default None
+        The job's estimated single-thread seconds (:meth:`Reducer.cost_estimate`), which
+        :class:`PartitionedReducer` sets when it plans the jobs' threads.  The pool sums it over the jobs
+        each side reduced, the work the automatic share of whole trials balances.
     """
     params: Dict[str, Any]
     injections: Optional[Sequence[Source]] = None
@@ -105,6 +109,8 @@ class ReductionRequest:
     card_group: Optional[Tuple[Tuple[str, Any], ...]] = None
     #: each card's share for this job's trial (the automatic share), None for the pool's
     card_shares: Optional[Tuple[float, ...]] = None
+    #: the job's estimated single-thread seconds, set where the jobs' threads are planned, None without one
+    cost: Optional[float] = None
 
 
 @dataclass
@@ -4255,7 +4261,8 @@ class PartitionedReducer(Reducer):
         Returns
         -------
         plan : tuple of 2 lists or None
-            Threads and expected wall time of each job, or None when a partition has no estimate.
+            Threads and expected wall time of each job, or None when a partition has no estimate.  Each
+            request's ``cost`` gets its estimate.
         """
         costs = []
         for r, req in jobs:
@@ -4265,6 +4272,8 @@ class PartitionedReducer(Reducer):
             if c is None or not np.isfinite(c) or c <= 0:
                 return None
             costs.append(float(c))
+        for (_, req), c in zip(jobs, costs):
+            req.cost = c
         with self._start_lock:
             if self._recent_costs is None:
                 self._recent_costs = collections.deque(maxlen=max(64, 4 * self.n_procs()))

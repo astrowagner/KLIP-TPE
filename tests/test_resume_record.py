@@ -124,3 +124,32 @@ def test_no_usable_record_says_so_instead_of_failing_deep_inside(reg):
     a = _ns()
     cli._fill_from_registry(a, ["resume"])
     assert a.root is None                       # nothing to restore, and no exception
+
+
+def test_the_subcommand_of_a_record_is_found_past_a_wrappers_options():
+    """A run started through a wrapper records the wrapper's command line, its own options first."""
+    names = cli._subcommands()
+    assert {"near", "resume", "generic"} <= names
+    assert cli._record_command(["klip-tpe", "near", "--root", "x"], names) == ("near", ["--root", "x"])
+    assert cli._record_command(["linked.py", "--link", "bin", "filter", "--", "resume", "--run-dir", "d"],
+                               names) == ("resume", ["--run-dir", "d"])
+    assert cli._record_command(["linked.py", "--link", "bin", "resume"], names) == ("resume", [])
+    assert cli._record_command(["linked.py", "--link", "bin"], names) is None
+    assert cli._record_command(["klip-tpe"], names) is None
+
+
+def test_a_wrapped_runs_records_are_read_and_the_probe_is_quiet(reg, capsys):
+    """A run started as ``linked.py --link ... -- near ...`` resumes from its record like any other.  Each
+    resume took the run directory for the subcommand of such a record, and argparse printed its usage and
+    ``invalid choice`` on stderr, two more times with every resume (a user's note of 2026-11-30).  A record
+    that still fails to parse is passed over without a word."""
+    wrapped = ["klip_tpe_linked.py", "--link", "bin", "filter", "angsep", "anglemax", "--"] + FULL[1:]
+    registry.register(reg, argv=[t if t != "RUN" else reg for t in wrapped])
+    registry.register(reg, argv=["klip_tpe_linked.py", "--link", "bin", "--", "--run-dir", reg])
+    registry.register(reg, argv=["klip-tpe", "near", "--nights", "one", "--run-dir", reg])
+    a = _ns()
+    cli._fill_from_registry(a, ["resume"])
+    assert a.root == ["/data/NEAR2_py"] and a.nights == [1, 2, 3]
+    err = capsys.readouterr().err
+    assert "usage" not in err and "invalid" not in err, err
+    assert a._record_argv[1:3] == ["near", "--run-dir"] and "/data/NEAR2_py" in a._record_argv

@@ -102,13 +102,13 @@ class Hungry(StandIn):
         return self.r.reduce(req)
 
 
-def _run(tmp_path, name, factory=None, share=SHARE, rule="trial", devices=None, adapt=0, place="split"):
+def _run(tmp_path, name, factory=None, share=SHARE, rule="trial", devices=None, adapt=0, place="split", n_iter=10):
     red, space, obj, samp, _ = build_synthetic_run()
     pr = PartitionedReducer(red.reducers, max_workers=4, pool="processes")
     if factory is not None:
         pr.card_share, pr.card_workers, pr.card_factory, pr.card_rule = share, 2, factory, rule
         pr.card_device, pr.card_adapt_every, pr.card_place = devices, adapt, place
-    cfg = RunConfig(ann_edges=[8, 30], n_iter=[10], n_init=4, seed=11, defaults={"k_klip": 5},
+    cfg = RunConfig(ann_edges=[8, 30], n_iter=[n_iter], n_init=4, seed=11, defaults={"k_klip": 5},
                     n_remeasure=2, batch=2, validation=ValidationConfig(n_top=1, n_valid=1))
     logs = []
     run_dir = str(tmp_path / name)
@@ -203,10 +203,13 @@ def test_without_the_card_the_run_goes_on_on_the_cpu(tmp_path, cpu_only, kind, w
 
 
 @pytest.mark.slow
-def test_a_job_past_a_workers_memory_goes_to_the_cpu_and_the_card_stays(tmp_path, cpu_only):
+def test_a_job_past_a_workers_memory_goes_to_the_cpu_and_the_card_stays(tmp_path, cpu_only, monkeypatch):
     """NEAR2's second s6 test run lost the card after three jobs ran out of memory in annulus 2.
     A job past its worker's share now goes to the CPU workers, named in the log, and the card
-    stays in the run: the same jobs come back each time, and the scores are the CPU's."""
+    stays in the run: the same jobs come back each time, and the scores are the CPU's.  Their
+    estimated cost counts as lost to the card."""
+    from klip_tpe.synthetic import SyntheticReducer
+    monkeypatch.setattr(SyntheticReducer, "cost_estimate", lambda self, params, **kw: 2.0)
     recs, logs, run_dir = _run(tmp_path, "hungry", Hungry.from_cpu)
     assert _scores(recs) == _scores(cpu_only[0])
     assert any("each worker held to 43.2 GB of its memory" in ln for ln in logs), logs
@@ -215,6 +218,10 @@ def test_a_job_past_a_workers_memory_goes_to_the_cpu_and_the_card_stays(tmp_path
     assert not any("goes on without it" in ln for ln in logs)
     card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
     assert card["up"] and card["memory"] > 0 and card["jobs"] > 0
+    each = card["cards"][0]
+    assert each["lost_cost"] == pytest.approx(2.0 * card["memory"])
+    assert each["cost"] == pytest.approx(2.0 * card["jobs"])
+    assert each["marked_cost"] == pytest.approx(2.0 * card["marked"])
     assert any("needed more than a worker's share of its memory" in ln and "the card reduced" in ln for ln in logs), \
         [ln for ln in logs if "the card reduced" in ln]
     for r in recs:                     # every job past the share was reduced on the CPU
@@ -557,6 +564,8 @@ def test_two_cards_each_take_their_jobs(monkeypatch):
     from klip_tpe.space import Config
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     red, *_ = build_synthetic_run()
+    # the stand-in reducer estimates no cost, so give each job one, as this package's reducer does
+    monkeypatch.setattr(type(next(iter(red.reducers.values()))), "cost_estimate", lambda self, params, **kw: 2.0)
     pr = PartitionedReducer(red.reducers, max_workers=4, pool="processes")
     heard = []
     pr.card_share, pr.card_workers, pr.card_factory = [40.0, 35.0], 1, Seen.from_cpu
@@ -584,6 +593,14 @@ def test_two_cards_each_take_their_jobs(monkeypatch):
     assert any(ln.startswith("  card 1: 1 worker on stand-in card (CUDA_VISIBLE_DEVICES=B)") for ln in notes), notes
     assert summary["cpu"]["jobs"] + summary["jobs"] == len(tags) * len(parts) and summary["cpu"]["busy_s"] > 0
     assert summary["eligible"] == len(tags) * len(parts) and summary["shares"] == [40.0, 35.0]
+    # each job went out with its estimated cost, which each side sums over the jobs it reduced
+    assert summary["cpu"]["cost_jobs"] == summary["cpu"]["jobs"]
+    assert summary["cpu"]["cost"] == pytest.approx(2.0 * summary["cpu"]["jobs"])
+    assert summary["cpu"]["cost_busy_s"] == pytest.approx(summary["cpu"]["busy_s"], abs=1e-3)
+    assert [c["cost_jobs"] for c in summary["cards"]] == [c["jobs"] for c in summary["cards"]]
+    assert all(c["cost"] == pytest.approx(2.0 * c["jobs"]) and c["marked_cost"] == pytest.approx(c["cost"])
+               and c["lost_cost"] == 0.0 and c["cost_busy_s"] == pytest.approx(c["busy_s"], abs=1e-3)
+               for c in summary["cards"])
     assert "card 0: " in describe_card(summary) and " and card 1: " in describe_card(summary)
 
 
@@ -676,3 +693,26 @@ def test_whole_trials_go_to_one_place_and_change_no_score(tmp_path, cpu_only):
     assert any("2 workers on stand-in card (driver 0.0), 50 % of the search's trials, each wholly" in ln
                for ln in logs), logs
     assert json.load(open(os.path.join(run_dir, "checkpoint.json")))["card_place"] == "whole"
+
+
+@pytest.mark.slow
+def test_the_automatic_share_of_whole_trials_weighs_the_jobs_by_their_cost(tmp_path, monkeypatch):
+    """Whole trials on a stand-in card under the automatic share: the pool sums the estimated cost each side
+    reduced, the re-balances weigh the jobs by it, and each trial's jobs go where its shares say."""
+    from klip_tpe.synthetic import SyntheticReducer
+    monkeypatch.setattr(SyntheticReducer, "cost_estimate",
+                        lambda self, params, **kw: 1.0 + 10.0 / max(float(params.get("bin") or 1), 1.0))
+    recs, logs, run_dir = _run(tmp_path, "whole_auto", StandIn.from_cpu, place="whole", adapt=3, n_iter=24)
+    lines = [json.loads(ln) for ln in open(os.path.join(run_dir, "card_shares.jsonl"))]
+    assert lines and all(e["units"] == "cost" and e["place"] == "whole" for e in lines), lines
+    e = lines[0]
+    assert e["cpu"]["cost_jobs"] == e["cpu"]["jobs"] >= 10 and e["cards"][0]["cost_jobs"] == e["cards"][0]["jobs"] >= 3
+    assert e["cpu"]["rate"] == pytest.approx(e["cpu"]["workers"] * e["cpu"]["cost"] / e["cpu"]["cost_busy_s"], rel=1e-3)
+    assert any("times the CPU workers' work, by the jobs' estimated cost" in ln for ln in logs), \
+        [ln for ln in logs if "card: share" in ln]
+    for r in recs:
+        if r["phase"] in ("seed", "reseed"):
+            continue
+        shares = r["meta"].get("card_shares")
+        assert shares, r["meta"]
+        assert r["meta"]["trial_card"] == (0 if card_trial_pick(f"a1_e{r['index'] + 1}", shares) == 0 else -1)

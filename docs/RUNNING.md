@@ -727,37 +727,52 @@ the automatic share again.
 injected draws under split) where Linux shows a card and CuPy is installed (else no card worker
 starts, as on a Mac) and re-balances it every 25 trials (`--gpu-adapt-every`).  Each re-balance
 measures, over the trials since the last, the rate of the CPU workers and of each card: its workers
-over its mean job time, the jobs it would finish a second with every worker busy.  The workers time
-their own jobs, so no queue enters the rates.  Of all the jobs, a card should reduce its rate over
-the sum of the rates.  Under whole trials a trial's jobs go to one place, so that is the card's
-share of the trials (`parallel.card_balance_whole`), divided by the part of its trials' jobs it reduced
-itself, the rest turned away or too large for its memory and reduced by the CPU workers.  The card
-and the CPU workers then keep pace, and the search, which takes its oldest trial first, waits for
-neither.  Under split it is that number of jobs over the jobs the card could have taken, the clean
-ones going to the CPU workers (`parallel.card_balance`), and the card and the CPU workers finish
-the trials' jobs together.  Either way the share moves toward that point by the square root of the
-ratio each time, the ratio held within a factor of 2, and stays where it is within 5 % of it.  Such a change goes
-to the log as `card: share of the trials 50 % -> 54.8 % over the last 25 trials, jobs a minute at
-full load card 45, CPU workers 30` (`card: share 12 % -> 17 % ...` under split), and to
-`card_shares.jsonl` in the run directory, with each side's trials and their mean time from dispatch
-under whole trials.  Until 2026-11-29 the share of whole trials balanced those times.  Under load they
-are mostly queueing, measured from trials dispatched up to tens of minutes before, and on a NOMIC
-search of Procyon the share swung between its floor and its cap (50, 30, 95, 6, 95 and 67 % in
-3.1 h) while the side at the cap built a backlog the search waited behind (a user's note of
-2026-11-29).  A model of that pipeline (one card, 24 CPU workers) settles near the capacities' point
-with the rates, and runs about 1.3 times as many trials.  Under either placement the share never
-drops below 2 %, so the card's speed stays measured, all the cards together take at most 95 %, and a stretch with too few trials or jobs
-measured runs on until it has them.  Each trial goes out with the shares of the moment and keeps
-them, in its record (`meta.card_shares`) and among the checkpoint's trials in flight, and the
-checkpoint keeps the share at that time, so a resume reduces every trial with the shares it went
-out with.  A run made again from scratch measures other times and so sends the card other
-trials, which changes its scores by about 1e-5 of the noise.  A number, or one per card
-(`12,8`), stays as set and reproduces from scratch.  A run keeps `auto` or its numbers across
-resumes in `card.json`, as it keeps `--klip-gram`, and a resume that names another share writes
-it there with the time.  Until 2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30
-before, and the runs started then keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card
-workers, run `run_20261114_232646`) a fixed 12 of the draws never ran slower than 30 and halved
-the search's time at small bins, and the card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
+times the work it did over its seconds in jobs, the work it would do a second with every worker
+busy.  The workers time their own jobs, so no queue enters the rates.  Of all the work, a card
+should do its rate over the sum of the rates.  Under whole trials the work is the jobs' estimated
+cost, the single-thread seconds the reducer expects each to take (`cost_estimate`, from which the
+pool already gives a job its threads), when at least nine in ten of the jobs measured on each side
+have one, and else their number.  A trial's jobs go to one place, so that is the card's share of the
+trials (`parallel.card_balance_whole`), divided by the part of its trials' work it did itself, the
+rest turned away or too large for its memory and done by the CPU workers.  The card and the CPU
+workers then keep pace, and the search, which takes its oldest trial first, waits for neither.
+Under split the work is the jobs' number, and the share is the card's part of the jobs over the jobs
+it could have taken, the clean ones going to the CPU workers (`parallel.card_balance`), and the card
+and the CPU workers finish the trials' jobs together.  Either way the share moves toward that point
+by the square root of the ratio each time, the ratio held within a factor of 2, and stays where it
+is within 5 % of it.  Such a change goes to the log as `card: share of the trials 50 % -> 41.6 %
+over the last 25 trials, at full load the card did 0.53 times the CPU workers' work, by the jobs'
+estimated cost` (`jobs a minute at full load card 45, CPU workers 30` where the jobs are counted,
+and `card: share 12 % -> 17 % ...` under split), and to `card_shares.jsonl` in the run directory.
+Its lines under whole trials keep the `units`, each side's jobs, busy seconds, cost, `rate` and
+trials with their mean time from dispatch, and each card's `passed` and `balanced` share.  A trial's
+cost changes more than tenfold with its bin, so rates in jobs followed the mix of bins each side got
+in a stretch, and on NOMIC's next search of Procyon the balanced share went 27, 39, 40, 14 and 47 %
+in five stretches (a user's note of 2026-11-30).  A model of that search (48 CPU workers, one card,
+46 % of the trials at bin 1) gives a standard deviation of 7 to 10 points between stretches by jobs
+and 1 to 2 by estimated cost, and the same trials an hour within 2 %.  Until 2026-11-29 the share of
+whole trials balanced the trials' times.  Under load they are mostly queueing, measured from trials
+dispatched up to tens of minutes before, and on a NOMIC search of Procyon the share swung between
+its floor and its cap (50, 30, 95, 6, 95 and 67 % in 3.1 h) while the side at the cap built a
+backlog the search waited behind (a user's note of 2026-11-29).  A model of that pipeline (one card,
+24 CPU workers) settles near the capacities' point with the rates, and runs about 1.3 times as many
+trials.  Under either placement the share never drops below 2 %, so the card's speed stays measured,
+all the cards together take at most 95 %, and a stretch with too few trials or jobs measured runs on
+until it has them.  Each trial goes out with the shares of the moment and keeps them, in its record
+(`meta.card_shares`) and among the checkpoint's trials in flight, and the checkpoint keeps the share
+at that time, so a resume reduces every trial with the shares it went out with.  A resume that
+changes the placement sends the checkpoint's trials in flight with the share of the moment instead,
+since theirs were of the other kind, of the trials or of their injected draws, and says so in the
+log.  Read as the new kind, a resume from split to whole sent 5 of its first 30 trials to the card,
+at the 24 % of the draws they had gone out with, and the card then idled for 23 minutes (a user's
+note of 2026-11-30).  A run made again from scratch measures other times and so sends the card other
+trials, which changes its scores by about 1e-5 of the noise.  A number, or one per card (`12,8`),
+stays as set and reproduces from scratch.  A run keeps `auto` or its numbers across resumes in
+`card.json`, as it keeps `--klip-gram`, and a resume that names another share writes it there with
+the time.  Until 2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30 before, and the runs
+started then keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card workers, run
+`run_20261114_232646`) a fixed 12 of the draws never ran slower than 30 and halved the search's time
+at small bins, and the card's draws agreed with the CPU's (+0.3 +/- 0.2 %).
 
 `--gpu-workers` (1 by default, 3 before 2026-11-29) is how many worker processes share each card,
 and a run keeps its number (`card.json`).  Each makes a CUDA context of its own, and without NVIDIA's
@@ -1584,6 +1599,14 @@ run_20260912_104108  orphaned     1204        19.4h     10  1
 * **stopped** / **finished** — no processes; `finished` means the run completed.
 
 `--root <data root>` also picks up runs started before this version, or by someone else.
+
+A resume without `--root` takes the data root, and the other options the reducer needs that its
+command line does not type, from the newest record of the run that carries a root.  A run started
+through a wrapper records the wrapper's command line, such as `linked.py --link bin filter -- near
+...`, and the resume finds the subcommand past the wrapper's options (`cli._record_command`).  Until
+2026-11-30 it took the first word after the program for the subcommand, so such a record never
+parsed, nothing came from it, and argparse printed its usage on stderr two more times with every
+resume (a user's note of 2026-11-30).  A record that still does not parse is passed over quietly.
 
 A process counts as part of a run when it runs klip-tpe and one of its arguments resolves to
 the run's directory, a relative one against the process's working directory, or when the

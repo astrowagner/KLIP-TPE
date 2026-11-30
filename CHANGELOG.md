@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased — 2026-11-30 (the share of whole trials weighs the jobs by their cost)
+
+- **`--gpu-share auto` under whole trials measures each side's work in the jobs' estimated cost**
+  (`Runner._card_adapt_whole`, `parallel.card_balance_whole`, `CARD_COST_COVER`).  Each job carries the
+  single-thread seconds the reducer expects of it (`ReductionRequest.cost`, from `cost_estimate`, which already
+  set its threads), and the pool sums it over the jobs each side reduced, with their seconds
+  (`ProcessPool.card_summary`: `cost`, `cost_busy_s` and `cost_jobs`, and each card's `marked_cost` and
+  `lost_cost`).  A side's rate is its workers times that cost over those seconds.  Where fewer than nine in ten
+  of a side's jobs have an estimate, the jobs are counted as before.  The part of a card's trials it did itself
+  (`passed`) is by cost too.
+- A trial's cost changes more than tenfold with its bin, and a 25-trial stretch gives the card 5 to 10 trials,
+  so rates in jobs followed each side's mix of bins.  On a NOMIC search of Procyon at `6e7cf45` the balanced
+  share went 27, 39, 40, 14 and 47 % in five stretches (a user's note of 2026-11-30).  A model of that search
+  (48 CPU workers, one card worker, 46 % of the trials at bin 1, the estimate 20 % off by bin) gives a standard
+  deviation of 7 to 10 points between stretches by jobs and 1 to 2 by cost, with the same trials an hour within
+  2 %.  The log line gives the card's work at full load against the CPU workers': `card: share of the trials
+  50 % -> 41.6 % over the last 25 trials, at full load the card did 0.53 times the CPU workers' work, by the
+  jobs' estimated cost`.  `card_shares.jsonl` adds the `units`, and each side's cost and `rate`.
+- **A resume that changes the placement sends the trials in flight with the share of the moment**
+  (`Runner._resume_items`, `Runner._card_place_moved`).  Their own shares were of the other kind, of the injected
+  draws or of the trials.  Read as the new kind, a resume from split to whole sent 5 of its first 30 trials to
+  the card, at the 24 % of the draws they had gone out with, and the card then idled for 23 minutes.  Their
+  records carry the shares they go out with.
+- **A resume reads the records of a run started through a wrapper** (`cli._record_command`,
+  `cli._fill_from_registry`).  Such a run records the wrapper's command line, as `klip_tpe_linked.py --link bin
+  filter angsep anglemax -- resume ...`, and the resume took the word after the program for the subcommand.  No
+  record of the run parsed, nothing was restored from one, and argparse printed its usage and `invalid choice` on
+  stderr two more times with every resume.  The subcommand is now the first argument when it is one, else the
+  first after a `--`, else the first anywhere, and a record that still fails to parse is passed over quietly.  A
+  wrapped run's resume now restores what its command line does not type, as any run's does.
+- **The resume's restore of the best images names the draw it reduced** (`Runner._restore_best_images`).  An
+  evaluation of several draws keeps its last draw's sources, so the restore reduced that draw, and it compared
+  the draw's score with the evaluation's mean: `re-scored 17.459 vs logged 16.916`.  The line now reads `best
+  images restored from draw 3 of 3, re-scored 17.459 against that draw's logged 17.459 (the eval's logged score
+  16.916, the mean of its 3 draws, stands)`.  The history's flags keep each evaluation's `draw_n` and
+  `draw_last` for it.  A checkpoint made before takes the run's number of draws and leaves out the draw's score.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_card_whole.py`, `tests/test_card_worker.py`,
+  `tests/test_resume_record.py`, `tests/test_restore_best.py`.
+
 ## Unreleased — 2026-11-29 (the share of whole trials follows the capacities, not the queues)
 
 - **`--gpu-share auto` under whole trials balances the job rates at full load** (`parallel.card_balance_whole`,

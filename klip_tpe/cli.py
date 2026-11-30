@@ -27,7 +27,7 @@ import math
 import os
 import sys
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _near_objects(a, log=print):
@@ -1851,10 +1851,11 @@ def _add_near_args(p):
                         "klip_tpe.gpu_reducer), the rest on the CPU workers, or of their injected draws under "
                         "--gpu-place split. 'auto' (the default for a new run, where Linux shows a card and the "
                         "module is there, else 0): start at 50 of the trials (12 of the draws under split) and "
-                        "re-balance every --gpu-adapt-every trials from the cards' and the CPU workers' job rates "
-                        "at full load, so that they keep pace (under split: finish the trials' jobs together). "
-                        "A number, or one per card (12,8), stays as set. A run keeps its share, and each "
-                        "trial's, across resumes (card.json, the checkpoint)")
+                        "re-balance every --gpu-adapt-every trials from the work the cards and the CPU workers do "
+                        "a second at full load, the jobs weighed by their estimated cost, so that they keep pace "
+                        "(under split: from the jobs, so that they finish the trials' jobs together). A number, "
+                        "or one per card (12,8), stays as set. A run keeps its share, and each trial's, across "
+                        "resumes (card.json, the checkpoint)")
     p.add_argument("--gpu-place", choices=("whole", "split"), default=None,
                    help="where the share sends the search's trials. 'whole' (the default for a new run): each "
                         "trial, clean reduction and all, to one card or to the CPU workers, by the hash of the "
@@ -2666,6 +2667,50 @@ def _explicit_dests(argv=None) -> set:
         return set()
 
 
+def _record_command(argv, names) -> Optional[Tuple[str, List[str]]]:
+    """Return a recorded command line's subcommand and the arguments after it.
+
+    A run started through a wrapper records the wrapper's command line, such as ``linked.py --link bin filter
+    -- resume ...``, so the subcommand is the first argument when it is one, else the first after a ``--``,
+    else the first one anywhere (a user's note of 2026-11-30).
+
+    Parameters
+    ----------
+    argv : sequence of str
+        The command line, the program's name first.
+    names : collection of str
+        The subcommands.
+
+    Returns
+    -------
+    command : tuple of (str, list of str) or None
+        The subcommand and the arguments after it, None when the line names none.
+    """
+    toks = [str(t) for t in list(argv)[1:]]
+    if toks and toks[0] in names:
+        return toks[0], toks[1:]
+    if "--" in toks:
+        after = toks[toks.index("--") + 1:]
+        if after and after[0] in names:
+            return after[0], after[1:]
+    for i, t in enumerate(toks):
+        if t in names:
+            return t, toks[i + 1:]
+    return None
+
+
+def _subcommands() -> set:
+    """Return the names of klip-tpe's subcommands.
+
+    Returns
+    -------
+    names : set of str
+        The subcommands, as the parser takes them.
+    """
+    import argparse as _ap
+    return {n for act in _build_parser()._actions if isinstance(act, _ap._SubParsersAction) for n in act.choices}
+
+
 def _fill_from_registry(a, argv=None) -> None:
     """Make ``klip-tpe resume`` work with no arguments, from the command line the run recorded when it started.
 
@@ -2720,16 +2765,19 @@ def _fill_from_registry(a, argv=None) -> None:
     # root in it.  Walk back until one carries the data root, preferring the newest that
     # does -- a run restarted against moved data must still resume against the new location.
     from .registry import records_for
+    import contextlib
+    import io
     prev = unknown = None
     head = "near"
     rest: list = []
+    names = _subcommands()
     for cand_rec in records_for(rec["run_dir"]) or ([rec] if rec.get("argv") else []):
-        rec_argv = cand_rec.get("argv") or []
-        if len(rec_argv) < 2:
+        found = _record_command(cand_rec.get("argv") or [], names)
+        if found is None:
             continue
         try:
             rest, skip = [], False
-            for tok in rec_argv[2:]:                   # drop program name and subcommand
+            for tok in found[1]:                       # the subcommand's arguments, less the run directory
                 if skip:
                     skip = False
                     continue
@@ -2741,9 +2789,11 @@ def _fill_from_registry(a, argv=None) -> None:
                 rest.append(tok)
             # re-read it as the subcommand that created the run: a `near` command line
             # carries options `resume` does not define, and parse_known_args tolerates
-            # flags that have since been renamed or removed
-            head = rec_argv[1]
-            cand, unk = _build_parser().parse_known_args([head, "--run-dir", a.run_dir] + rest)
+            # flags that have since been renamed or removed.  A line that still fails says
+            # so on stderr, which the probe keeps quiet
+            head = found[0]
+            with contextlib.redirect_stderr(io.StringIO()):
+                cand, unk = _build_parser().parse_known_args([head, "--run-dir", a.run_dir] + rest)
         except SystemExit:
             continue
         except Exception:

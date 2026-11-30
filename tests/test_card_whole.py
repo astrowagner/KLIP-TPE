@@ -23,6 +23,7 @@ import os
 import pytest
 
 from klip_tpe import Runner, cli
+from klip_tpe.optimizers import History
 from klip_tpe.parallel import card_balance_whole, card_trial_pick, describe_card
 from klip_tpe.reducer import PartitionedReducer
 
@@ -63,6 +64,16 @@ def test_the_balance_of_whole_trials_follows_the_capacities():
     two, m2 = card_balance_whole((10, 20.0, 8), [(10, 10.0, 1), (10, 10.0, 1)], [50.0, 50.0])
     assert m2["balanced"] == [round(100 / 6, 2)] * 2 and two[0] == two[1] and sum(two) <= 95.0
     assert card_balance_whole((10, 20.0, 8), [(10, 10.0, 1), None], [20.0, 7.0])[0][1] == 7.0
+
+
+def test_the_balance_of_whole_trials_takes_work_in_cost():
+    """With a fourth number, the jobs measured, the first is the work in estimated cost, and the least jobs
+    a stretch needs count the jobs, not the work."""
+    # the CPU workers 8 x 40 / 80 s = 4 a second, the card 50 / 50 s = 1: a fifth of the work
+    new, m = card_balance_whole((40.0, 80.0, 8, 40), [(50.0, 50.0, 1, 5)], [20.0])
+    assert new == [20.0] and m["cpu_rate"] == 4.0 and m["card_rates"] == [1.0] and m["balanced"] == [20.0]
+    assert card_balance_whole((40.0, 80.0, 8, 9), [(50.0, 50.0, 1, 5)], [20.0])[0] is None, "9 jobs"
+    assert card_balance_whole((40.0, 80.0, 8, 40), [(50.0, 50.0, 1, 2)], [20.0])[0] is None, "2 on the card"
 
 
 def test_the_share_of_whole_trials_settles_however_long_the_queues(tmp_path, monkeypatch):
@@ -238,3 +249,87 @@ def test_a_whole_trials_calls_carry_one_cards_share(tmp_path, n):
         fn()
     assert len(seen) == n + 1 and all(kw == {} for _, kw in seen), seen
     assert r._card_trial_card.pop(tags[None]) == -1
+
+
+def test_the_share_of_whole_trials_weighs_the_jobs_by_their_cost(tmp_path):
+    """The work is the jobs' estimated cost when nearly all have one, so a stretch that gave the card the
+    heavy jobs and one that gave it the light ones measure the same capacities.  Counted, the jobs gave a
+    balance of 2.4 % and then 71 %.  A NOMIC search's 25-trial stretches went 27, 39, 40, 14 and 47 % (a
+    user's note of 2026-11-30).  The jobs turned away count by their cost too, and without enough costs
+    the jobs are counted as before."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 30.0, 25, "whole"
+    logs = []
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), logs)
+    os.makedirs(r.run_dir, exist_ok=True)
+    r.ia, r.history = 0, None
+
+    def counts(card, cpu, lost=0.0, cpu_costed=None):
+        # (jobs, cost, seconds) on each side, the card at 1 s a unit of cost and a CPU worker at 2 s
+        n_cost = cpu[0] if cpu_costed is None else cpu_costed
+        return {"cards": [{"jobs": card[0], "busy_s": card[2], "workers": 1, "up": True, "marked": card[0],
+                           "refused": 0, "memory": 0, "cost": card[1], "cost_busy_s": card[2],
+                           "cost_jobs": card[0], "marked_cost": card[1] + lost, "lost_cost": lost}],
+                "cpu": {"jobs": cpu[0], "busy_s": cpu[2], "workers": 8, "cost": cpu[1] * n_cost / max(cpu[0], 1),
+                        "cost_busy_s": cpu[2] * n_cost / max(cpu[0], 1), "cost_jobs": n_cost}}
+
+    def stretch(now, win):
+        r._card_since = 25
+        r._card_adapt_whole(0, now, win)
+        return json.loads(open(os.path.join(r.run_dir, "card_shares.jsonl")).read().splitlines()[-1])
+
+    zero = counts((0, 0.0, 0.0), (0, 0.0, 0.0))
+    one = counts((5, 50.0, 50.0), (40, 40.0, 80.0))       # the card 5 heavy jobs, the CPU workers 40 light
+    e = stretch(one, zero)
+    assert e["units"] == "cost" and e["balanced"] == [20.0] and e["shares"] == [24.5]
+    assert e["cpu"]["rate"] == 4.0 and e["cards"][0]["rate"] == 1.0 and e["cards"][0]["cost"] == 50.0
+    assert e["cpu"]["jobs"] == 40 and e["cpu"]["cost_jobs"] == 40 and e["cards"][0]["passed"] == 1.0
+    assert logs[-1] == ("  card: share of the trials 30 % -> 24.5 % over the last 25 trials, at full load the card "
+                        "did 0.25 times the CPU workers' work, by the jobs' estimated cost"), logs[-1]
+    two = counts((45, 90.0, 90.0), (50, 140.0, 280.0))    # then 40 light ones, and 10 heavy ones
+    e = stretch(two, one)
+    assert e["balanced"] == [20.0] and e["shares"] == [22.1], "the same capacities, whatever the mix"
+    # half the work of the card's trials went back to the CPU workers: twice the trials for the same work
+    three = counts((55, 100.0, 100.0), (60, 160.0, 320.0), lost=10.0)
+    e = stretch(three, two)
+    assert e["cards"][0]["passed"] == 0.5 and e["balanced"] == [40.0]
+    # under nine in ten of the CPU workers' jobs with a cost: the jobs are counted
+    four = counts((65, 110.0, 110.0), (80, 200.0, 360.0), lost=10.0, cpu_costed=70)
+    e = stretch(four, three)
+    assert e["units"] == "jobs" and logs[-1].endswith("jobs a minute at full load card 60, CPU workers 240"), logs[-1]
+
+
+def test_trials_in_flight_take_the_share_of_a_new_placement(tmp_path):
+    """A resume that changes the placement sends the trials in flight with the share of the moment, of the
+    new kind.  They had kept their old shares, and a resume from split to whole read 24 % of the injected
+    draws as 24 % of the trials (a user's note of 2026-11-30).  The same placement keeps them."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every = 50.0, 25
+    d = str(tmp_path / "run")
+    r = _runner(pr, space, obj, samp, cfg, d)
+    r.ia, r.history, r._card_shares = 0, None, [24.0]
+    st = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    old = {k: v for k, v in st.items() if k != "card_place"}     # a split run, saved before 2026-11-29
+    x = space.default_vector()
+    flight = [{"phase": "tpe", "x": list(x), "tag": f"a1_e{k}", "draws": [[]], "rng_after": None,
+               "card_shares": [24.0 if k % 2 else 21.9]} for k in (1, 2, 3)]
+
+    def resumed(place, ckpt):
+        logs = []
+        pr.card_place = place
+        q = _runner(pr, space, obj, samp, cfg, d, logs)
+        q._apply_checkpoint(ckpt, same_frames=False)
+        q._resumed, q.ia, q.history = True, 0, History(len(x))
+        q._resume_pending = [dict(f) for f in flight]
+        return q, q._resume_items(), logs
+
+    q, items, logs = resumed("whole", old)
+    assert q._card_place_moved() and [it["card_shares"] for it in items] == [None] * 3
+    assert any("the 3 trial(s) in flight went out with shares of the injected draws, so they go out again with "
+               "the share of the trials now" in ln for ln in logs), logs
+    assert q._card_shares_now() == [50.0], "the share of the trials starts again"
+    q, items, logs = resumed(None, old)
+    assert not q._card_place_moved() and [it["card_shares"] for it in items] == [[24.0], [21.9], [24.0]]
+    assert not any("in flight went out" in ln for ln in logs)
