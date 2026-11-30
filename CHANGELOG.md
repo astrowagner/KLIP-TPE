@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-11-30 (the CPU workers' rate at full load, and a reproduction trial by trial)
+
+- **The share of whole trials takes the CPU workers' rate only from a stretch that kept them busy**
+  (`Runner._card_adapt_whole`, `CARD_FULL_LOAD`, `card_balance_whole(cpu_rate=)`).  A stretch in which they spent
+  under 80 % of their worker-seconds with a job, from the idle time the pool counts (`idle_dry_s`), takes their
+  rate from the last stretch that kept them busy.  Their jobs run up to 3 times as fast on workers mostly idle,
+  each alone on the cores, so a stretch in which the card held the search up read the CPU workers at about 3
+  times their rate at full load.  On NOMIC's search of Procyon at `2594b9e` the balanced share twice read 22 %
+  that way, against 36 to 50 % in the stretches that kept the workers busy, and over eight stretches it had a
+  standard deviation of 11 points (a user's note of 2026-11-30).  Until a stretch has kept them busy, the
+  stretch's own rate counts.  The log line says when the rate is carried, and `card_shares.jsonl` keeps the
+  workers' `load`, the stretch's own rate (`measured`) and whether the rate was `carried`.  The card's rate
+  barely moved with its own load there, and still counts from every stretch.
+- **A reproduction sends each trial where its record says it went** (`RecordedRun.placement_for_tag`,
+  `Runner._card_trial_where`).  A whole trial goes to the card it records (`trial_card`, -1 for the CPU
+  workers), and a trial without one has its injected draws shared out.  Every trial took the run's last
+  placement before, so a run whose placement a resume changed, as NOMIC's search of Procyon went whole, then
+  split, then whole, was reproduced with some of its trials on other devices (a note from the GitHub agent of
+  2026-11-30).
+- Docs: RUNNING.md.  Tests: `tests/test_card_whole.py`, `tests/test_reproduce.py`.
+
 ## Unreleased — 2026-11-30 (the cards' lines give a resumed run's share, and outputs include files and state)
 
 - **The pool's lines on the cards give the automatic share a resumed run left** (`PartitionedReducer.card_shares_run`,

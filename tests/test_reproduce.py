@@ -71,6 +71,32 @@ def test_the_plan_hands_out_each_history_in_order(tmp_path):
         plan.calibration(1, 5)
 
 
+def test_a_reproduction_sends_each_trial_where_its_record_says(tmp_path):
+    """A run whose placement changed partway, as a resume can make it, is reproduced with each trial where its
+    record says it went, not at the run's last placement (a note from the GitHub agent, 2026-11-30).  A whole
+    trial records its card, -1 for the CPU workers, and a record without one is a split trial."""
+    d = tmp_path / "run"
+    d.mkdir()
+    recs = [_rec(0, 0, "seed", card_shares=[50.0], trial_card=0), _rec(0, 1, card_shares=[50.0], trial_card=-1),
+            _rec(0, 2, card_shares=[24.0]), _rec(0, 3, card_shares=[24.0], trial_card=0)]
+    (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    plan = RecordedRun(str(d))
+    plan.start(0)
+    assert plan.placement_for_tag("a1_seed") == ("whole", 0) and plan.placement_for_tag("a1_e2") == ("whole", -1)
+    assert plan.placement_for_tag("a1_e3") == ("split", None) and plan.placement_for_tag("a1_e4") == ("whole", 0)
+    assert plan.placement_for_tag("a1_e9") is None and plan.placement_for_tag("a1_reseed") is None
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share = 50.0
+    r = Runner(pr, space, obj, samp, cfg, str(tmp_path / "out"), log=lambda s: None)
+    r._repro, r._repro_place = plan, "whole"
+    assert r._card_trial_where("a1_e2", [50.0]) == -1 and r._card_trial_where("a1_e4", [24.0]) == 0
+    assert r._card_trial_where("a1_e3", [24.0]) is None, "split, though the run ended whole"
+    r._repro_place = "split"
+    assert r._card_trial_where("a1_seed", [50.0]) == 0, "whole, though the run ended split"
+    assert r._card_trial_where("a1_e9", [50.0]) is None, "a tag of no trial takes the run's last placement"
+
+
 # ------------------------------------------------------------------ whole runs
 
 def _objs(**over):

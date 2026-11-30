@@ -735,7 +735,13 @@ pool already gives a job its threads), when at least nine in ten of the jobs mea
 have one, and else their number.  A trial's jobs go to one place, so that is the card's share of the
 trials (`parallel.card_balance_whole`), divided by the part of its trials' work it did itself, the
 rest turned away or too large for its memory and done by the CPU workers.  The card and the CPU
-workers then keep pace, and the search, which takes its oldest trial first, waits for neither.
+workers then keep pace, and the search, which takes its oldest trial first, waits for neither.  The
+CPU workers' rate counts only from a stretch that kept them busy at least 80 % of their
+worker-seconds (`CARD_FULL_LOAD`), and a stretch that left them idler takes their rate from the last
+one that did.  Their jobs run up to 3 times as fast on workers mostly idle, each alone on the cores,
+so a stretch in which the card held the search up read the CPU workers at 3 times their rate at full
+load, and on NOMIC's search of Procyon the balanced share twice read 22 % that way (a user's note of
+2026-11-30).  The card's rate barely moved with its own load there, and counts from every stretch.
 Under split the work is the jobs' number, and the share is the card's part of the jobs over the jobs
 it could have taken, the clean ones going to the CPU workers (`parallel.card_balance`), and the card
 and the CPU workers finish the trials' jobs together.  Either way the share moves toward that point
@@ -1253,7 +1259,10 @@ The data arguments come from the run's record, as for `resume`, and its cards fr
 which the reproduction only reads.  Each annulus' calibration comes from
 `annulusNN/calibration.json`, each search trial's configuration, draws and cards' shares from
 `results.jsonl`, and the re-calibrations from where the run's histories restart, so the run's trials
-are reduced again as they were made.  The generator's state at the end of each annulus' search comes
+are reduced again as they were made.  Each trial goes where its record says it went: a whole trial to
+the card it records (`trial_card`, -1 for the CPU workers), and a trial without one with its injected
+draws shared out.  A run whose placement a resume changed is so reproduced trial by trial.  Until
+2026-11-30 every trial took the run's last placement (a note from the GitHub agent of that date).  The generator's state at the end of each annulus' search comes
 from `rng_states.jsonl`, which runs write since 2026-11-29, or from the first validation candidate's
 `annulusNN/val_cand01.pkl` in a run made before.  The validation, the election and every stage after
 them then draw what the run drew.  The reproduction keeps the run's last number of trials in flight,

@@ -984,6 +984,10 @@ BATCH_CARD_IDLE = 0.3
 #: the part of the jobs measured on each side that must carry a cost estimate for the automatic share of whole
 #: trials to weigh the jobs by it rather than count them (:meth:`Runner._card_adapt_whole`)
 CARD_COST_COVER = 0.9
+#: the part of their worker-seconds the CPU workers must have spent with a job, in a stretch of whole trials,
+#: for its rate to count as theirs at full load.  A job runs up to 3 times faster on workers mostly idle
+#: (:meth:`Runner._card_adapt_whole`)
+CARD_FULL_LOAD = 0.8
 
 
 def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = None,
@@ -1577,6 +1581,7 @@ class Runner:
         self._card_place_saved: Optional[str] = None        # the same, kept after the change is seen
         self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
         self._card_win: Optional[Dict[str, Any]] = None     # the counts at the last re-balance
+        self._card_cpu_full: Optional[Tuple[str, float]] = None   # the CPU workers' last rate at full load, its units
         self._card_since = 0                                # search trials since then
         self._batch_win: Optional[Dict[str, Any]] = None    # the measures at the last change of batch
         self._batch_since = 0                               # search trials since then
@@ -1953,7 +1958,8 @@ class Runner:
             ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted, and the
             estimated cost of its jobs, ``cost``, ``cost_busy_s``, ``cost_jobs``, ``marked_cost`` and
             ``lost_cost``), ``cpu`` (the CPU workers' ``jobs``, ``busy_s``, ``workers``, ``cost``,
-            ``cost_busy_s`` and ``cost_jobs``), ``eligible`` (the jobs a card could have taken) and ``t``,
+            ``cost_busy_s``, ``cost_jobs`` and ``idle_dry_s``, where the pool counts it), ``eligible`` (the jobs a
+            card could have taken) and ``t``,
             when they were read, None without card workers
             (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
         """
@@ -1976,7 +1982,8 @@ class Runner:
                 "busy_s": float(cs.get("busy_s") or 0.0), "workers": max(int(cs.get("workers") or 1), 1),
                 "share": cs.get("share"), "cards": cards,
                 "cpu": {"jobs": int(cpu.get("jobs") or 0), "busy_s": float(cpu.get("busy_s") or 0.0),
-                        "workers": max(int(cpu.get("workers") or 1), 1), **cost(cpu)},
+                        "workers": max(int(cpu.get("workers") or 1), 1), **cost(cpu),
+                        **({"idle_dry_s": float(cpu["idle_dry_s"])} if cpu.get("idle_dry_s") is not None else {})},
                 "eligible": int(cs.get("eligible") or 0), "t": float(cs.get("t") or time.time())}
 
     def _cpu_counts(self) -> Optional[Dict[str, Any]]:
@@ -2362,8 +2369,15 @@ class Runner:
         -------
         where : int or None
             The card, counted from 0, -1 for the CPU workers, None under ``"split"`` or without a card.
+            A reproduction sends each trial where its record says it went
+            (:meth:`klip_tpe.reproduce.RecordedRun.placement_for_tag`), whatever the run's last placement.
         """
-        if self._card_place() != "whole" or not isinstance(self.reducer, PartitionedReducer):
+        if not isinstance(self.reducer, PartitionedReducer):
+            return None
+        got = getattr(getattr(self, "_repro", None), "placement_for_tag", lambda t: None)(tag)
+        if got is not None:
+            return None if got[0] == "split" else int(got[1])
+        if self._card_place() != "whole":
             return None
         try:
             sh = list(shares) if shares is not None else list(self.reducer.card_shares_start())
@@ -2460,8 +2474,10 @@ class Runner:
         Each card's new share is the one at which it and the CPU workers keep pace
         (:func:`klip_tpe.parallel.card_balance_whole`), its jobs turned away or too large for its memory going
         to the CPU workers.  The work is the jobs' estimated cost when nearly every job measured had one
-        (:data:`CARD_COST_COVER`), else their number.  The trials' mean times from dispatch go to
-        ``card_shares.jsonl`` too, as a record.
+        (:data:`CARD_COST_COVER`), else their number.  A stretch that kept the CPU workers busy under
+        :data:`CARD_FULL_LOAD` of their worker-seconds takes their rate from the last stretch that kept them
+        busy, since their jobs then ran up to 3 times as fast, each alone on the cores.  The trials' mean times
+        from dispatch go to ``card_shares.jsonl`` too, as a record.
 
         Parameters
         ----------
@@ -2478,6 +2494,8 @@ class Runner:
             The new shares, when they changed.  The trials dispatched from then on carry them.
         _card_win, _card_since, _card_trials : dict, int, list
             ``now``, and no trials since, once the stretch measured enough to re-balance.
+        _card_cpu_full : tuple of (str, float)
+            The units and the CPU workers' rate, from a stretch that kept them busy.
         card_shares.jsonl : file
             A line appended in the run directory for each change, with the stretch's counts, rates and
             balanced shares.
@@ -2512,9 +2530,21 @@ class Runner:
                 passed.append(min(max(1.0 - lost_cost / marked_cost, 0.0), 1.0))
             else:
                 passed.append(None if marked <= 0 else min(max(1.0 - lost / marked, 0.0), 1.0))
-        new, measured = card_balance_whole(cpu, cards, cur, passed)
+        units = "cost" if use_cost else "jobs"
+        span = float(now.get("t") or 0.0) - float(win.get("t") or 0.0)
+        idle = d(now["cpu"], win["cpu"], "idle_dry_s") if "idle_dry_s" in now["cpu"] and "idle_dry_s" in win["cpu"] \
+            else None
+        load = (None if idle is None or not span > 0 else
+                min(max(1.0 - idle / (max(int(now["cpu"]["workers"]), 1) * span), 0.0), 1.0))
+        # workers mostly idle run each job alone on the cores, up to 3 times as fast, so such a stretch takes
+        # their last rate at full load in place of its own (a user's note of 2026-11-30)
+        kept = getattr(self, "_card_cpu_full", None)
+        carry = load is not None and load < CARD_FULL_LOAD and kept is not None and kept[0] == units
+        new, measured = card_balance_whole(cpu, cards, cur, passed, cpu_rate=kept[1] if carry else None)
         if new is None:
             return                              # too few jobs measured: the stretch goes on
+        if not carry and (load is None or load >= CARD_FULL_LOAD):
+            self._card_cpu_full = (units, float(measured["cpu_rate"]))
         trials = self._card_trials
 
         def mean(k):
@@ -2535,6 +2565,11 @@ class Runner:
             rates = ", ".join(f"card {k} {60 * r:.0f}" if len(new) > 1 else f"card {60 * r:.0f}"
                               for k, r in enumerate(measured["card_rates"]) if r is not None)
             how = f"jobs a minute at full load {rates}, CPU workers {60 * mu_c:.0f}"
+        if carry:
+            how += (f", the CPU workers' rate from their last stretch at full load, this one keeping them "
+                    f"{100 * load:.0f} % busy")
+        elif load is not None and load < CARD_FULL_LOAD:
+            how += f", the CPU workers {100 * load:.0f} % busy and no rate of theirs at full load yet"
         self.log(f"  card: share of the trials {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} "
                  f"trials, {how}")
 
@@ -2546,7 +2581,9 @@ class Runner:
         entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
                  "place": "whole", "shares": list(new), "previous": list(cur), "trials": n_trials,
                  "units": "cost" if use_cost else "jobs",
-                 "cpu": dict(counts(now["cpu"], win["cpu"]), rate=round(mu_c, 6), trials=nc, mean_s=tc),
+                 "cpu": dict(counts(now["cpu"], win["cpu"]), rate=round(mu_c, 6),
+                             measured=None if measured["cpu_measured"] is None else round(measured["cpu_measured"], 6),
+                             load=None if load is None else round(load, 4), carried=bool(carry), trials=nc, mean_s=tc),
                  "cards": [None if not c["up"] else
                            dict(counts(c, w), rate=None if r is None else round(r, 6),
                                 passed=None if p is None else round(p, 4), trials=mean(k)[0], mean_s=mean(k)[1])

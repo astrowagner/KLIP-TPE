@@ -768,7 +768,8 @@ def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int
 
 def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[float, ...]]],
                        shares: Sequence[float], passed: Optional[Sequence[Optional[float]]] = None,
-                       damping: float = 0.5, dead_band: float = 0.05) -> Tuple[Optional[List[float]], Dict[str, Any]]:
+                       damping: float = 0.5, dead_band: float = 0.05,
+                       cpu_rate: Optional[float] = None) -> Tuple[Optional[List[float]], Dict[str, Any]]:
     """Return the shares of whole trials at which the cards and the CPU workers keep pace, from what each can do.
 
     Each pool's capacity is its workers times the work it did over its seconds in jobs, ``n * work / busy``, the
@@ -795,6 +796,10 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         Power of the ratio of the balanced share to the current one that each step applies.
     dead_band : float, default 0.05
         Relative change below which a share stays.
+    cpu_rate : float or None, default None
+        The CPU workers' rate to take in place of the stretch's, such as theirs in the last stretch that kept
+        them busy, in the units of ``cpu``.  The stretch then needs no number of CPU jobs.  None takes the
+        stretch's.
 
     Returns
     -------
@@ -802,8 +807,9 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         Each card's new share, from :data:`CARD_SHARE_FLOOR` up, together at most :data:`CARD_SHARE_CAP`,
         None when the stretch measured too few jobs (fewer than 10 on the CPU workers, or 3 on every card).
     measured : dict
-        ``cpu_rate`` and ``card_rates`` (work a second at full load, None for a card not measured) and
-        ``balanced`` (each card's balanced share of the trials, None where not measured).
+        ``cpu_rate`` (the rate taken), ``cpu_measured`` (the stretch's own, None where it did no work),
+        ``card_rates`` (work a second at full load, None for a card not measured) and ``balanced`` (each
+        card's balanced share of the trials, None where not measured).
 
     Notes
     -----
@@ -821,11 +827,14 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         return int(side[3]) if len(side) > 3 else int(side[0])
 
     wc, bc, nc = float(cpu[0]), float(cpu[1]), max(int(cpu[2]), 1)
-    measured: Dict[str, Any] = {"cpu_rate": None, "card_rates": [None] * len(shares),
-                                "balanced": [None] * len(shares)}
-    if jobs(cpu) < 10 or not bc > 0 or not wc > 0:
+    measured: Dict[str, Any] = {"cpu_rate": None, "cpu_measured": nc * wc / bc if bc > 0 and wc > 0 else None,
+                                "card_rates": [None] * len(shares), "balanced": [None] * len(shares)}
+    if cpu_rate is not None and float(cpu_rate) > 0:
+        mu_c = float(cpu_rate)
+    elif jobs(cpu) < 10 or not bc > 0 or not wc > 0:
         return None, measured
-    mu_c = nc * wc / bc
+    else:
+        mu_c = nc * wc / bc
     rates: List[Optional[float]] = [None if c is None or jobs(c) < 3 or not float(c[1]) > 0 or not float(c[0]) > 0
                                     else max(int(c[2]), 1) * float(c[0]) / float(c[1]) for c in cards]
     measured.update(cpu_rate=mu_c, card_rates=rates)
@@ -1609,8 +1618,8 @@ class ProcessPool:
             (the first card's), ``devices``, ``up`` (any card), ``ready``, ``why_down`` (when every card is
             out), ``info`` (the first card's), ``jobs``, ``busy_s``, ``busy_fraction`` (of the time since the
             pool started), ``marked``, ``refused`` and ``memory``, with ``cards`` (each card's part,
-            :meth:`_Card.summary`), ``cpu`` (``jobs``, ``busy_s``, ``workers``, ``cost``, ``cost_busy_s`` and
-            ``cost_jobs``), ``eligible`` and ``t``
+            :meth:`_Card.summary`), ``cpu`` (``jobs``, ``busy_s``, ``workers``, ``cost``, ``cost_busy_s``,
+            ``cost_jobs`` and ``idle_dry_s``, worker-seconds idle with no job waiting), ``eligible`` and ``t``
             (the time of the summary, for a stretch of the run), None without a card.
         """
         if self.card is None:
@@ -1618,10 +1627,11 @@ class ProcessPool:
         now = time.time()
         wall = max(now - self._card_t0, 1e-9)
         with self._lock:
+            self._tick()
             cards = [c.summary(wall) for c in self._cards]
             cpu = {"jobs": self.cpu_jobs, "busy_s": round(self.cpu_busy, 3), "workers": self.n,
                    "cost": round(self.cpu_cost, 6), "cost_busy_s": round(self.cpu_cost_busy, 3),
-                   "cost_jobs": self.cpu_cost_jobs}
+                   "cost_jobs": self.cpu_cost_jobs, "idle_dry_s": round(self.cpu_idle_dry, 3)}
             eligible = self.card_eligible
         refused: Dict[str, int] = {}
         for c in cards:

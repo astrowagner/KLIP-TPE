@@ -364,3 +364,53 @@ def test_the_cards_lines_give_the_share_a_resumed_run_left(tmp_path):
     fresh = _runner(pr, space, obj, samp, cfg, str(tmp_path / "new"))
     fresh._card_place_sync()
     assert pr.card_shares_run is None, "a new run starts at the share as set"
+
+
+def test_a_stretch_that_leaves_the_cpu_workers_idle_takes_their_rate_at_full_load(tmp_path):
+    """Workers mostly idle run each job alone on the cores, about 3 times as fast, so a stretch in which the card
+    held the search up read the CPU workers at 3 times their rate at full load.  On a NOMIC search the balanced
+    share fell to 22 % twice so (a user's note of 2026-11-30).  Such a stretch takes their rate from the last
+    stretch that kept them busy at least 80 % of their worker-seconds, and the first ones take their own."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 30.0, 25, "whole"
+    logs = []
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), logs)
+    os.makedirs(r.run_dir, exist_ok=True)
+    r.ia, r.history = 0, None
+
+    def counts(t, card, cpu, idle):
+        # (jobs, cost, seconds) on each side, the CPU workers' idle worker-seconds, and the time
+        return {"t": t, "cards": [{"jobs": card[0], "busy_s": card[2], "workers": 1, "up": True, "marked": card[0],
+                                   "refused": 0, "memory": 0, "cost": card[1], "cost_busy_s": card[2],
+                                   "cost_jobs": card[0], "marked_cost": card[1], "lost_cost": 0.0}],
+                "cpu": {"jobs": cpu[0], "busy_s": cpu[2], "workers": 8, "cost": cpu[1], "cost_busy_s": cpu[2],
+                        "cost_jobs": cpu[0], "idle_dry_s": idle}}
+
+    def stretch(now, win):
+        r._card_since = 25
+        r._card_adapt_whole(0, now, win)
+        return json.loads(open(os.path.join(r.run_dir, "card_shares.jsonl")).read().splitlines()[-1])
+
+    zero = counts(0.0, (0, 0.0, 0.0), (0, 0.0, 0.0), 0.0)
+    # 100 s, the CPU workers busy 95 % of their 800 worker-seconds at 2 s a unit of cost: 4 a second
+    one = counts(100.0, (5, 50.0, 50.0), (40, 380.0, 760.0), 40.0)
+    e = stretch(one, zero)
+    assert e["cpu"]["load"] == 0.95 and not e["cpu"]["carried"] and e["cpu"]["rate"] == 4.0
+    assert e["balanced"] == [20.0] and r._card_cpu_full == ("cost", 4.0)
+    # 100 s more, the card holding the search up: the CPU workers busy 20 %, their jobs 3 times as fast
+    two = counts(200.0, (10, 100.0, 100.0), (50, 620.0, 920.0), 680.0)
+    e = stretch(two, one)
+    assert e["cpu"]["load"] == 0.2 and e["cpu"]["carried"] and e["cpu"]["measured"] == 12.0
+    assert e["cpu"]["rate"] == 4.0 and e["balanced"] == [20.0], "not 7.7 %"
+    assert logs[-1].endswith("the CPU workers' rate from their last stretch at full load, this one keeping them "
+                             "20 % busy"), logs[-1]
+    assert r._card_cpu_full == ("cost", 4.0), "a stretch at light load keeps the rate at full load"
+    # a runner that has measured no stretch at full load takes the stretch's own
+    logs2 = []
+    q = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), logs2)
+    q.ia, q.history = 0, None
+    q._card_shares, q._card_since = [30.0], 25
+    q._card_adapt_whole(0, two, one)
+    assert q._card_cpu_full is None and logs2[-1].endswith("the CPU workers 20 % busy and no rate of theirs at full "
+                                                           "load yet"), logs2[-1]

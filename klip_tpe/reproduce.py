@@ -5,8 +5,9 @@ trajectory that depends on the machine's timing, so its seed alone no longer giv
 do.  :class:`RecordedRun` reads them from a run directory and hands a new runner, in order:
 
 * each annulus' calibration, as ``annulusNN/calibration.json`` recorded it,
-* each search trial's configuration, its draws' positions and the cards' shares it went out with, from
-  ``results.jsonl``, and the re-calibrations where the run made them,
+* each search trial's configuration, its draws' positions, the cards' shares it went out with and, under
+  whole trials, the card or the CPU workers it went to, from ``results.jsonl``, and the re-calibrations
+  where the run made them,
 * the generator's state as each annulus' search ended, from ``rng_states.jsonl`` or, in a run made
   before that file, from the first validation candidate's ``annulusNN/val_cand01.pkl``, so the
   validation, the election and every stage after them draw what the run drew.
@@ -95,11 +96,11 @@ def _slim(rec: Dict[str, Any]) -> Dict[str, Any]:
     -------
     rec : dict
         Its ``annulus``, ``index``, ``phase``, ``x``, ``score``, ``contrast`` and ``sources``, and of its
-        ``meta`` the ``draw_sources`` and ``card_shares``.
+        ``meta`` the ``draw_sources``, ``card_shares`` and ``trial_card``.
     """
     meta = rec.get("meta") or {}
     out = {k: rec.get(k) for k in ("annulus", "index", "phase", "x", "score", "contrast", "sources")}
-    out["meta"] = {k: meta[k] for k in ("draw_sources", "card_shares") if k in meta}
+    out["meta"] = {k: meta[k] for k in ("draw_sources", "card_shares", "trial_card") if k in meta}
     return out
 
 
@@ -392,6 +393,52 @@ class RecordedRun:
             return self.shares_for(0)
         if tail.startswith("e") and tail[1:].isdigit():
             return self.shares_for(int(tail[1:]) - 1)
+        return None
+
+    def placement_for(self, index: int) -> Optional[Tuple[str, Optional[int]]]:
+        """Return where a trial of this history went, as its record says.
+
+        A whole trial records its card, or -1 for the CPU workers (``meta['trial_card']``).  A record without
+        one is a trial whose injected draws were shared out, the only placement before 2026-11-29, or one
+        that met no card.
+
+        Parameters
+        ----------
+        index : int
+            The trial's index in the annulus' history.
+
+        Returns
+        -------
+        placement : tuple of (str, int or None) or None
+            ``("whole", card)`` or ``("split", None)``, None for an index of no trial.
+        """
+        seg = self._seg()
+        if not 0 <= index < len(seg):
+            return None
+        k = (seg[index].get("meta") or {}).get("trial_card")
+        return ("whole", int(k)) if k is not None else ("split", None)
+
+    def placement_for_tag(self, tag: str) -> Optional[Tuple[str, Optional[int]]]:
+        """Return where a trial of this history went, from its tag (:meth:`placement_for`).
+
+        A run whose placement changed partway, as a resume can make it, sent its trials to places that its
+        last placement does not give (a note from the GitHub agent, 2026-11-30).
+
+        Parameters
+        ----------
+        tag : str
+            The trial's tag, ``aN_eM`` for the trial of index ``M - 1`` and ``aN_seed`` for the seed.
+
+        Returns
+        -------
+        placement : tuple of (str, int or None) or None
+            ``("whole", card)`` or ``("split", None)``, None for a tag of no trial.
+        """
+        tail = str(tag).rsplit("_", 1)[-1]
+        if tail == "seed":
+            return self.placement_for(0)
+        if tail.startswith("e") and tail[1:].isdigit():
+            return self.placement_for(int(tail[1:]) - 1)
         return None
 
     def reset_after(self, index: int) -> Optional[float]:
