@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — 2026-12-01 (extend writes as a run does, the records keep the crop, the display's model)
+
+- **`klip-tpe extend` writes its run as `run()` does** (`Runner.extend`, `Runner._live`,
+  `Runner._acquire_lock`).  It takes the run's lock before it reads the checkpoint, puts the run on the record and
+  keeps its heartbeat stamped.  It went without all three, so a second resume or extend of the same run was not
+  refused, the run registry had no line for it, and `heartbeat.json` changed only as a stage began, stale through
+  a long final grid (a user's note of 2026-12-01).
+- **Each evaluation's record keeps the frame crop** (`runner._crop_notes`): `meta['frame_crop']`, each partition's
+  crop, and `meta['frame_crop_note']`, why one kept the full frames, from the injected and the clean images and
+  every draw.  A run's records showed neither (a user's note of 2026-12-01).
+- **The live display's injected-PSF model works on the part of the frame its stamps reach, at 90 roll angles at
+  most** (`injection.injected_model`, `MODEL_ANGLES`).  The display builds it on the main thread at each new best,
+  and it turned a whole frame at each distinct angle: 2.4 s with OpenCV and 4.5 s with scipy on 194 angles of a
+  660 px frame, and gigabytes at a thousand angles.  A NOMIC search's main process spent 35 s a trial on the
+  display, and once 5 min without a trial (a user's note of 2026-12-01).  It now takes 0.03 and 0.06 s.  Up to 90
+  angles the model is the same to float64 rounding, and 194 angles grouped into 90 moved it by up to 7e-4 of its
+  peak.  On a synthetic 660 px search the display's time on the main thread fell from 0.38 to 0.03 s a trial.
+- **The stall line says where the main thread is** (`heartbeat.main_thread_at`, `Heartbeat._check_stall`).  While
+  it waits for the workers (`parallel.pump_wait`), the line names the sleeping children as before.  Busy elsewhere,
+  it names the place, and says the children have had nothing to do.  It blamed the workers for the display's 5
+  minutes above.  `heartbeat.json`'s `stall` keeps the place as `main`.
+- **The CPU workers' rate at full load starts over at each annulus when it is in jobs** (`Runner._mark_card`), and
+  goes on in cost, which scales with the job (the GitHub agent's question, answered 2026-12-01).
+- Docs: RUNNING.md, BACKENDS.md, DISPLAY.md.  Tests: `tests/test_extend_writer.py`, `tests/test_frame_crop.py`,
+  `tests/test_heartbeat.py`, `tests/test_card_whole.py`.
+
 ## Unreleased — 2026-12-01 (each annulus on frames cropped to its zone)
 
 - **Each reduction works on frames cropped to what its zone needs, and puts its images back in the full frame**

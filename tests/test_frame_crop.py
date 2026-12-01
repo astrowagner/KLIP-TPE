@@ -269,3 +269,42 @@ def test_the_cost_estimate_counts_the_crop():
     # a step that keeps the full frames costs them
     destriped = dict(PARAMS, do_destripe=True, destripe_clip=3.0)
     assert red.cost_estimate(dict(destriped, frame_crop=True)) == red.cost_estimate(dict(destriped, frame_crop=False))
+
+
+def test_the_records_keep_the_crop_notes():
+    from klip_tpe.runner import _crop_notes
+    part = {"a": {"frame_crop": [56, 56], "params": {}}, "b": {"params": {}},
+            "c": {"frame_crop_note": "a bin had no data in the crop: the full frames"}}
+    assert _crop_notes(part) == {"frame_crop": {"a": [56, 56]},
+                                 "frame_crop_note": {"c": "a bin had no data in the crop: the full frames"}}
+    assert _crop_notes({"frame_crop": [57, 57], "params": {}}) == {"frame_crop": [57, 57]}, "one reducer's own"
+    assert _crop_notes({"params": {}}) == {} and _crop_notes(None) == {} and _crop_notes({}) == {}
+    # the clean images' reasons join the injected images'
+    clean = {"a": {"frame_crop_note": "x"}, "b": {"frame_crop": [56, 56]}}
+    assert _crop_notes({"a": {"frame_crop": [56, 56]}}, clean) == {"frame_crop": {"a": [56, 56]},
+                                                                    "frame_crop_note": {"a": "x"}}
+
+
+@pytest.mark.parametrize("parts", [False, True])
+def test_a_runs_records_say_which_reductions_cropped(tmp_path, parts):
+    import json
+    from klip_tpe import CalibrationConfig, MawetPeakSNR, Objective, Param, PositionSampler, SearchSpace
+    from klip_tpe.reducer import PartitionedReducer
+    red = PartitionedReducer({"a": _reducer(), "b": _reducer()}) if parts else _reducer()
+    one = red.reducers["a"] if parts else red
+    space = SearchSpace([Param("k_klip", 1, 10, "int", default=5)])
+    if parts:
+        space.with_selection("two_slot", partitions=["a", "b"], max_drop=1)
+    obj = Objective(MawetPeakSNR(pxscale=PX, fwhm=one.fwhm), clean_subtract=True)
+    cfg = RunConfig(ann_edges=[6, 20], n_iter=2, n_init=2, seed=1, calibration=CalibrationConfig(forced=[1e-3]),
+                    save_fits=False, save_eval_images=False, write_setup_files=False, fm_curve=False)
+    d = tmp_path / "run"
+    Runner(red, space, obj, PositionSampler(fwhm_as=one.fwhm * PX), cfg, str(d), log=QUIET).run()
+    recs = [json.loads(ln) for ln in open(d / "results.jsonl")]
+    assert recs and all("frame_crop" in r["meta"] for r in recs)
+    for r in recs:
+        crop = r["meta"]["frame_crop"]
+        if parts:
+            assert set(crop) == set(r["meta"]["selected"]) and len({tuple(v) for v in crop.values()}) == 1
+            crop = next(iter(crop.values()))
+        assert len(crop) == 2 and 40 <= crop[0] < 128

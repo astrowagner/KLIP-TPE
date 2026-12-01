@@ -1780,6 +1780,68 @@ def _add_each(out, J, p: _Prepared, model, angles, truenorth, center, angle_conv
                 lambda i, c: add_crop(out[J[i]], c))
 
 
+#: the most roll angles :func:`injected_model` turns the model to: the frames' angles past it go in that many
+#: groups of equal width, each at its frames' mean angle and weighted by their number
+MODEL_ANGLES = 90
+
+
+def _model_angles(ang: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Return the roll angles :func:`injected_model` turns the model to, and their weights.
+
+    Parameters
+    ----------
+    ang : ndarray
+        The frames' angles, in degrees.
+
+    Returns
+    -------
+    angles : ndarray
+        The distinct angles to 0.01 deg, or past :data:`MODEL_ANGLES` of them, the mean angle of each of
+        that many groups of equal width.
+    weights : ndarray
+        The number of frames at each angle, or in each group.
+    """
+    uang, cnt = np.unique(np.round(np.asarray(ang, float), 2), return_counts=True)
+    cnt = cnt.astype(float)
+    if uang.size <= MODEL_ANGLES:
+        return uang, cnt
+    edges = np.linspace(uang[0], uang[-1], MODEL_ANGLES + 1)
+    idx = np.clip(np.searchsorted(edges, uang, side="right") - 1, 0, MODEL_ANGLES - 1)
+    w = np.bincount(idx, weights=cnt, minlength=MODEL_ANGLES)
+    a = np.bincount(idx, weights=cnt * uang, minlength=MODEL_ANGLES)
+    keep = w > 0
+    return a[keep] / w[keep], w[keep]
+
+
+def _model_reach(model, fallback, sources: Sequence[Source], pxscale: float) -> float:
+    """Return how far from the star the injected stamps of some sources reach, in pixels.
+
+    Parameters
+    ----------
+    model : InjectionModel
+        The injection model.
+    fallback : InjectionModel or None
+        The model whose stamp stands in where ``model`` has none.
+    sources : sequence of Source
+        The sources.
+    pxscale : float
+        Plate scale, in arcsec per pixel.
+
+    Returns
+    -------
+    reach : float
+        The largest separation plus half its stamp's diagonal, which a turned stamp stays within.
+    """
+    reach = 0.0
+    for s in sources:
+        st, _, ok = model.stamp(s.rho)
+        if not ok and fallback is not None:
+            st, _, ok = fallback.stamp(s.rho)
+        h, w = np.shape(st)[-2:]
+        reach = max(reach, float(s.rho) / float(pxscale) + 0.5 * float(np.hypot(h, w)))
+    return reach
+
+
 def injected_model(reducer, sources, shape, interp=None) -> Optional[np.ndarray]:
     """Return the injected PSFs of some sources as they appear in the final north-up image.
 
@@ -1815,6 +1877,13 @@ def injected_model(reducer, sources, shape, interp=None) -> Optional[np.ndarray]
     Once the template became spacecraft-fixed (``815fc55``) the model's lobes showed rotated away
     from the data by the roll itself, about 112 degrees on HIP 65426's rolls of 108.0 and 117.4.
     Until 2026-11-10 it was ``display.injected_model_image``, which now calls it.
+
+    Since 2026-12-01 it works on the part of the frame the stamps reach, centered on the star by whole
+    pixels (:func:`klip_tpe.reducer.frame_crop_window`), at :data:`MODEL_ANGLES` roll angles at most, and
+    sums the turned frames one at a time.  The live display builds it on the run's main thread at each
+    new best, and it turned a full frame at each distinct angle: about 2.4 s a model on 194 angles of a
+    660 px frame, and gigabytes at a thousand, which held a NOMIC search's main process 35 s a trial (a
+    user's note of 2026-12-01).
     """
     try:
         from .klip import rotate_ccw
@@ -1832,17 +1901,33 @@ def injected_model(reducer, sources, shape, interp=None) -> Optional[np.ndarray]
             ang = np.zeros(0)
         if ang.size == 0:
             ang = np.zeros(1)
-        uang, cnt = np.unique(np.round(ang, 2), return_counts=True)
-        blank = np.zeros((uang.size,) + tuple(int(v) for v in shape), np.float32)
+        uang, cnt = _model_angles(ang)
         if interp is None:
             interp = (getattr(sub, "defaults", None) or {}).get("inject_interp", "linear")
-        img = inject_sources(blank, uang, src, sub.model, sub.pxscale, truenorth=tn,
-                             fallback=getattr(sub, "fallback", None),
-                             angle_convention=getattr(sub, "angle_convention", "pa"), interp=interp)
-        # cval=0 rather than derotate()'s NaN fill: this is a display model, and NaN
-        # corners would drag the panel's robust stretch around.
-        der = np.stack([rotate_ccw(np.asarray(img[i], float), float(uang[i]) + tn, cval=0.0)
-                        for i in range(uang.size)])
-        return np.average(der, axis=0, weights=cnt.astype(float))
+        full = (int(shape[0]), int(shape[1]))
+        fallback = getattr(sub, "fallback", None)
+        win = None
+        try:
+            from .reducer import frame_crop_window
+            win = frame_crop_window(full, _model_reach(sub.model, fallback, src, sub.pxscale) + 1.0, 1)
+        except Exception:                            # noqa: BLE001 - a model without stamps: the full frame
+            win = None
+        ny, nx = full if win is None else (win[1] - win[0], win[3] - win[2])
+        acc = np.zeros((ny, nx))
+        for j0 in range(0, uang.size, 16):           # a few frames at a time: the memory of a few
+            ua = uang[j0:j0 + 16]
+            img = inject_sources(np.zeros((ua.size, ny, nx), np.float32), ua, src, sub.model, sub.pxscale,
+                                 truenorth=tn, fallback=fallback,
+                                 angle_convention=getattr(sub, "angle_convention", "pa"), interp=interp)
+            # cval=0 rather than derotate()'s NaN fill: this is a display model, and NaN
+            # corners would drag the panel's robust stretch around.
+            for i in range(ua.size):
+                acc += cnt[j0 + i] * rotate_ccw(np.asarray(img[i], float), float(ua[i]) + tn, cval=0.0)
+        model = acc / float(cnt.sum())
+        if win is None:
+            return model
+        out = np.zeros(full)
+        out[win[0]:win[1], win[2]:win[3]] = model
+        return out
     except Exception:
         return None

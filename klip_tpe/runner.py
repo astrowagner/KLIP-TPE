@@ -1127,6 +1127,48 @@ def _error_why(exc: BaseException) -> str:
     return s if len(s) <= 300 else s[:297] + "..."
 
 
+def _crop_notes(meta: Optional[Dict[str, Any]], clean: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Return the frame crop's notes of an evaluation's reductions, for its record.
+
+    A record kept none of them before 2026-12-01, so a run's records could not show which reductions
+    worked on cropped frames (a user's note of 2026-12-01).
+
+    Parameters
+    ----------
+    meta : dict or None
+        The injected images' notes (:attr:`klip_tpe.reducer.EvalImages.meta`), each partition's under its id,
+        or one reducer's own.
+    clean : dict or None, default None
+        The clean images' notes, whose reasons for the full frames join the injected images'.
+
+    Returns
+    -------
+    notes : dict
+        ``frame_crop``, the crop's height and width of each partition whose injected reduction cropped its
+        frames (:attr:`klip_tpe.runner.RunConfig.frame_crop`), and ``frame_crop_note``, why a reduction that
+        would have cropped kept the full frames, each partition's under its id.  One reducer's are its own,
+        not under an id.  Empty when no reduction cropped or noted anything.
+    """
+    def parts(m):
+        # (crops, notes) of one set of images, keyed by partition, or by None for one reducer's own
+        if not isinstance(m, dict):
+            return {}, {}
+        if "frame_crop" in m or "frame_crop_note" in m or "params" in m:
+            m = {None: m}
+        crops = {p: [int(v) for v in d["frame_crop"]] for p, d in m.items()
+                 if isinstance(d, dict) and isinstance(d.get("frame_crop"), (list, tuple))}
+        notes = {p: str(d["frame_crop_note"]) for p, d in m.items() if isinstance(d, dict) and d.get("frame_crop_note")}
+        return crops, notes
+
+    crops, notes = parts(meta)
+    notes = {**parts(clean)[1], **notes}
+    out: Dict[str, Any] = {}
+    for key, got in (("frame_crop", crops), ("frame_crop_note", notes)):
+        if got:
+            out[key] = got[None] if list(got) == [None] else {str(p): v for p, v in got.items() if p is not None}
+    return out
+
+
 def _whys(counts: "collections.Counter", top: int = 3) -> str:
     """The commonest reasons of a count of failed draws, for a log line."""
     items = counts.most_common()
@@ -2189,13 +2231,27 @@ class Runner:
     def _mark_card(self, resumed: bool = False) -> None:
         """Take the cards' counts as an annulus' search starts, into :attr:`_card_mark` and :attr:`_card_win`.
 
-        The automatic share's next re-balance (:meth:`_card_adapt`) then measures from here.
+        The automatic share's next re-balance (:meth:`_card_adapt`) then measures from here.  The CPU workers'
+        rate at full load in jobs starts over, since an annulus' jobs differ in size from the last one's, and
+        a rate in cost goes on (:meth:`_card_adapt_whole`).
 
         Parameters
         ----------
         resumed : bool, default False
             Whether the search goes on from a checkpoint, when its numbers cover the time since.
+
+        Returns
+        -------
+        _card_mark, _card_win : dict or None
+            The cards' counts now (:meth:`_card_counts`).
+        _card_cpu_full : tuple of (str, float) or None
+            None when its units were jobs.
         """
+        # in jobs the rate is the last annulus' job size, while the cost estimate scales with the job
+        # (a user's answer of 2026-12-01 to the GitHub agent's question)
+        kept = getattr(self, "_card_cpu_full", None)
+        if kept is not None and kept[0] != "cost":
+            self._card_cpu_full = None
         self._card_mark = self._card_counts()
         if self._card_mark is not None:
             self._card_mark["resumed"] = bool(resumed)
@@ -2489,8 +2545,10 @@ class Runner:
         to the CPU workers.  The work is the jobs' estimated cost when nearly every job measured had one
         (:data:`CARD_COST_COVER`), else their number.  A stretch that kept the CPU workers busy under
         :data:`CARD_FULL_LOAD` of their worker-seconds takes their rate from the last stretch that kept them
-        busy, since their jobs then ran up to 3 times as fast, each alone on the cores.  The trials' mean times
-        from dispatch go to ``card_shares.jsonl`` too, as a record.
+        busy, since their jobs then ran up to 3 times as fast, each alone on the cores.  That rate goes on into
+        the next annulus when it is in cost, which scales with the job, and starts over there when it is in
+        jobs (:meth:`_mark_card`).  The trials' mean times from dispatch go to ``card_shares.jsonl`` too, as a
+        record.
 
         Parameters
         ----------
@@ -4239,7 +4297,7 @@ class Runner:
             why = _error_why(exc)
             t_reduced = time.time()
         rec = self._eval_record(cfg, phase, contrast, sources, inj, sr, failed, k_used, kinfo, t0, t_reduced,
-                                why=why)
+                                why=why, clean=clean)
         return rec, inj, clean
 
     def _score_images(self, inj: EvalImages, clean: Optional[EvalImages], sources: Sequence[Source],
@@ -4255,12 +4313,15 @@ class Runner:
     def _eval_record(self, cfg: Config, phase: str, contrast: float, sources: Sequence[Source],
                      inj: EvalImages, sr, failed: bool, k_used: Any = None,
                      kinfo: Optional[Dict[str, Any]] = None, t0: Optional[float] = None,
-                     t_reduced: Optional[float] = None, why: Optional[str] = None) -> EvalRecord:
+                     t_reduced: Optional[float] = None, why: Optional[str] = None,
+                     clean: Optional[EvalImages] = None) -> EvalRecord:
         """Return the record of one scored, or failed, evaluation.
 
         A record without a score says why in ``meta['why']``, ``why`` for a failed one (the error) and the
         objective's reason for a NaN score.  The partitions the cards reduced go into ``meta['card']``, and on
-        several cards each one's card into ``meta['card_index']``.
+        several cards each one's card into ``meta['card_index']``.  The frame crop of each partition, and why
+        one kept the full frames, go into ``meta['frame_crop']`` and ``meta['frame_crop_note']``
+        (:func:`_crop_notes`).
 
         Parameters
         ----------
@@ -4288,6 +4349,8 @@ class Runner:
             When the last of them was back.
         why : str or None, default None
             Why a failed evaluation failed.
+        clean : EvalImages or None, default None
+            The clean images, whose crop notes join the injected images'.
 
         Returns
         -------
@@ -4322,6 +4385,7 @@ class Runner:
                      if isinstance(m, dict) and m.get("card")}
             if any(which.values()):
                 meta["card_index"] = which
+        meta.update(_crop_notes(getattr(inj, "meta", None), getattr(clean, "meta", None)))
         rec = EvalRecord(
             annulus=self.ia, index=-1, phase=phase, x=[float(v) for v in cfg.x], config=cfg.to_dict(),
             sources=[s.as_tuple() for s in sources],
@@ -4565,7 +4629,8 @@ class Runner:
             except Exception as exc:                  # noqa: BLE001
                 self.log(f"  evaluation failed: {exc!r}")
                 inj, sr, failed, why = EvalImages(np.full((2, 2), np.nan)), None, True, _error_why(exc)
-            _done(j, (self._eval_record(cfg, phase, contrast, srcs, inj, sr, failed, t0=t0, why=why), inj, clean))
+            _done(j, (self._eval_record(cfg, phase, contrast, srcs, inj, sr, failed, t0=t0, why=why, clean=clean),
+                      inj, clean))
         rec, inj, clean = last
         t_red = max(back) if back else None
         shares = self._card_trial_shares.pop(tag, None)
@@ -4668,7 +4733,8 @@ class Runner:
                        reduce: Optional[float] = None) -> EvalRecord:
         """Average the draws' scores onto the last draw's record.
 
-        Every draw's injections, raw score and card partitions go into the record's ``draw_*`` entries.
+        Every draw's injections, raw score and card partitions go into the record's ``draw_*`` entries, and
+        each draw's reasons for the full frames into its ``frame_crop_note``.
 
         Parameters
         ----------
@@ -4707,6 +4773,11 @@ class Runner:
             meta["draw_card"] = [list(r.meta.get("card") or []) for r in recs]
         if any(r.meta.get("card_index") for r in recs):
             meta["draw_card_index"] = [dict(r.meta.get("card_index") or {}) for r in recs]
+        # why a reduction kept the full frames, in any draw and not just the last (_crop_notes)
+        notes = [r.meta["frame_crop_note"] for r in recs if r.meta.get("frame_crop_note")]
+        if notes:
+            meta["frame_crop_note"] = ({k: v for n in notes for k, v in n.items()}
+                                       if all(isinstance(n, dict) for n in notes) else notes[-1])
         # the last draw's reason is not the trial's: the trial fails only when every draw does
         meta.pop("why", None)
         if meta["draw_failed"]:
@@ -8025,21 +8096,84 @@ class Runner:
         RuntimeError
             If another process holds the run's lock.
         """
-        from .registry import RunLock, lock_holder
-        lock = RunLock(self.run_dir)
-        if not lock.acquire():
-            who = lock_holder(self.run_dir)
-            raise RuntimeError(
-                f"{os.path.basename(os.path.abspath(self.run_dir))} is being written by another process"
-                + (f" (pid {who})" if who else "") + f", which holds {lock.path}.  Two writers on one run "
-                f"directory would corrupt it.  klip-tpe runs shows what is running, and klip-tpe runs --stop "
-                f"{os.path.abspath(self.run_dir)} stops it.")
+        lock = self._acquire_lock(self.run_dir)
         self._lock = lock
         try:
             return self._run_locked()
         finally:
             lock.release()
             self._lock = None
+
+    @staticmethod
+    def _acquire_lock(run_dir: str):
+        """Take a run directory's lock, which makes this process its one writer.
+
+        Parameters
+        ----------
+        run_dir : str
+            The run directory.
+
+        Returns
+        -------
+        lock : klip_tpe.registry.RunLock
+            The lock, held until its ``release``.
+        run.lock : file
+            The lock's file in the run directory, with this process's pid.
+
+        Raises
+        ------
+        RuntimeError
+            If another process holds the run's lock.
+        """
+        from .registry import RunLock, lock_holder
+        lock = RunLock(run_dir)
+        if not lock.acquire():
+            who = lock_holder(run_dir)
+            raise RuntimeError(
+                f"{os.path.basename(os.path.abspath(run_dir))} is being written by another process"
+                + (f" (pid {who})" if who else "") + f", which holds {lock.path}.  Two writers on one run "
+                f"directory would corrupt it.  klip-tpe runs shows what is running, and klip-tpe runs --stop "
+                f"{os.path.abspath(run_dir)} stops it.")
+        return lock
+
+    @contextlib.contextmanager
+    def _live(self):
+        """Keep the run on the record and its heartbeat going while it writes its directory.
+
+        :meth:`run` and :meth:`extend` hold it, with the run's lock taken.  It registers the run, starts the
+        workers and then the heartbeat's thread, since a fork copies one thread, and the profiler when the
+        environment asks for one.  On the way out it saves the last finished evaluation and stamps the
+        heartbeat a last time, ``finished``, or the stage the run stopped in after an exception or a Ctrl-C.
+
+        Yields
+        ------
+        None
+            While the run does its work.
+        runs.jsonl : file
+            The run registry (:func:`klip_tpe.registry.registry_path`), with a line for this process.
+        heartbeat.json : file
+            Stamped every few seconds from the heartbeat's thread (:class:`klip_tpe.heartbeat.Heartbeat`).
+        checkpoint.json : file
+            Saved on the way out (:meth:`flush_checkpoint`).
+        """
+        self._register()
+        self._start_workers()          # before the heartbeat thread: the fork copies one thread
+        self.hb.start()                # from here on the directory says whether this is alive
+        from .profiling import sampler_from_env
+        prof = sampler_from_env(self.run_dir, log=self.log, status=lambda: (
+            f"annulus {self.ia + 1}, evaluation {0 if self.history is None else len(self.history)}"))
+        try:
+            yield
+        except BaseException:
+            self.flush_checkpoint()    # the last FINISHED evaluation, not the interrupted one
+            self.hb.stop()             # keep the stage it died in: that is the diagnosis
+            if prof is not None:
+                prof.stop()
+            raise
+        self.flush_checkpoint()
+        self.hb.stop("finished")
+        if prof is not None:
+            prof.stop()
 
     def _run_locked(self) -> List[AnnulusResult]:
         """Run the search, :meth:`run` holding the lock.
@@ -8058,24 +8192,8 @@ class Runner:
             self._check_data_edits()   # a resume checked them as it adopted the checkpoint
             self._card_place_sync()    # a resume gave the reducer the checkpoint's
         self._note_unwrapped_angles()
-        self._register()
-        self._start_workers()          # before the heartbeat thread: the fork copies one thread
-        self.hb.start()                # from here on the directory says whether this is alive
-        from .profiling import sampler_from_env
-        prof = sampler_from_env(self.run_dir, log=self.log, status=lambda: (
-            f"annulus {self.ia + 1}, evaluation {0 if self.history is None else len(self.history)}"))
-        try:
+        with self._live():
             out = self._run()
-        except BaseException:
-            self.flush_checkpoint()    # the last FINISHED evaluation, not the interrupted one
-            self.hb.stop()             # keep the stage it died in: that is the diagnosis
-            if prof is not None:
-                prof.stop()
-            raise
-        self.flush_checkpoint()
-        self.hb.stop("finished")
-        if prof is not None:
-            prof.stop()
         return out
 
     def _liveness_preflight(self) -> None:
@@ -9676,11 +9794,71 @@ class Runner:
         best as the first continued evaluation.  The annulus' old contrast-curve samples
         are replaced by the re-validation (the run-level curve is rebuilt from the new
         :class:`AnnulusResult`).  Not available with ``opt_width``.  Finishes with the
-        full stitch and returns the runner."""
-        r = cls.resume(run_dir, reducer, objective, sampler, project=project, throughput_fn=throughput_fn,
-                       log=log, callbacks=callbacks)
-        if r.cfg.opt_width:
-            raise ValueError("extend is not supported for opt_width runs")
+        full stitch and returns the runner.
+
+        It writes the run as :meth:`run` does, as its one writer: it takes the run's lock before it reads
+        the checkpoint, puts the run on the record and keeps its heartbeat stamped (:meth:`_live`).  An
+        extend went without all three before 2026-12-01, so a second resume or extend of the same run was
+        not refused, and ``heartbeat.json`` changed only as a stage began (a user's note of 2026-12-01).
+
+        Parameters
+        ----------
+        run_dir : str
+            The run directory.
+        reducer, objective, sampler
+            As for :meth:`resume`.
+        new_n_iter : sequence of int
+            Each annulus' new number of evaluations.
+        project, throughput_fn, log, callbacks
+            As for :meth:`resume`.
+
+        Returns
+        -------
+        runner : Runner
+            The runner, finished.
+        run.lock, runs.jsonl, heartbeat.json : file
+            The run's lock while it runs, its line in the run registry and its heartbeat (:meth:`_live`).
+
+        Raises
+        ------
+        RuntimeError
+            If another process holds the run's lock.
+        ValueError
+            For an ``opt_width`` run.
+        """
+        lock = cls._acquire_lock(run_dir)       # before the checkpoint is read: the one writer
+        r = None
+        try:
+            r = cls.resume(run_dir, reducer, objective, sampler, project=project, throughput_fn=throughput_fn,
+                           log=log, callbacks=callbacks)
+            r._lock = lock
+            if r.cfg.opt_width:
+                raise ValueError("extend is not supported for opt_width runs")
+            r._note_unwrapped_angles()
+            with r._live():
+                r._extend_locked(new_n_iter)
+        finally:
+            lock.release()
+            if r is not None:
+                r._lock = None
+        return r
+
+    def _extend_locked(self, new_n_iter: Sequence[int]) -> None:
+        """Run :meth:`extend`'s annuli and the final products, the run's lock held.
+
+        Parameters
+        ----------
+        new_n_iter : sequence of int
+            Each annulus' new number of evaluations (:meth:`extend`).
+
+        Returns
+        -------
+        cfg : RunConfig
+            Its ``n_iter`` and ``calibration.forced`` set to the annuli's new budgets and frozen contrasts.
+        _extends : int
+            One more, so this extend's saves outrank the finished run's (:meth:`_checkpoint_progress`).
+        """
+        r, log, run_dir = self, self.log, self.run_dir
         r._extends += 1                # its saves outrank the finished run's (_checkpoint_progress)
         st, _ = load_checkpoint(run_dir)               # the copy resume() just chose
         ck_ia = int(st["ia"])
@@ -9691,44 +9869,39 @@ class Runner:
         forced = list(r.cfg.calibration.forced or [])
         forced += [0.0] * (r.cfg.nann - len(forced))
         r._extend_mode = True
-        try:
-            for ia in range(r.cfg.nann):
-                tgt = targets[ia]
-                if tgt <= 0:
-                    log(f"----- annulus {ia+1}: left untouched (extend target <= 0) -----")
-                    continue
-                if ia == ck_ia and ck_hist is not None:
-                    hist, contrast = ck_hist, float(st["contrast"])
-                else:
-                    hist, contrast = r._load_history_jsonl(ia)
-                if hist is None or len(hist) == 0:
-                    log(f"----- annulus {ia+1}: no prior evaluations -- running it fresh to {tgt} -----")
-                    n_iter_list[ia] = tgt
-                    r.cfg.n_iter = list(n_iter_list)
-                    r._extend_mode = False
-                    r.run_annulus(ia)
-                    r._extend_mode = True
-                    continue
-                res_old = r.results[ia] if ia < len(r.results) else None
-                if res_old is not None and res_old.contrast > 0:
-                    contrast = float(res_old.contrast)
-                if contrast is None or contrast <= 0:
-                    contrast = float(r.cfg.contrast0)
-                forced[ia] = float(contrast)
-                r.cfg.calibration.forced = list(forced)
-                kdef = None
-                if res_old is not None:
-                    kdef = res_old.winner_config.get("params", {}).get("k_klip")
-                if not kdef and isinstance(st.get("k_default"), (int, float)) and ia == ck_ia:
-                    kdef = st["k_default"]
-                nprev = len(hist)
-                mode = "validate" if tgt <= nprev else "continue"
-                n_iter_list[ia] = max(nprev, tgt)
+        for ia in range(r.cfg.nann):
+            tgt = targets[ia]
+            if tgt <= 0:
+                log(f"----- annulus {ia+1}: left untouched (extend target <= 0) -----")
+                continue
+            if ia == ck_ia and ck_hist is not None:
+                hist, contrast = ck_hist, float(st["contrast"])
+            else:
+                hist, contrast = r._load_history_jsonl(ia)
+            if hist is None or len(hist) == 0:
+                log(f"----- annulus {ia+1}: no prior evaluations -- running it fresh to {tgt} -----")
+                n_iter_list[ia] = tgt
                 r.cfg.n_iter = list(n_iter_list)
-                r.run_annulus(ia, extend={"mode": mode, "history": hist, "contrast": contrast,
-                                          "k_default": kdef or r.cfg.defaults.get("k_klip", 10)})
-            r.finish()
-        except BaseException:
-            r.flush_checkpoint()   # a held routine save: the last finished evaluation
-            raise
-        return r
+                r._extend_mode = False
+                r.run_annulus(ia)
+                r._extend_mode = True
+                continue
+            res_old = r.results[ia] if ia < len(r.results) else None
+            if res_old is not None and res_old.contrast > 0:
+                contrast = float(res_old.contrast)
+            if contrast is None or contrast <= 0:
+                contrast = float(r.cfg.contrast0)
+            forced[ia] = float(contrast)
+            r.cfg.calibration.forced = list(forced)
+            kdef = None
+            if res_old is not None:
+                kdef = res_old.winner_config.get("params", {}).get("k_klip")
+            if not kdef and isinstance(st.get("k_default"), (int, float)) and ia == ck_ia:
+                kdef = st["k_default"]
+            nprev = len(hist)
+            mode = "validate" if tgt <= nprev else "continue"
+            n_iter_list[ia] = max(nprev, tgt)
+            r.cfg.n_iter = list(n_iter_list)
+            r.run_annulus(ia, extend={"mode": mode, "history": hist, "contrast": contrast,
+                                      "k_default": kdef or r.cfg.defaults.get("k_klip", 10)})
+        r.finish()

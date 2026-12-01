@@ -392,7 +392,9 @@ backend's own subtraction (pyKLIP, VIP), and the extras of the final products (t
 and the image without subtraction).  A bin whose frames hold no data in the crop sends the request
 again on the full frames, where it may hold some, and the result's notes say so
 (`frame_crop_note`).  `cost_estimate` counts the crop's pixels, so the card's share and the pool's
-order follow it.
+order follow it.  Each evaluation's record in `results.jsonl` keeps the crop of each partition
+(`frame_crop`, its height and width) and why one kept the full frames (`frame_crop_note`), since
+2026-12-01.
 
 A new run crops, on the CPU and on the card, and every request it makes carries the rule: the
 search, the final grid, the verify and `rereduce`.  A run saved before 2026-12-01 has none and keeps
@@ -795,7 +797,8 @@ rest turned away or too large for its memory and done by the CPU workers.  The c
 workers then keep pace, and the search, which takes its oldest trial first, waits for neither.  The
 CPU workers' rate counts only from a stretch that kept them busy at least 80 % of their
 worker-seconds (`CARD_FULL_LOAD`), and a stretch that left them idler takes their rate from the last
-one that did.  Their jobs run up to 3 times as fast on workers mostly idle, each alone on the cores,
+one that did.  That rate goes on into the next annulus when it is in cost, which scales with the job,
+and starts over there when it is in jobs, whose size changes from one annulus to the next.  Their jobs run up to 3 times as fast on workers mostly idle, each alone on the cores,
 so a stretch in which the card held the search up read the CPU workers at 3 times their rate at full
 load, and on NOMIC's search of Procyon the balanced share twice read 22 % that way (a user's note of
 2026-11-30).  The card's rate barely moved with its own load there, and counts from every stretch.
@@ -1691,7 +1694,9 @@ and where runs in several folders share it, they are listed for a path and none 
 
 One writer per run is enforced by a lock.  A run takes an exclusive `flock` on `run.lock` in
 its directory before it writes and holds it to its end, and a second process that would write
-the same run, a resume included, is refused.  The kernel drops the lock when the process ends,
+the same run, a resume included, is refused.  `klip-tpe extend` holds it the same way, and puts the
+run on the record and keeps its heartbeat stamped as a run does, which it did not before
+2026-12-01 (a user's note of 2026-12-01).  The kernel drops the lock when the process ends,
 so a crash leaves none behind.  `flock` is reliable on a local disk, so check it before relying
 on it over NFS.  `klip-tpe resume` refuses a run whose lock another process holds, or whose
 processes the scan finds running.  The commands that read a run and look it up the same way

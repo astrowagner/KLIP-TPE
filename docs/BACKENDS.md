@@ -129,8 +129,10 @@ numpy, scipy and pyklip imported, the workers forked from it.
 `KLIP_TPE_PYKLIP_START=spawn|fork|forkserver` overrides.
 
 When a stage runs far longer than the run's evaluations usually take, the heartbeat's line in the
-log names the run's child processes that have slept since the stage began, which is how such a
-hung pool worker shows, and `heartbeat.json` keeps it as `stall`.
+log says where the run's main thread is.  While it waits for the workers, the line names the run's
+child processes that have slept since the stage began, which is how such a hung pool worker shows.
+Busy elsewhere, the main thread is named with the place, and the sleeping children are only waiting
+for work (since 2026-12-01).  `heartbeat.json` keeps it all as `stall`.
 
 **pyKLIP's `maxnumbasis` selects the library; it does not truncate it.**  Per target frame and
 sector, pyKLIP keeps the `maxnumbasis` frames of the chosen pools most correlated with the

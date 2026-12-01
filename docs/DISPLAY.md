@@ -92,7 +92,7 @@ own score in the labels' `raw/corr` form (`shown: draw 3 of 3, 2.8/1.5`).
 | TPE convergence | score per evaluation: warm-up / explore gray, TPE blue, local white; SMA20 (green) and SMA50 (yellow) moving averages, dashed = the random-phase SMA20 baseline, the incumbent circled, the vertical dotted line = end of warm-up. The axis starts at 0, or at the lowest score when one is below 0, and a draw bar that reaches below it is cut there and ends in a small triangle |
 | S/N dist | histogram of scores (rotated, shares the y axis) |
 | KLIP-FM model (best) | the forward-modelled response of the incumbent to its injected companions, and on the finished annulus's frame of the winner to the injections in its best cells (built-in engine only; symlog) |
-| injected PSF (best) | the injected PSF model of the same injections, derotated to North-up |
+| injected PSF (best) | the injected PSF model of the same injections, derotated to North-up at the data's roll angles, 90 of them at most, on the part of the frame the stamps reach (`injection.injected_model`) |
 
 **Fourth row**
 

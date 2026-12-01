@@ -298,3 +298,60 @@ def test_the_stall_line_names_a_sleeping_child_and_reaches_the_file(tmp_path):
     assert str(child.pid) in said[0] and "slept since the stage began" in said[0], said
     st = read(str(tmp_path))["stall"]
     assert st["stage"].startswith("annulus 1 eval 151") and any(k["pid"] == child.pid for k in st["children"])
+
+
+def _check_from_another_thread(hb, after=0.15):
+    """Run the stall check from a thread of its own, as the heartbeat's thread does, while the main thread works."""
+    import threading
+    t = threading.Timer(after, hb._check_stall)
+    t.start()
+    return t
+
+
+def _busy_drawing(seconds):
+    """Stand in for the main thread drawing the live display: busy, not waiting for any worker."""
+    t0 = time.time()
+    x = 0
+    while time.time() - t0 < seconds:
+        x += 1
+    return x
+
+
+def test_the_stall_line_says_where_a_busy_main_thread_is(tmp_path):
+    """A NOMIC search's main process drew the display for 5 minutes while its workers had finished, and the
+    line blamed the workers (a user's note of 2026-12-01).  It now names where the main thread is."""
+    said = []
+    hb = Heartbeat(str(tmp_path), log=said.append, period=5.0)
+    hb.stage("annulus 1 eval 3/10 (warmup)")
+    hb.stall_after(0.05)
+    t = _check_from_another_thread(hb)
+    _busy_drawing(0.4)
+    t.join()
+    assert len(said) == 1
+    assert "The main thread is busy in" in said[0] and "_busy_drawing" in said[0], said[0]
+    assert "hangs" not in said[0]
+    main = read(str(tmp_path))["stall"]["main"]
+    assert main["function"] == "_busy_drawing" and main["waiting"] is False
+    assert main["calls"][0].startswith("test_heartbeat.py:") and main["calls"][0].endswith("(_busy_drawing)")
+
+
+def test_the_stall_line_looks_at_the_workers_while_the_main_thread_waits_for_them(tmp_path):
+    import concurrent.futures as cf
+    from klip_tpe.parallel import pump_wait
+    said = []
+    hb = Heartbeat(str(tmp_path), log=said.append, period=5.0)
+    hb.stage("annulus 1 eval 3/10 (warmup)")
+    hb.stall_after(0.05)
+    with cf.ThreadPoolExecutor(1) as ex:
+        fut = ex.submit(time.sleep, 0.4)                 # a reduction that takes its time
+        t = _check_from_another_thread(hb)
+        pump_wait([fut])
+        t.join()
+    assert len(said) == 1 and "The main thread is waiting for the workers" in said[0], said[0]
+    main = read(str(tmp_path))["stall"]["main"]
+    assert main["file"] == "parallel.py" and main["waiting"] is True
+
+
+def test_the_main_thread_is_not_read_from_itself():
+    from klip_tpe.heartbeat import main_thread_at
+    assert main_thread_at() is None

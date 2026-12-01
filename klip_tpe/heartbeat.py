@@ -34,6 +34,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Dict, List, Optional
 
 __all__ = ["Heartbeat", "FILENAME", "PERIOD", "read", "describe", "children"]
@@ -226,10 +227,23 @@ class Heartbeat:
         """Log a line when the current stage has run past its stall limit.
 
         The first line comes at ``stall_after`` and each next one once the stage's time has doubled since the
-        last.  It names the process's children that have slept since the stage began, the way a pool worker
-        forked beside the run's threads hangs, and it goes into ``heartbeat.json`` as ``stall``.  Standard
-        output is flushed after it, since a line held in a buffer never reaches a log file while the run
-        hangs (FLIP note, 2026-11-20).
+        last.  It says where the main thread is (:func:`main_thread_at`).  While it waits for the workers,
+        the line names the process's children that have slept since the stage began, the way a pool worker
+        forked beside the run's threads hangs.  Busy elsewhere, it names the place, and the children asleep
+        are only waiting for work.  It all goes into ``heartbeat.json`` as ``stall``.  Standard output is
+        flushed after it, since a line held in a buffer never reaches a log file while the run hangs (FLIP
+        note, 2026-11-20).
+
+        Returns
+        -------
+        heartbeat.json : file
+            Written with the stall, when a line was logged.
+
+        Notes
+        -----
+        Before 2026-12-01 the line named the sleeping children whatever the main thread did.  A NOMIC
+        search's main process spent 5 min drawing the live display's injected model while its workers had
+        finished, and the line blamed the workers (a user's note of 2026-12-01).
         """
         with self._lock:
             after, warned = self._stall_after, self._warned
@@ -240,18 +254,26 @@ class Heartbeat:
         limit = after if not warned else warned * 2.0
         if s < limit:
             return
+        main = main_thread_at()            # first: reading /proc can take a while on a busy process
         kids = children()
         with self._lock:
             self._warned = s
             self._state["stall"] = {"stage": stage, "seconds": round(s, 1), "expected_s": round(after / 8.0, 1),
-                                    "children": kids}
+                                    "children": kids, "main": main}
         idle = [k for k in kids if k["state"] in ("S", "D") and k["age_s"] >= 0.9 * s]
+        n_idle = f"{len(idle)} child process{'es' * (len(idle) != 1)}"
+        if main is not None and not main["waiting"]:
+            where = ", called from ".join(main["calls"])
+            said = (f"  The main thread is busy in {where}, not waiting for the workers"
+                    + (f", so the {n_idle} asleep since the stage began {'have' if len(idle) != 1 else 'has'} "
+                       f"had nothing to do." if idle else "."))
+        else:
+            said = ((f"  {n_idle} ({', '.join(str(k['pid']) for k in idle[:4])}) "
+                     f"{'have' if len(idle) != 1 else 'has'} slept since the stage began, the way a pool worker "
+                     f"forked beside the run's threads hangs." if idle else "")
+                    + ("  The main thread is waiting for the workers." if main is not None else ""))
         self.log(f"  still in '{stage}' after {_dur(s)}, against about {_dur(after / 8.0)} usually.  The run "
-                 f"is alive, since heartbeat.json is still being stamped."
-                 + (f"  {len(idle)} child process{'es' * (len(idle) != 1)} "
-                    f"({', '.join(str(k['pid']) for k in idle[:4])}) {'have' if len(idle) != 1 else 'has'} "
-                    f"slept since the stage began, the way a pool worker forked beside the run's threads hangs."
-                    if idle else "")
+                 f"is alive, since heartbeat.json is still being stamped." + said
                  + "  Fewer concurrent searches, or fewer workers each, is the usual cause.  Ctrl-C is safe "
                    "and resume is exact.")
         for stream in (sys.stdout, sys.stderr):           # a line held in a buffer never reaches a log file
@@ -260,6 +282,46 @@ class Heartbeat:
             except Exception:
                 pass
         self.write()
+
+
+def main_thread_at() -> Optional[Dict[str, Any]]:
+    """Return where the process's main thread is, read from another thread.
+
+    Returns
+    -------
+    where : dict or None
+        ``file`` (its path within klip-tpe, else its name), ``line`` and ``function`` of the main thread's
+        innermost frame in klip-tpe's own code, or of its innermost frame when none is, ``calls``, the
+        innermost three such frames as ``file:line (function)``, innermost first, and ``waiting``, True when
+        the innermost one waits for the workers' results (:func:`klip_tpe.parallel.pump_wait`).  None from
+        the main thread itself, or where its frames cannot be read.
+    """
+    main = threading.main_thread()
+    if threading.current_thread() is main:
+        return None
+    try:
+        frame = sys._current_frames().get(main.ident)
+        if frame is None:
+            return None
+        stack = traceback.extract_stack(frame)
+    except Exception:
+        return None
+    if not stack:
+        return None
+    pkg = os.path.dirname(os.path.abspath(__file__)) + os.sep
+    ours = [fs for fs in stack if os.path.abspath(fs.filename).startswith(pkg)]
+    def name(fs):
+        path = os.path.abspath(fs.filename)
+        return path[len(pkg):] if path.startswith(pkg) else os.path.basename(path)
+
+    at = ours[-1] if ours else stack[-1]
+    par = pkg + "parallel.py"
+    # pump_wait itself, or the comprehension it waits in, a frame of its own before Python 3.12
+    waiting = (os.path.abspath(at.filename) == par
+               and any(os.path.abspath(fs.filename) == par and fs.name == "pump_wait" for fs in ours[-2:]))
+    calls = [f"{name(fs)}:{int(fs.lineno or 0)} ({fs.name})" for fs in reversed((ours or stack[-1:])[-3:])]
+    return {"file": name(at), "line": int(at.lineno or 0), "function": str(at.name), "calls": calls,
+            "waiting": bool(waiting)}
 
 
 def children(pid: Optional[int] = None) -> List[Dict[str, Any]]:

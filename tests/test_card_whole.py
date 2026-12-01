@@ -414,3 +414,18 @@ def test_a_stretch_that_leaves_the_cpu_workers_idle_takes_their_rate_at_full_loa
     q._card_adapt_whole(0, two, one)
     assert q._card_cpu_full is None and logs2[-1].endswith("the CPU workers 20 % busy and no rate of theirs at full "
                                                            "load yet"), logs2[-1]
+
+
+def test_the_kept_cpu_rate_starts_over_at_an_annulus_in_jobs_and_goes_on_in_cost(tmp_path):
+    """An annulus' jobs differ in size from the last one's, so a rate in jobs starts over there, while the cost
+    estimate scales with the job (a user's answer of 2026-12-01 to the GitHub agent's question)."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 30.0, 25, "whole"
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), [])
+    r._card_cpu_full = ("cost", 4.0)
+    r._mark_card()
+    assert r._card_cpu_full == ("cost", 4.0)
+    r._card_cpu_full = ("jobs", 0.4)
+    r._mark_card()
+    assert r._card_cpu_full is None
