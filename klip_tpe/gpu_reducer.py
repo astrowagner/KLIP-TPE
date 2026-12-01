@@ -36,8 +36,8 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-from klip_tpe.reducer import (KLIPReducer, ReductionRequest, ReductionResult, _eig_tol, _flag, _nan_fit,
-                              _nw_var, _zone_center, _zone_ext)
+from klip_tpe.reducer import (KLIPReducer, ReductionRequest, ReductionResult, _crop_center, _eig_tol, _flag,
+                              _nan_fit, _nw_var, _uncrop, _zone_center, _zone_ext)
 
 try:
     from . import klip_gpu as kg          # as klip_tpe.gpu_reducer, next to klip_tpe/klip_gpu.py
@@ -211,7 +211,29 @@ class GPUKLIPReducer(KLIPReducer):
     profile: bool = False
     last_steps: Optional[Dict[str, float]] = None
 
-    def _reduce_gpu(self, req: ReductionRequest) -> ReductionResult:
+    def _reduce_gpu(self, req: ReductionRequest, allow_crop: bool = True) -> ReductionResult:
+        """Reduce a request on the card, the chain of :mod:`klip_gpu`, as :meth:`KLIPReducer.reduce` does.
+
+        Under ``frame_crop`` the frames are cropped on the card to what the zone needs
+        (:meth:`KLIPReducer._frame_crop`), and the image and the counts go back into the full frame.  A bin
+        without data in the crop sends the request through again on the full frames, as the CPU does.
+
+        Parameters
+        ----------
+        req : ReductionRequest
+            The request, one :meth:`supports` accepts.
+        allow_crop : bool, default True
+            Whether the frames may be cropped.
+
+        Returns
+        -------
+        result : ReductionResult
+            The image, its weight and its notes, with the counts and the noise per frame.
+        _zones, _zone_masks : dict
+            The zones and their masks, kept by frame shape and zone for the next request.
+        last_steps : dict
+            Each step's seconds, under :attr:`profile`.
+        """
         from klip_tpe.klip import bin_groups, bin_values, frame_selection_mask
         dev = self._device()
         be, xp = dev["be"], dev["be"].xp
@@ -247,11 +269,16 @@ class GPUKLIPReducer(KLIPReducer):
         post_hp = filt > 1 and _flag(p.get("post_hp", True))
         keep = frame_selection_mask(ds.nframes, ds.tags, p["corr_thresh"], p["noise_max"], p["coronoise_max"], bin_, k)
         meta: Dict[str, Any] = {}
+        # the part of the frames the zone needs (frame_crop, a user's note of 2026-11-30), cropped on the card
+        crop = self._frame_crop(p, outrad, filt, hp_nan, req) if allow_crop else None
+        zc = _crop_center(_zone_center(p), crop)
         lap("setup (host)")
         # ---- the frames: inject, select, high-pass, bin (or bin, then high-pass)
         # the selection reads only the frame tags, so the kept frames alone are injected (as
         # KLIPReducer injects only the kept frames): the same numbers, fewer frames to touch
         cube = dev["cube"]
+        if crop is not None:
+            cube = cube[:, crop[0]:crop[1], crop[2]:crop[3]]
         a_ = np.asarray(ds.angles, float)[keep]
         if not keep.all():
             cube = cube[xp.asarray(np.flatnonzero(keep))]
@@ -263,7 +290,7 @@ class GPUKLIPReducer(KLIPReducer):
         if req.injections:
             cube = kg.inject(be, cube, a_, req.injections, self.model, self.pxscale,
                              self.truenorth if n_ is None else n_, self.angle_convention, fallback=self.fallback,
-                             interp=p.get("inject_interp", "linear"))
+                             interp=p.get("inject_interp", "linear"), origin=None if crop is None else crop[::2])
         lap("inject")
         grp = bin_groups(a_, bin_, dth) if bin_ > 1 else np.arange(a_.size)
         if bin_ > 1:
@@ -288,6 +315,12 @@ class GPUKLIPReducer(KLIPReducer):
         b2 = bc.reshape(bc.shape[0], -1)
         bkeep = be.asnumpy(xp.any((b2 != 0) & ~xp.isnan(b2), axis=1))
         del b2
+        if crop is not None and not bkeep.all():
+            # a bin without data in the crop may hold some outside it, which the full frames keep
+            del bc
+            res = self._reduce_gpu(req, allow_crop=False)
+            res.meta["frame_crop_note"] = "a bin had no data in the crop: the full frames"
+            return res
         bnorth = None if n_ is None else bin_values(n_, grp, bin_)[bkeep]
         if not bkeep.all():
             bc = bc[xp.asarray(np.flatnonzero(bkeep))]
@@ -299,7 +332,7 @@ class GPUKLIPReducer(KLIPReducer):
         res, info = kg.klip_annular(be, bc, bang, k=k, inrad=inrad, outrad=outrad, n_ang=int(max(round(p["n_ang"]), 1)),
                                     angsep=float(p["angsep"]), anglemax=float(p["anglemax"]),
                                     n_min_ref=int(p["n_min_ref"]), lam_over_d_px=self.lam_over_d_px,
-                                    arc_radii=(ann_in, ann_out) if widened else None, zone_center=_zone_center(p),
+                                    arc_radii=(ann_in, ann_out) if widened else None, zone_center=zc,
                                     zone_angles=str(p.get("zone_angles") or "ccw"), eigh_mode=self.eigh_mode,
                                     compact=self.compact, rr=self.rr, batch_sectors=self.batch_sectors,
                                     zone_cache=self._zones, keep_nan=_flag(p.get("keep_target_nan", True)),
@@ -314,7 +347,6 @@ class GPUKLIPReducer(KLIPReducer):
         # the residual frames with data per pixel, for the partitions' weights and the expected noise
         # (a user's note of 2026-11-27), as KLIPReducer._subtract counts them
         from klip_tpe.klip import zone_indices
-        zc = _zone_center(p)
         zkey = (res.shape[1], res.shape[2], float(inrad), float(outrad), zc, str(p.get("zone_angles") or "ccw"))
         zmasks = self.__dict__.setdefault("_zone_masks", {})
         if zkey not in zmasks:
@@ -343,6 +375,11 @@ class GPUKLIPReducer(KLIPReducer):
         lap("combine")
         out = be.asnumpy(img).astype(np.float32)
         lap("download")
+        if crop is not None:
+            # back in the full frame, NaN and no frames outside the crop, as outside the zone
+            out = _uncrop(out, crop, ds.cube.shape[1:], np.nan)
+            counts = None if counts is None else _uncrop(counts, crop, ds.cube.shape[1:], 0.0)
+            meta["frame_crop"] = [int(crop[1] - crop[0]), int(crop[3] - crop[2])]
         if self.mask_fn is not None:
             out = self.mask_fn(out)
         meta.update({kk: v for kk, v in info.items()})

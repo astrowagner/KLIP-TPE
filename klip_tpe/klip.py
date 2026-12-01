@@ -1236,7 +1236,7 @@ def residual_masks(res: np.ndarray, angles: np.ndarray, truenorth=0.0, zone: Opt
     if zone is None:
         zone = np.ones((ny, nx), bool)
     zone = np.asarray(zone, bool)
-    holes = (~fin[frames] & zone[None]).reshape(frames.size, -1).any(axis=1)
+    holes = (~fin[frames] & zone[None]).reshape(frames.size, ny * nx).any(axis=1)
     per = np.ndim(truenorth) > 0
     tn = np.asarray(truenorth, float).ravel() if per else None
     if per and tn.shape[0] != n:

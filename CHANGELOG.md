@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — 2026-12-01 (each annulus on frames cropped to its zone)
+
+- **Each reduction works on frames cropped to what its zone needs, and puts its images back in the full frame**
+  (`RunConfig.frame_crop`, `reducer.frame_crop_window`, `KLIPReducer._frame_crop`, `--frame-crop`).  The crop is
+  centered on the star by whole pixels, keeps the parity of the frame's size, and reaches the zone's outer radius
+  plus the high-pass box's half-width and 3 px for the rotation.  The sources are injected as in the full frames,
+  each stamp cut at the crop, and the image, the KLIP-FM image and the frames with data go back into the full
+  frame, NaN and 0 outside the crop.  Every annulus paid for the largest frames of its run before, as a run out to
+  Procyon B, 275 px from the star, needs 660 px frames (a user's note of 2026-11-30).  On such frames, synthetic,
+  120 of them at bin 2 with high-pass 25 on 2 threads, one reduction of the annulus out to 0.70" took 0.29 s where
+  it took 5.7 s, and allocated 23 MB where it allocated 805.  Weighted by the evaluations planned for Procyon 7 and
+  8, the reductions take 3.4 times less time with scipy and 2.4 times less with OpenCV.
+- Inside the zone the images, the frames with data and the noise per frame are the full frames' to float precision
+  under the scipy rotation.  OpenCV's rotation departs from scipy's in proportion to the frame's size, and the
+  cropped images lie as close to scipy's as the full frames' do, or closer.
+- The full frames stay for the destriping, a high-pass that spreads NaN, a searched library and its SDI pool, a
+  backend's own subtraction and the extras, and for a request with a bin that holds no data in the crop
+  (`frame_crop_note`).  The card crops its frames too, and places its injections as in the full frames
+  (`klip_gpu.inject(origin=)`).  `cost_estimate` counts the crop's pixels.
+- A new run crops, and every request carries the rule (`Runner._reduce`, and `set_frame_crop` in
+  `Runner._install_nan_fit`), the final grid's, the verify's and `rereduce`'s too.  A run saved before 2026-12-01
+  keeps the full frames on resume, in `reproduce` and in the commands that read it.  The synthetic reducer's seed
+  leaves the rule out (`synthetic._UNSEEDED`), so its runs draw what they drew.
+- **A reduction whose residual frames are all NaN gives an all-NaN image** (`klip.residual_masks`), where a
+  reshape raised.  It turned up in a test of a bin without data.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_frame_crop.py`, `tests/test_partition_pixel_weights.py`.
+
 ## Unreleased — 2026-11-30 (the CPU workers' rate at full load, and a reproduction trial by trial)
 
 - **The share of whole trials takes the CPU workers' rate only from a stretch that kept them busy**

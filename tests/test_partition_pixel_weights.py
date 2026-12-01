@@ -113,6 +113,13 @@ def test_a_turn_that_brings_in_pixels_from_outside_the_frame_counts_them_as_with
     assert counts[zone].min() < n
 
 
+def test_residual_frames_without_a_finite_pixel_count_no_frames():
+    # every target dropped, or every residual NaN: no frame with data, where a reshape used to raise
+    zone = np.zeros((20, 20), bool)
+    zone[5:15, 5:15] = True
+    assert residual_counts(np.full((3, 20, 20), np.nan), np.zeros(3), zone=zone) == (None, 0)
+
+
 def test_residual_noise_is_the_robust_scatter_where_every_frame_has_data():
     rng = np.random.default_rng(2)
     dr = 3.0 * rng.normal(size=(20, 50, 50))

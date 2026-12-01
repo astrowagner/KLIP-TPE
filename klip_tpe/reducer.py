@@ -187,6 +187,8 @@ class PreparedFrames:
     bnorth : ndarray or None, default None
         True north of each kept bin, in degrees, the mean of its frames'.  None takes the reducer's
         ``truenorth`` for every bin.
+    crop : tuple of 4 ints or None, default None
+        The ``(y0, y1, x0, x1)`` the frames were cropped to (:func:`frame_crop_window`), None for the full frames.
     """
     p: Dict[str, Any]
     k: int
@@ -213,6 +215,8 @@ class PreparedFrames:
     #: each kept bin's true north (deg), its frames' mean, when the frames carry their own
     #: (``Dataset.north``); None: the reducer's ``truenorth`` for every bin
     bnorth: Optional[np.ndarray] = None
+    #: the ``(y0, y1, x0, x1)`` the frames were cropped to (``frame_crop``), None for the full frames
+    crop: Optional[Tuple[int, int, int, int]] = None
 
     def siblings_payload(self, pid: Any, lam_m: float) -> SiblingFrames:
         """Package the binned frames for another group's SDI pool.
@@ -711,6 +715,104 @@ def _holds_nan(cube) -> bool:
     return any(bool(np.isnan(f).any()) for f in cube)
 
 
+#: pixels a frame's crop keeps past the zone and the high-pass box's half-width: the bilinear rotation's stencil,
+#: and the half pixel between the zones' center (``n / 2``) and the rotation's (``(n - 1) / 2``)
+FRAME_CROP_MARGIN = 3
+
+
+def frame_crop_window(shape: Tuple[int, int], outrad: float, filt: int,
+                     zone_center: Optional[Tuple[float, float]] = None) -> Optional[Tuple[int, int, int, int]]:
+    """Return the part of a frame a reduction out to a radius needs, centered on the star by whole pixels.
+
+    The crop reaches the zone's outer radius, plus the high-pass box's half-width and :data:`FRAME_CROP_MARGIN`.
+    It keeps the parity of the frame's size on each axis, so the star stays at ``(n - 1) / 2`` and the
+    zones' center at ``n / 2``, their sub-pixel place and all.
+
+    Parameters
+    ----------
+    shape : tuple of 2 ints
+        The frame's ``(ny, nx)``.
+    outrad : float
+        Outer radius of the KLIP zone, in pixels.
+    filt : int
+        Width of the high-pass box, in pixels, 1 or less for none.
+    zone_center : tuple of 2 floats or None, default None
+        The zones' ``(x, y)`` center when a request sets one, in the frame's pixels.  None takes
+        ``(nx / 2, ny / 2)``.
+
+    Returns
+    -------
+    window : tuple of 4 ints or None
+        ``(y0, y1, x0, x1)``, the rows and columns kept, None when the crop would keep the whole frame.
+    """
+    ny, nx = int(shape[0]), int(shape[1])
+    w = int(filt)
+    hw = ((w + 1) if w % 2 == 0 else w) // 2 if w > 1 else 0
+    off = 0.0
+    if zone_center is not None:
+        off = max(abs(float(zone_center[0]) - nx / 2.0), abs(float(zone_center[1]) - ny / 2.0))
+    half = int(np.ceil(float(outrad) + off)) + hw + FRAME_CROP_MARGIN
+
+    def axis(n):
+        m = min(2 * half + n % 2, n)          # the frame's parity, so the crop's center is the frame's
+        lo = (n - m) // 2
+        return lo, lo + m
+    y0, y1 = axis(ny)
+    x0, x1 = axis(nx)
+    if y1 - y0 >= ny and x1 - x0 >= nx:
+        return None
+    return y0, y1, x0, x1
+
+
+def _uncrop(a: np.ndarray, crop: Tuple[int, int, int, int], shape: Tuple[int, int], fill: float) -> np.ndarray:
+    """Return an image or a stack of a cropped frame back in the full frame.
+
+    Parameters
+    ----------
+    a : ndarray, shape (..., my, mx)
+        The image or the images, on the crop.
+    crop : tuple of 4 ints
+        The ``(y0, y1, x0, x1)`` of :func:`frame_crop_window`.
+    shape : tuple of 2 ints
+        The full frame's ``(ny, nx)``.
+    fill : float
+        Value outside the crop, NaN for an image and 0 for a count.
+
+    Returns
+    -------
+    full : ndarray, shape (..., ny, nx)
+        The images in the full frame, of ``a``'s type.
+    """
+    a = np.asarray(a)
+    out = np.full(a.shape[:-2] + (int(shape[0]), int(shape[1])), fill, dtype=a.dtype)
+    out[..., crop[0]:crop[1], crop[2]:crop[3]] = a
+    return out
+
+
+def _add_stamp_cropped(frame: np.ndarray, stamp, crop: Tuple[int, int, int, int]) -> None:
+    """Add a stamp, placed in the full frame, to a frame cropped from it, in place.
+
+    Parameters
+    ----------
+    frame : ndarray, shape (my, mx)
+        The cropped frame, changed in place.
+    stamp : tuple
+        The ``(y0, y1, x0, x1, values)`` of :func:`klip_tpe.injection.stamp_crop`, in the full frame.
+    crop : tuple of 4 ints
+        The ``(y0, y1, x0, x1)`` of the frame's crop.
+
+    Returns
+    -------
+    frame : ndarray
+        Changed in place, where the stamp and the crop overlap, as :func:`~klip_tpe.injection.add_crop` adds.
+    """
+    y0, y1, x0, x1, v = stamp
+    a0, a1 = max(y0, crop[0]), min(y1, crop[1])
+    b0, b1 = max(x0, crop[2]), min(x1, crop[3])
+    if a0 < a1 and b0 < b1:
+        frame[a0 - crop[0]:a1 - crop[0], b0 - crop[2]:b1 - crop[2]] += v[a0 - y0:a1 - y0, b0 - x0:b1 - x0]
+
+
 def _zone_ext(p: Dict[str, Any]) -> Tuple[float, float]:
     """Return how far a request's KLIP zone reaches inside and outside the annulus.
 
@@ -806,6 +908,27 @@ def _nw_var(p: Dict[str, Any], has_nan: bool) -> bool:
     if mode not in NW_VAR_MODES:
         raise ValueError(f"nw_var is one of {NW_VAR_MODES}, not {mode!r}")
     return mode == "data" and bool(has_nan)
+
+
+def _crop_center(center: Optional[Tuple[float, float]], crop: Optional[Tuple[int, int, int, int]]
+                ) -> Optional[Tuple[float, float]]:
+    """Return a zones' center given in the full frame in the pixels of a crop of it.
+
+    Parameters
+    ----------
+    center : tuple of 2 floats or None
+        The ``(x, y)`` center in the full frame, None for the frame's own.
+    crop : tuple of 4 ints or None
+        The ``(y0, y1, x0, x1)`` of the crop, None for the full frame.
+
+    Returns
+    -------
+    center : tuple of 2 floats or None
+        The center on the crop, None where it was None.
+    """
+    if center is None or crop is None:
+        return center
+    return float(center[0]) - crop[2], float(center[1]) - crop[0]
 
 
 def _zone_center(p: Dict[str, Any]) -> Optional[Tuple[float, float]]:
@@ -1007,7 +1130,7 @@ class KLIPReducer(Reducer):
                          "use_rdi": False, "rdi_mode": "ardi", "do_destripe": False, "destripe_clip": 0.0,
                          "fm_selfsub": True, "hp_nan_aware": False, "prep_fused": True,
                          "klip_gram": "target", "inject_interp": "linear", "klip_eig_cut": "relative",
-                         "klip_nan_fit": "masked", "nw_var": "data"}
+                         "klip_nan_fit": "masked", "nw_var": "data", "frame_crop": False}
         self.defaults.update(defaults or {})
         #: whether the frames hold NaN, pixels without data beyond a detector's or a registration's edge
         self.has_nan = _holds_nan(data.cube)
@@ -1196,7 +1319,8 @@ class KLIPReducer(Reducer):
 
         The estimate counts the injection and high-pass of every kept frame, the derotation and
         combination of every binned frame, and the per-target KL bases (binned frames times references
-        squared times zone pixels).  The coefficients come from 2024-frame, 150 x 150 timings on one
+        squared times zone pixels).  Under ``frame_crop`` the frame-sized steps count the crop's pixels
+        (:func:`frame_crop_window`).  The coefficients come from 2024-frame, 150 x 150 timings on one
         2.8 GHz core, and only the ratios between jobs are used.
 
         Parameters
@@ -1238,10 +1362,12 @@ class KLIPReducer(Reducer):
                         extra += int(max(round(float(v)), 0))
                         if name == "sdi":
                             n_sdi = int(max(round(float(v)), 0))
+            crop = self._frame_crop(p, min(zout + self.zone_pad, self.outrad_cap), filt,
+                                    _flag(p.get("hp_nan_aware", False)))
             key = (k, bin_, filt > 1, n_ang, round(inrad, 2), round(outrad, 2), p["corr_thresh"], p["noise_max"],
                    p["coronoise_max"], round(float(p["angsep"]), 3), round(float(p["anglemax"]), 2),
                    bool(p["fast"]), bool(k_scan), int(n_inject), bool(fm), int(extra), int(n_sdi),
-                   round(zin, 2), round(zout, 2))
+                   round(zin, 2), round(zout, 2), crop)
             hit = self._cost_cache.get(key)
             if hit is not None:
                 return hit
@@ -1251,7 +1377,8 @@ class KLIPReducer(Reducer):
             ang = np.asarray(ds.angles, float)[keep]
             n_kept = int(ang.size)
             m = int(bin_groups(ang, bin_, self.dth_max_deg(outrad)).max()) + 1 if n_kept else 0
-            npix = int(np.prod(ds.cube.shape[1:]))
+            # the pixels the frame-sized steps run on: the crop under frame_crop (frame_crop_window)
+            npix = int(np.prod(ds.cube.shape[1:])) if crop is None else (crop[1] - crop[0]) * (crop[3] - crop[2])
             zone = np.pi * max(zout ** 2 - zin ** 2, 1.0)
             span = float(ang.max() - ang.min()) if n_kept > 1 else 0.0
             sep = float(p["angsep"]) * abs(arcdist_deg(inrad, outrad, self.lam_over_d_px))
@@ -2134,11 +2261,20 @@ class KLIPReducer(Reducer):
         # every frame before binning, and a destriped cube keeps that order (not linear).
         hp_binned = str(p.get("hp_order", "raw")).lower() == "binned" and filt > 1 and not p["do_destripe"]
         hp_nan = _flag(p.get("hp_nan_aware", False))
+        # each reduction on the part of the frames its zone needs (frame_crop, a user's note of 2026-11-30)
+        crop = self._frame_crop(p, outrad, filt, hp_nan, req)
         if _flag(p.get("prep_fused", True)):
             # one bin group at a time, the frames read once (_prep_fused)
             bcube, bang, grp, bkeep, mcube = self._prep_fused(
                 p, keep, bin_, filt, dth, hp_nan, hp_binned, nth, req.injections or None,
-                req.fm_sources if do_fm else None)
+                req.fm_sources if do_fm else None, crop=crop)
+            if crop is not None and not np.all(bkeep):
+                # a bin without data in the crop may hold some outside it, which the full frames keep
+                meta["frame_crop_note"] = "a bin had no data in the crop: the full frames"
+                crop = None
+                bcube, bang, grp, bkeep, mcube = self._prep_fused(
+                    p, keep, bin_, filt, dth, hp_nan, hp_binned, nth, req.injections or None,
+                    req.fm_sources if do_fm else None)
         else:
             # the reference: a whole cube per step.  The selection reads the tags, not the
             # pixels, so it comes first.  Only the kept frames are injected, and the injected
@@ -2157,6 +2293,11 @@ class KLIPReducer(Reducer):
                 else:
                     mb = bin_by_groups(mcube, grp, threads=nth) if bin_ > 1 else np.asarray(mcube, np.float32)
                 mcube = mb[bkeep]
+            if crop is not None:
+                # the whole-cube steps made the full frames: the crop afterwards, the same pixels
+                bcube = np.ascontiguousarray(bcube[:, crop[0]:crop[1], crop[2]:crop[3]])
+                if mcube is not None:
+                    mcube = np.ascontiguousarray(mcube[:, crop[0]:crop[1], crop[2]:crop[3]])
         if bcube.shape[0] == 0:
             # the binning drops the bins without a pixel that is neither NaN nor zero
             # (bins_with_data), so a cube that is mostly NaN -- a subarray padded into a
@@ -2172,11 +2313,51 @@ class KLIPReducer(Reducer):
                 f"region or turn hp_nan_aware on.")
         return PreparedFrames(p, k, bin_, filt, inrad, outrad, dth, keep, bcube, bang, grp, bkeep, mcube,
                               hp_nan, hp_binned, nth, meta, ann=(ann_in, ann_out),
-                              bnorth=self.binned_north(keep, grp, bkeep, bin_))
+                              bnorth=self.binned_north(keep, grp, bkeep, bin_), crop=crop)
+
+    def _frame_crop(self, p: Dict[str, Any], outrad: float, filt: int, hp_nan: bool,
+                    req: Optional[ReductionRequest] = None) -> Optional[Tuple[int, int, int, int]]:
+        """Return the part of the frames a reduction works on under ``frame_crop``, None for the full frames.
+
+        The crop reaches the zone and what the high-pass and the rotation read around it
+        (:func:`frame_crop_window`), so the images inside the zone are the full frames' to float precision.
+        The full frames stay for the steps that read a whole frame: the destriping, a high-pass that
+        spreads NaN over its frame, a searched library or an SDI pool, a backend's own subtraction, and the
+        ``extras``, whose reference images span the frame.
+
+        Parameters
+        ----------
+        p : dict
+            The request's parameters over the defaults.
+        outrad : float
+            Outer radius of the KLIP zone, in pixels.
+        filt : int
+            Width of the high-pass box, in pixels.
+        hp_nan : bool
+            Whether the high-pass leaves NaN pixels out.
+        req : ReductionRequest or None, default None
+            The request, None for a cost estimate (:meth:`cost_estimate`), which takes it without extras.
+
+        Returns
+        -------
+        crop : tuple of 4 ints or None
+            The ``(y0, y1, x0, x1)``, None for the full frames.
+        """
+        if not _flag(p.get("frame_crop", False)):
+            return None
+        if req is not None and (req.extras or str(getattr(req, "stage", "reduce")) == "prepare"):
+            return None
+        if _flag(p.get("do_destripe", False)):
+            return None
+        if getattr(self, "_reflib_spec", None) is not None or type(self)._subtract is not KLIPReducer._subtract:
+            return None
+        if filt > 1 and not hp_nan and bool(getattr(self, "has_nan", False)):
+            return None
+        return frame_crop_window(self.data.cube.shape[1:], outrad, filt, _zone_center(p))
 
     # ------------------------------------------------------------------ the fused path
     def _prep_fused(self, p, keep, bin_, filt, dth, hp_nan, hp_binned, nth, injections=None, fm_sources=None,
-                    bkeep=None):
+                    bkeep=None, crop=None):
         """Make the frames before KLIP one bin group at a time, as the whole-cube steps make them, to the bit.
 
         A group's kept frames are copied out of the cube (in float32 when they take sources, as the
@@ -2210,11 +2391,13 @@ class KLIPReducer(Reducer):
             KLIP-FM test sources, for a model cube made the same way from zero frames.
         bkeep : ndarray of bool or None, default None
             Bins to keep in place of the test for data (:func:`~klip_tpe.klip.bins_with_data`).
+        crop : tuple of 4 ints or None, default None
+            The ``(y0, y1, x0, x1)`` of the frames to make (:func:`frame_crop_window`), None for the full frames.
 
         Returns
         -------
         bcube : ndarray, shape (nb, ny, nx)
-            The nb binned frames kept.
+            The nb binned frames kept, on the crop.
         bang : ndarray, shape (nb,)
             Mean parallactic angle of each kept bin, in degrees.
         grp : ndarray of int
@@ -2241,8 +2424,8 @@ class KLIPReducer(Reducer):
             bang = np.bincount(grp, weights=a_, minlength=ng) / np.bincount(grp, minlength=ng)
         clip = float(p["destripe_clip"]) if (p["do_destripe"] and not hp_binned) else None
         interp = p.get("inject_interp", "linear")
-        place = self._placer(injections, "inj", interp) if injections else None
-        bc = self._fused_bins(ds.cube, kidx, bounds, bin_, filt, hp_nan, hp_binned, nth, place, clip)
+        place = self._placer(injections, "inj", interp, crop=crop) if injections else None
+        bc = self._fused_bins(ds.cube, kidx, bounds, bin_, filt, hp_nan, hp_binned, nth, place, clip, crop=crop)
         if bkeep is None:
             bkeep = bins_with_data(bc)
         else:
@@ -2252,11 +2435,11 @@ class KLIPReducer(Reducer):
         mcube = None
         if fm_sources:
             mb = self._fused_bins(None, kidx, bounds, bin_, filt, hp_nan, hp_binned, nth,
-                                  self._placer(fm_sources, "fm", interp), None)
+                                  self._placer(fm_sources, "fm", interp, crop=crop), None, crop=crop)
             mcube = mb[bkeep]
         return bc[bkeep], bang[bkeep], grp, bkeep, mcube
 
-    def _placer(self, sources: Sequence[Source], kind: str, interp="linear"):
+    def _placer(self, sources: Sequence[Source], kind: str, interp="linear", crop=None):
         """Return a function that adds every source's stamp to a batch of frames.
 
         The function is ``place(frames, J)``, which adds to ``frames[i]``, frame ``J[i]`` of the cube,
@@ -2271,6 +2454,9 @@ class KLIPReducer(Reducer):
             Whether the sources are injections or KLIP-FM test sources, which have caches of their own.
         interp : {"linear", "cubic", "quintic"}, default "linear"
             How each stamp goes to its sub-pixel position (:func:`klip_tpe.injection.interp_order`).
+        crop : tuple of 4 ints or None, default None
+            The ``(y0, y1, x0, x1)`` the frames are cropped to, None for the full frames.  The stamps are made
+            in the full frame, and each adds where it overlaps the crop.
 
         Returns
         -------
@@ -2300,6 +2486,7 @@ class KLIPReducer(Reducer):
         center = ((nx - 1) / 2.0, (ny - 1) / 2.0)
         angles = np.asarray(self.data.angles, float)
         model, truenorth, conv = self.model, self.injection_north(), self.angle_convention
+        add = add_crop if crop is None else (lambda fr, c: _add_stamp_cropped(fr, c, crop))
 
         def place(frames: np.ndarray, J: np.ndarray) -> None:
             todo = []
@@ -2309,14 +2496,14 @@ class KLIPReducer(Reducer):
                     todo.append(i)
                 else:
                     for c in got:
-                        add_crop(frames[i], c)
+                        add(frames[i], c)
             if not todo:
                 return
             Jt = [int(J[i]) for i in todo]
             kept = None if cache is None else [[] for _ in todo]
             for pp in prepared:
                 def sink(k, c):
-                    add_crop(frames[todo[k]], c)
+                    add(frames[todo[k]], c)
                     if kept is not None:
                         kept[k].append((c[0], c[1], c[2], c[3], c[4].copy()))
                 place_source(Jt, pp, model, angles, truenorth, center, conv, (ny, nx), sink)
@@ -2325,7 +2512,8 @@ class KLIPReducer(Reducer):
                     cache[j] = kept[k]
         return place
 
-    def _fused_bins(self, base, kidx, bounds, bin_, filt, hp_nan, hp_binned, nth, place, clip) -> np.ndarray:
+    def _fused_bins(self, base, kidx, bounds, bin_, filt, hp_nan, hp_binned, nth, place, clip,
+                    crop=None) -> np.ndarray:
         """Make every bin group's frame before the test for data, a batch of whole groups at a time.
 
         Each group goes through ``place``, the high-pass, the destriping and the mean (see
@@ -2355,13 +2543,17 @@ class KLIPReducer(Reducer):
             Function that adds the sources' stamps (:meth:`_placer`), or None for none.
         clip : float or None
             Clipping level of the destriping, or None not to destripe.
+        crop : tuple of 4 ints or None, default None
+            The ``(y0, y1, x0, x1)`` of the frames, read from the cube on the crop, None for the full frames.
 
         Returns
         -------
         bins : ndarray, shape (ng, ny, nx)
-            The frame of each of the ng groups, in float32.
+            The frame of each of the ng groups, in float32, on the crop.
         """
         ny, nx = self.data.cube.shape[1:]
+        if crop is not None:
+            ny, nx = crop[1] - crop[0], crop[3] - crop[2]
         npix = int(ny) * int(nx)
         ng = int(bounds.size) - 1
         out = np.empty((ng, ny, nx), np.float32)
@@ -2390,7 +2582,8 @@ class KLIPReducer(Reducer):
                 if base is None:
                     fr = np.zeros((s1 - s0, ny, nx), np.float32)
                 else:
-                    fr = base[J]                     # a copy, in the cube's own precision
+                    # a copy, in the cube's own precision, of the crop alone under frame_crop
+                    fr = base[J] if crop is None else base[J, crop[0]:crop[1], crop[2]:crop[3]]
                     if place is not None and fr.dtype != np.float32:
                         fr = fr.astype(np.float32)   # as the injected cube held the frames
                 if place is not None:
@@ -2616,6 +2809,7 @@ class KLIPReducer(Reducer):
         meta, nth = prep.meta, prep.nth
         ds = self.data
         spec = self._reflib_spec
+        crop = getattr(prep, "crop", None)
         # the frames' own north, per bin, at every derotation (None: the one angle)
         bnorth = getattr(prep, "bnorth", None)
         if bnorth is not None:
@@ -2647,6 +2841,8 @@ class KLIPReducer(Reducer):
                         ref_metric=spec["metric"])
         elif p["use_rdi"] or sdi is not None:
             ref = self._reference_cube(filt, meta, threads=nth) if p["use_rdi"] else None
+            if ref is not None and crop is not None:
+                ref = ref[:, crop[0]:crop[1], crop[2]:crop[3]]       # the high-passed reference frames, cropped alike
             if spec is not None:
                 # Searched library: the basis cube is [science | SDI rows | references] in that
                 # order, because the group row indices the library hands back address it that
@@ -2694,7 +2890,7 @@ class KLIPReducer(Reducer):
                         temp_mean=bool(p["temp_mean"]), k_scan=bool(req.k_scan),
                         threads=int(max(getattr(req, "threads", 1), 1)),
                         ref_lib=ref_lib, ref_keep=ref_keep, gram=str(p.get("klip_gram", "target") or "target"),
-                        arc_radii=ann if widened else None, zone_center=_zone_center(p),
+                        arc_radii=ann if widened else None, zone_center=_crop_center(_zone_center(p), crop),
                         zone_angles=str(p.get("zone_angles") or "ccw"),
                         keep_nan=_flag(p.get("keep_target_nan", True)), eig_tol=_eig_tol(p),
                         nan_fit=_nan_fit(p))
@@ -2716,10 +2912,17 @@ class KLIPReducer(Reducer):
                     # no subtraction (L2087-2096): derotate + median stack of the selected/filtered/binned cube
                     nosub = np.asarray(np.nanmedian(derotate(bcube, bang, dnorth, threads=nth), axis=0),
                                        np.float32)
-        if self.mask_fn is not None:
-            img = np.stack([self.mask_fn(im) for im in img]) if req.k_scan else self.mask_fn(img)
         # the residual frames with data per pixel and their noise (a backend's own _subtract may not count)
         counts, n_frames, noise = info.pop("_counts", None), info.pop("_n_frames", None), info.pop("_frame_noise", None)
+        if crop is not None:
+            # back in the full frame, NaN and no frames outside the crop, as outside the zone
+            full = ds.cube.shape[1:]
+            img = _uncrop(img, crop, full, np.nan)
+            fm_img = None if fm_img is None else _uncrop(fm_img, crop, full, np.nan)
+            counts = None if counts is None else _uncrop(counts, crop, full, 0.0)
+            meta["frame_crop"] = [int(crop[1] - crop[0]), int(crop[3] - crop[2])]
+        if self.mask_fn is not None:
+            img = np.stack([self.mask_fn(im) for im in img]) if req.k_scan else self.mask_fn(img)
         meta.update(info)
         if adi_point is not None:
             meta["library_as_adi"] = True
@@ -4495,6 +4698,29 @@ def set_nan_fit(reducer: Reducer, mode: str) -> List[Any]:
     if mode not in NAN_FIT_MODES:
         raise ValueError(f"klip_nan_fit is one of {NAN_FIT_MODES}, not {mode!r}")
     return _set_klip_default(reducer, "klip_nan_fit", mode)
+
+
+def set_frame_crop(reducer: Reducer, on: bool) -> List[Any]:
+    """Set ``frame_crop`` as the default of every KLIP reducer in a reducer.
+
+    Set it before the worker pool starts, since the workers keep the reducers they were forked with.
+
+    Parameters
+    ----------
+    reducer : Reducer
+        A :class:`PartitionedReducer`, whose partitions are set, or a single reducer.
+    on : bool
+        Whether each reduction works on the part of the frames its zone needs (:func:`frame_crop_window`).
+
+    Returns
+    -------
+    done : list
+        The partitions it was set on, or ``[None]`` for a single reducer.  A backend that builds its own
+        basis, such as pyKLIP or VIP, is left as it is, and reduces on the full frames.
+    defaults : dict
+        Each KLIP reducer's, with ``frame_crop`` set.
+    """
+    return _set_klip_default(reducer, "frame_crop", bool(on))
 
 
 def set_nw_var(reducer: Reducer, mode: str) -> List[Any]:

@@ -249,6 +249,14 @@ class RunConfig:
         step to 0 in the basis and a target pixel outside some references' data a biased model.
         Frames without NaN get the same fit either way.  A run saved before 2026-11-28 resumes with
         ``"zero"``.  Every request carries it.
+    frame_crop
+        whether each reduction works on frames cropped to what its zone needs, centered on the star by whole
+        pixels, and puts its images back in the full frame (:func:`klip_tpe.reducer.frame_crop_window`, a
+        user's note of 2026-11-30).  Inside the zone the images are the full frames' to float precision under
+        the scipy rotation, and under OpenCV as close to scipy's as the full frames' or closer.  Outside the
+        zone both are NaN.
+        True for a new run.  A run saved before 2026-12-01 resumes, and is reproduced, with the full frames.
+        Every request carries it.
     snr_noise
         whether the S/N maps divide each image by its expected noise before the matched filter
         (:func:`klip_tpe.reducer.expected_noise`, :func:`klip_tpe.products.snr_map`'s ``noise``), the
@@ -588,6 +596,9 @@ class RunConfig:
     #: the high-pass widths that give one boxcar, and a ``k_klip`` past the references the configuration
     #: leaves.  A run saved before 2026-11-29 has none and searches every value as it did.
     fold_equivalent: bool = True
+    #: Reduce each request on frames cropped to what its zone needs (:func:`klip_tpe.reducer.frame_crop_window`),
+    #: its images put back in the full frame.  A run saved before 2026-12-01 has none and keeps the full frames.
+    frame_crop: bool = True
     #: the library the run rotates its frames with, "scipy" | "opencv" (klip.set_rotation_backend):
     #: a new run takes KLIP_TPE_ROTATE (default auto: OpenCV 5 when installed, else scipy) and
     #: records it, and a resume keeps it.  None in a run recorded before 2026-11-10: scipy.
@@ -750,6 +761,8 @@ class RunConfig:
         d.setdefault("snr_noise", False)
         # and one saved before 2026-11-29 searched every value of the equivalent configurations
         d.setdefault("fold_equivalent", False)
+        # and one saved before 2026-12-01 reduced on the full frames
+        d.setdefault("frame_crop", False)
         return _from_dict_filtered(cls, d)
 
 
@@ -3371,6 +3384,11 @@ class Runner:
         params["nw_var"] = nw_var
         for dd in per.values():
             dd["nw_var"] = nw_var
+        # and the frames' crop to the zone (RunConfig.frame_crop)
+        crop = bool(getattr(self.cfg, "frame_crop", False))
+        params["frame_crop"] = crop
+        for dd in per.values():
+            dd["frame_crop"] = crop
         # and the stamps' normalization aperture (RunConfig.ee_aperture)
         ee = str(getattr(self.cfg, "ee_aperture", "exact") or "exact").lower()
         params["ee_aperture"] = ee
@@ -9478,9 +9496,15 @@ class Runner:
         The setting goes into each KLIP reducer's defaults (:func:`klip_tpe.reducer.set_nan_fit`), for a
         reduction made in this process outside :meth:`_reduce`, and a run on frames that hold NaN that
         keeps the zero-filled fit says so in its log.  Every request :meth:`_reduce` makes carries it.
-        :attr:`RunConfig.nw_var` goes in the same way (:func:`klip_tpe.reducer.set_nw_var`).
+        :attr:`RunConfig.nw_var` and :attr:`RunConfig.frame_crop` go in the same way
+        (:func:`klip_tpe.reducer.set_nw_var`, :func:`klip_tpe.reducer.set_frame_crop`).
+
+        Returns
+        -------
+        defaults : dict
+            Each KLIP reducer's, with the run's ``klip_nan_fit``, ``nw_var`` and ``frame_crop`` set in it.
         """
-        from .reducer import set_nan_fit, set_nw_var
+        from .reducer import set_frame_crop, set_nan_fit, set_nw_var
         mode = str(getattr(self.cfg, "klip_nan_fit", "zero") or "zero").lower()
         if (set_nan_fit(self.reducer, mode) and mode == "zero" and bool(getattr(self.reducer, "has_nan", False))
                 and not getattr(self, "_nan_fit_said", False)):
@@ -9488,6 +9512,8 @@ class Runner:
             self.log("  KLIP: NaN enter the fit as 0, as in runs made before 2026-11-28 (RunConfig.klip_nan_fit)")
         # and the noise-weighted combination's variance rule (RunConfig.nw_var), which the same runs keep
         set_nw_var(self.reducer, str(getattr(self.cfg, "nw_var", "all") or "all").lower())
+        # and the frames' crop to the zone (RunConfig.frame_crop), which runs saved before 2026-12-01 go without
+        set_frame_crop(self.reducer, bool(getattr(self.cfg, "frame_crop", False)))
 
     def _install_ee_aperture(self) -> List[Any]:
         """Normalize the reducer's injection models as the run does (:attr:`RunConfig.ee_aperture`).

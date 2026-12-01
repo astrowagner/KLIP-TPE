@@ -96,11 +96,12 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--klip-eig-cut {relative,absolute}]
                         [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
                         [--snr-min-coverage SNR_MIN_COVERAGE]
-                        [--nw-var {data,all}] [--verify-position {given,peak}]
-                        [--fmmf-fm-apertures] [--n-sources N [N ...]]
-                        [--min-r-fwhm X] [--n-pv N_PV] [--pv-divmin PV_DIVMIN]
-                        [--candidates] [--write-setup-files]
-                        [--no-setup-files] [--legacy-stitch] [--batch BATCH]
+                        [--nw-var {data,all}] [--frame-crop {on,off}]
+                        [--verify-position {given,peak}] [--fmmf-fm-apertures]
+                        [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
+                        [--pv-divmin PV_DIVMIN] [--candidates]
+                        [--write-setup-files] [--no-setup-files]
+                        [--legacy-stitch] [--batch BATCH]
                         [--batch-mode {pipeline,sync}]
                         [--edge-padding {between,all}]
                         [--stitch-blend {mosaic,own,weighted}]
@@ -562,6 +563,14 @@ options:
                         before 2026-11-28 do, which weights up the edge pixels
                         of frames that cover a pixel in part. Frames without
                         NaN combine the same either way
+  --frame-crop {on,off}
+                        whether each reduction works on frames cropped to what
+                        its zone needs, centered on the star by whole pixels,
+                        and puts its images back in the full frame (default
+                        on). Inside the zone the images are the full frames'
+                        to float precision under the scipy rotation. off
+                        reduces on the full frames, as runs made before
+                        2026-12-01 do. A resume keeps the run's own
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
@@ -919,10 +928,11 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--klip-eig-cut {relative,absolute}]
                      [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
                      [--snr-min-coverage SNR_MIN_COVERAGE]
-                     [--nw-var {data,all}] [--verify-position {given,peak}]
-                     [--fmmf-fm-apertures] [--n-sources N [N ...]]
-                     [--min-r-fwhm X] [--n-pv N_PV] [--pv-divmin PV_DIVMIN]
-                     [--candidates] [--write-setup-files] [--no-setup-files]
+                     [--nw-var {data,all}] [--frame-crop {on,off}]
+                     [--verify-position {given,peak}] [--fmmf-fm-apertures]
+                     [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
+                     [--pv-divmin PV_DIVMIN] [--candidates]
+                     [--write-setup-files] [--no-setup-files]
                      [--legacy-stitch] [--batch BATCH]
                      [--batch-mode {pipeline,sync}]
                      [--edge-padding {between,all}]
@@ -1384,6 +1394,14 @@ options:
                         before 2026-11-28 do, which weights up the edge pixels
                         of frames that cover a pixel in part. Frames without
                         NaN combine the same either way
+  --frame-crop {on,off}
+                        whether each reduction works on frames cropped to what
+                        its zone needs, centered on the star by whole pixels,
+                        and puts its images back in the full frame (default
+                        on). Inside the zone the images are the full frames'
+                        to float precision under the scipy rotation. off
+                        reduces on the full frames, as runs made before
+                        2026-12-01 do. A resume keeps the run's own
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion

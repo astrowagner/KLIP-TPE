@@ -359,7 +359,7 @@ class XsyevBatched:
 
 # ----------------------------------------------------------------------------- the per-frame steps
 def inject(be: Backend, cube_dev, angles: np.ndarray, sources, model, pxscale: float, truenorth,
-           angle_convention: str = "pa", fallback=None, interp="linear"):
+           angle_convention: str = "pa", fallback=None, interp="linear", origin=None):
     """Inject sources into a cube on the device, as klip-tpe's ``inject_sources`` does.
 
     For each source the stamp is turned per frame (models with ``refpa``), shifted by the fractional
@@ -389,6 +389,10 @@ def inject(be: Backend, cube_dev, angles: np.ndarray, sources, model, pxscale: f
         Model whose stamp and flux unit are used where ``model`` has no stamp.
     interp : {"linear", "cubic", "quintic"}, default "linear"
         How each stamp goes to its sub-pixel position (:func:`klip_tpe.injection.interp_order`).
+    origin : tuple of 2 ints or None, default None
+        The ``(y0, x0)`` of a cube cropped from larger frames about their center
+        (:func:`klip_tpe.reducer.frame_crop_window`), whose stamps are placed as in those frames, at the
+        same sub-pixel shifts.  None for frames not cropped.
 
     Returns
     -------
@@ -406,7 +410,10 @@ def inject(be: Backend, cube_dev, angles: np.ndarray, sources, model, pxscale: f
     xp, ndi = be.xp, be.ndi
     n, ny, nx = cube_dev.shape
     out = cube_dev.astype(xp.float64)            # klip-tpe adds each stamp in float64 and stores float32
-    cx, cy = (nx - 1) / 2.0, (ny - 1) / 2.0
+    # the center of the frames the cube was cropped from, which the crop shares, so each source's
+    # position and sub-pixel shift are those frames' own
+    y0, x0 = (0, 0) if origin is None else (int(origin[0]), int(origin[1]))
+    cx, cy = (2 * x0 + nx - 1) / 2.0, (2 * y0 + ny - 1) / 2.0
     angles = np.asarray(angles, float)
     if np.ndim(truenorth) > 0:
         truenorth = np.asarray(truenorth, float).ravel()
@@ -450,8 +457,8 @@ def inject(be: Backend, cube_dev, angles: np.ndarray, sources, model, pxscale: f
         coords = xp.stack([jj, syy[None] - ddy[:, None, None], sxx[None] - ddx[:, None, None]])
         shifted = ndi.map_coordinates(xp.ascontiguousarray(stamps), coords.reshape(3, -1), order=order,
                                       mode="constant", cval=0.0).reshape(n, sh, sw)
-        ty = xp.asarray(iy)[:, None, None] + syy.astype(xp.int64)[None]
-        tx = xp.asarray(ix)[:, None, None] + sxx.astype(xp.int64)[None]
+        ty = xp.asarray(iy - y0)[:, None, None] + syy.astype(xp.int64)[None]
+        tx = xp.asarray(ix - x0)[:, None, None] + sxx.astype(xp.int64)[None]
         valid = (ty >= 0) & (ty < ny) & (tx >= 0) & (tx < nx)
         flat = xp.arange(n, dtype=xp.int64)[:, None, None] * (ny * nx) + ty * nx + tx
         be.scatter_add(out.reshape(-1), xp.where(valid, flat, 0).reshape(-1), xp.where(valid, shifted, 0.0).reshape(-1))

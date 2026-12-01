@@ -344,6 +344,63 @@ selection places only the frames it adds.  On Linux the log reports, after the
 search and after validation, the workers' peak resident memory and what they hold together,
 which is what a given pool size needs on that machine.
 
+### Each annulus on frames cropped to its zone (`--frame-crop`)
+
+A reduction used to make its frames at the input's size, and only KLIP kept to the zone, so every
+annulus paid for the largest frames any annulus of the run needed.  A run out to Procyon B, at 4.92"
+or 275 px at NOMIC's 0.0179" a pixel, needs 660 px frames, and its innermost annulus, out to 0.70"
+(39 px), spent its time and memory on them.  Since 2026-12-01 each reduction crops its frames to
+what its zone needs and puts its images back in the full frame (`RunConfig.frame_crop`, a user's
+note of 2026-11-30).  The crop is centered on the star by whole pixels and reaches the zone's outer
+radius plus the high-pass box's half-width and 3 px for the rotation's stencil
+(`frame_crop_window`).  It keeps the parity of the frame's size, so the star stays at `(n - 1) / 2`
+and the zones' center at `n / 2`.  The sources are injected as in the full frames, each stamp cut
+where it leaves the crop, and the images go back NaN outside the crop, as outside the zone.  One
+input set at the largest size serves every annulus.
+
+On a synthetic 660 px sequence of 120 frames with a NaN edge, at bin 2 and high-pass 25, one
+reduction on 2 threads took:
+
+| Annulus | Crop | scipy, full | scipy, cropped | OpenCV, full | OpenCV, cropped | Peak memory |
+|---|---|---|---|---|---|---|
+| 0.14-0.70" (8-39 px) | 112 px | 5.7 s | 0.29 s | 2.6 s | 0.25 s | 805 and 23 MB |
+| 0.70-1.50" | 202 px | 6.6 s | 0.80 s | 3.0 s | 0.55 s | 805 and 75 MB |
+| 1.50-2.50" | 314 px | 6.8 s | 2.1 s | 3.3 s | 1.2 s | 805 and 182 MB |
+| 2.5-3.5" | 426 px | 7.3 s | 3.3 s | 3.5 s | 2.1 s | 805 and 335 MB |
+| 3.5-4.5" | 536 px | 7.1 s | 4.7 s | 4.1 s | 3.4 s | 805 and 531 MB |
+| 4.5-5.5" | 648 px | 9.9 s | 9.6 s | 6.2 s | 6.3 s | 830 and 800 MB |
+
+The peak memory, full and cropped, is what one reduction allocates beyond the loaded cube
+(`tracemalloc`).  Weighted by the evaluations planned for Procyon 7 and 8 (10,000, 10,000, 5,000
+and three times 2,500), the cropped reductions take 3.4 times less time with scipy and 2.4 times
+less with OpenCV.
+
+Inside the zone the images, the KLIP-FM images, the frames with data at each pixel and the noise
+per frame are the full frames' to float precision under the scipy rotation, the pixels that differ
+at all a float32 unit apart.  The rotation adds its center to each sample position, and the box's
+running sums start at another column, which round otherwise.  OpenCV's rotation departs from scipy's
+in proportion to the frame's size, by 1.5e-4 of a smooth image's scatter at 660 px and 1.4e-5 at
+112 px.  So under OpenCV the cropped and the full reductions of those 660 px frames differ by 2e-4
+of the noise at the 99.9th percentile of the zone's pixels, and by up to a tenth of the noise at a
+pixel or two on the zone's outer edge, where a frame's data reach the pixel or not.  OpenCV's full
+frames differ from scipy's in the same way, and its cropped ones lie as close to scipy's or
+closer.  The frames with data at each pixel are 0 outside the crop, where the image is NaN.
+
+The full frames stay for what reads a whole frame: the destriping, a high-pass that spreads NaN
+over its frame (`hp_nan_aware` off on frames with NaN), a searched library and its SDI pool, a
+backend's own subtraction (pyKLIP, VIP), and the extras of the final products (the classical ADI
+and the image without subtraction).  A bin whose frames hold no data in the crop sends the request
+again on the full frames, where it may hold some, and the result's notes say so
+(`frame_crop_note`).  `cost_estimate` counts the crop's pixels, so the card's share and the pool's
+order follow it.
+
+A new run crops, on the CPU and on the card, and every request it makes carries the rule: the
+search, the final grid, the verify and `rereduce`.  A run saved before 2026-12-01 has none and keeps
+the full frames on resume, in `reproduce` and in the commands that read it.  `--frame-crop off`
+reduces a new run on the full frames.  A script sets it on the reducer before the workers start,
+`klip_tpe.reducer.set_frame_crop(reducer, True)`, or with `defaults={"frame_crop": True}` in
+`generic.make_reducer`.  The library's own default is off.
+
 ### The per-target KLIP at small bins (`--klip-gram zone`)
 
 At a small bin the KLIP step is most of a night job.  For every target the per-target path

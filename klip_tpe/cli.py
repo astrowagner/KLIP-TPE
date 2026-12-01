@@ -2050,6 +2050,11 @@ def _protocol_args(p):
                         "data: the frames that hold data at the pixel, when the frames hold NaN). all takes it over "
                         "every frame with NaN as 0, as runs made before 2026-11-28 do, which weights up the edge "
                         "pixels of frames that cover a pixel in part. Frames without NaN combine the same either way")
+    p.add_argument("--frame-crop", default=None, choices=["on", "off"],
+                   help="whether each reduction works on frames cropped to what its zone needs, centered on the "
+                        "star by whole pixels, and puts its images back in the full frame (default on). Inside the "
+                        "zone the images are the full frames' to float precision under the scipy rotation. off "
+                        "reduces on the full frames, as runs made before 2026-12-01 do. A resume keeps the run's own")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],
                    help="where the verify, the final grid and the candidate search read a source (default given: a "
                         "known companion or an injection at its given position, so its FAP holds, and a candidate "
@@ -2389,6 +2394,7 @@ def _protocol_config(a) -> dict:
                 **({"klip_eig_cut": a.klip_eig_cut} if getattr(a, "klip_eig_cut", None) else {}),
                 **({"klip_nan_fit": a.klip_nan_fit} if getattr(a, "klip_nan_fit", None) else {}),
                 **({"nw_var": a.nw_var} if getattr(a, "nw_var", None) else {}),
+                **({"frame_crop": a.frame_crop == "on"} if getattr(a, "frame_crop", None) else {}),
                 **({"snr_noise": a.snr_noise == "on"} if getattr(a, "snr_noise", None) else {}),
                 **({"snr_min_coverage": float(a.snr_min_coverage)} if getattr(a, "snr_min_coverage", None) is not None
                    else {}),
