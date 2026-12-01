@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — 2026-12-01 (the matched filter correlates the zone, not the frame)
+
+- **The matched filter correlates only the part of an image that holds data** (`metrics.correlate_nonzero`).  The
+  score's maps and the S/N maps (`products.snr_map`) correlated the whole image, NaN put to 0, while a reduced
+  image holds data only in its zone.  Once each reduction worked on frames cropped to its zone, the score's
+  correlation of a 660 px frame took as long as the reduction, 0.21 s a score against 0.014 s on the zone's 112 px
+  (a user's note of 2026-12-01).  It now correlates the box around the image's nonzero pixels, widened by the
+  kernel's reach, and leaves the rest 0, every value the same sum as before, to the bit.  A score of a 660 px image
+  with data out to 41 px and a 15 px FWHM took 0.061 s where it took 0.206 s.
+- Docs: RUNNING.md.  Tests: `tests/test_correlate_nonzero.py`.
+
 ## Unreleased — 2026-12-01 (extend writes as a run does, the records keep the crop, the display's model)
 
 - **`klip-tpe extend` writes its run as `run()` does** (`Runner.extend`, `Runner._live`,

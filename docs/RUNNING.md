@@ -396,6 +396,13 @@ order follow it.  Each evaluation's record in `results.jsonl` keeps the crop of 
 (`frame_crop`, its height and width) and why one kept the full frames (`frame_crop_note`), since
 2026-12-01.
 
+The score, and the S/N maps, match-filter the reduced image, which is NaN outside its zone and put
+to 0 there for the filter.  Since 2026-12-01 the filter correlates only the box around the image's
+data, widened by the kernel's reach (`metrics.correlate_nonzero`), and leaves the rest 0, the same
+sums to the bit.  The whole frame took as long as the cropped reduction: on a 660 px image with data
+out to 41 px and a 15 px FWHM, a score took 0.061 s where it took 0.206 s (a user's note of
+2026-12-01).
+
 A new run crops, on the CPU and on the card, and every request it makes carries the rule: the
 search, the final grid, the verify and `rereduce`.  A run saved before 2026-12-01 has none and keeps
 the full frames on resume, in `reproduce` and in the commands that read it.  `--frame-crop off`

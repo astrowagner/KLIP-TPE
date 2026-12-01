@@ -698,6 +698,59 @@ _prepared_cache: "collections.OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = co
 _prepared_lock = threading.Lock()
 
 
+#: the share of an image past which :func:`correlate_nonzero` correlates the whole image
+CORRELATE_WHOLE = 0.7
+
+
+def correlate_nonzero(img: np.ndarray, kernel: np.ndarray, correlate: bool = True) -> np.ndarray:
+    """Return ``ndimage.correlate(img, kernel, mode="nearest")`` of a zero-filled image, made where it is not 0.
+
+    Every pixel of the correlation farther than the kernel's reach from the image's nonzero pixels is 0, so
+    it correlates the box around them, widened by that reach, and leaves the rest 0.  Each value
+    inside is the same sum of the same products as on the whole image, to the bit, at the image's own edge
+    too, where the box reaches it.  A reduction's image is NaN, zero-filled here, outside its zone, so this
+    costs the zone's pixels, not the frame's (the matched filter of a 660 px frame took 0.21 s a score,
+    against 0.014 s on its zone's 112 px, after a user's note of 2026-12-01).
+
+    Parameters
+    ----------
+    img : ndarray, shape (ny, nx)
+        The image, NaN already put to 0.
+    kernel : ndarray, shape (ky, kx)
+        The kernel.
+    correlate : bool, default True
+        Whether to correlate, else convolve (``ndimage.convolve``).
+
+    Returns
+    -------
+    out : ndarray, shape (ny, nx)
+        The correlation, in the image's type.
+    """
+    f = ndimage.correlate if correlate else ndimage.convolve
+    img = np.asarray(img)
+    kernel = np.asarray(kernel)
+    ny, nx = img.shape
+    ky, kx = kernel.shape
+    nz = img != 0
+    rows = np.flatnonzero(nz.any(axis=1))
+    if rows.size == 0:
+        return np.zeros(img.shape, dtype=img.dtype)
+    cols = np.flatnonzero(nz.any(axis=0))
+    # the output that can differ from 0, and the input it reads: a kernel's value at an offset reaches
+    # half its size and one more, whichever way an even kernel leans
+    hy, hx = ky // 2 + 1, kx // 2 + 1
+    o0, o1 = max(int(rows[0]) - hy, 0), min(int(rows[-1]) + hy + 1, ny)
+    p0, p1 = max(int(cols[0]) - hx, 0), min(int(cols[-1]) + hx + 1, nx)
+    if (o1 - o0) * (p1 - p0) >= CORRELATE_WHOLE * ny * nx:
+        return f(img, kernel, mode="nearest")
+    i0, i1 = max(o0 - hy, 0), min(o1 + hy, ny)
+    j0, j1 = max(p0 - hx, 0), min(p1 + hx, nx)
+    part = f(img[i0:i1, j0:j1], kernel, mode="nearest")
+    out = np.zeros(img.shape, dtype=part.dtype)
+    out[o0:o1, p0:p1] = part[o0 - i0:o1 - i0, p0 - j0:p1 - j0]
+    return out
+
+
 def _digest(a: np.ndarray) -> Tuple[Any, ...]:
     """Return a key for an array's contents, its shape, dtype and a 128-bit hash of its bytes.
 
@@ -1465,7 +1518,7 @@ def mawet_peak_snr(img: np.ndarray, rho, theta, pxscale: float, fwhm: float, *,
             kk = _digest(np.asarray(k)) + (bool(correlate),)
             m = pr["maps"].get(kk)
             if m is None:
-                m = (ndimage.correlate if correlate else ndimage.convolve)(pr["imz"], k, mode="nearest")
+                m = correlate_nonzero(pr["imz"], k, correlate=correlate)
                 _frozen(m)
                 pr["maps"][kk] = m
             store[id(k)] = m
@@ -1840,7 +1893,7 @@ def matched_filter(img: np.ndarray, fwhm: float, rules: Optional[Dict[str, Any]]
     prep = _prepare(np.asarray(img, float), kw.get("declip_nsig", 6.0), bool(kw.get("declip_isolated", False)))
     k = kw.get("kernel")
     k = gaussian_kernel(fwhm) if k is None else np.asarray(k, float)
-    return ndimage.correlate(prep["imz"], k, mode="nearest")
+    return correlate_nonzero(prep["imz"], k)
 
 
 def _ring_fluxes(img, cx, cy, sep, phi0, nap, aprad, excl_xy, exr, known_xy, skip=None, trace=None,
