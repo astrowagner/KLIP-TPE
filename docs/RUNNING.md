@@ -313,6 +313,14 @@ reductions take almost no time, so moving the jobs and results outweighs reducin
   annulus 1: of that, 0.000 s went to the checkpoint (2 writes of 0.00 s each, the last 0.0 MB), 0.000 s to the display, 0.000 s to the running stitch and 0.008 s to the trial's files and log line
 ```
 
+Since 2026-12-02 the third line gives a new best's images and KLIP-FM preview (`_set_best_images`)
+apart from the trial's files, as `... s to the running stitch, 0.012 s to a new best's images and
+KLIP-FM preview and 0.008 s to the trial's files and log line`.  On a pipelined search on worker
+processes the draws are scored in the reduction threads, beside the main thread, so its own
+scoring is near 0 there.  The second line then ends with their share,
+`..., and its reduction threads 0.054 s scoring the trial's draws` (`thread_score_s` under `main`),
+after a user's note of that date.
+
 The checkpoint holds the annulus' whole history, so its writes grow with it.  A routine one is
 written at most every 10 s (`Runner.CHECKPOINT_EVERY_S`), and less often once a write takes more
 than 2 % of that time (`CHECKPOINT_SHARE`), up to 120 s apart (`CHECKPOINT_MAX_S`).  Ctrl-C and an
@@ -805,7 +813,14 @@ workers then keep pace, and the search, which takes its oldest trial first, wait
 CPU workers' rate counts only from a stretch that kept them busy at least 80 % of their
 worker-seconds (`CARD_FULL_LOAD`), and a stretch that left them idler takes their rate from the last
 one that did.  That rate goes on into the next annulus when it is in cost, which scales with the job,
-and starts over there when it is in jobs, whose size changes from one annulus to the next.  Their jobs run up to 3 times as fast on workers mostly idle, each alone on the cores,
+and starts over there when it is in jobs, whose size changes from one annulus to the next.  A card
+busy at least 90 % of a stretch while the CPU workers had room, under 80 %, steps its share at least
+5 points toward them (`CARD_SATURATED`, `CARD_SHARE_STEP`), whatever its balance says, until they are
+busy enough for their rate to be measured again.  On NOMIC's Procyon 7 a card 97 to 101 % busy beside
+CPU workers 16 to 44 % busy had kept 64 to 73 % of the trials on a rate of theirs carried from coarse
+bins, and the search waited on the card (a user's note of 2026-12-02).  Each line of
+`card_shares.jsonl` gives the stretch's span (`span_s`) and each side's busy fraction (`busy`, and
+`load` for the CPU workers under whole trials).  Their jobs run up to 3 times as fast on workers mostly idle, each alone on the cores,
 so a stretch in which the card held the search up read the CPU workers at 3 times their rate at full
 load, and on NOMIC's search of Procyon the balanced share twice read 22 % that way (a user's note of
 2026-11-30).  The card's rate barely moved with its own load there, and counts from every stretch.

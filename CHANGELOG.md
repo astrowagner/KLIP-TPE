@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — 2026-12-02 (a busy card gives trials to idle CPU workers, and the main process' lines)
+
+- **A card that holds the search up gives trials to the CPU workers** (`Runner._card_adapt_whole`,
+  `CARD_SATURATED`, `parallel.CARD_SHARE_STEP`, `card_balance_whole(step_down=)`).  A card busy at least 90 % of a
+  stretch in which the CPU workers had room, under `CARD_FULL_LOAD`, steps its share of whole trials at least 5
+  points toward them, whatever its balance says, until they are busy enough for their rate to be measured
+  again.  On NOMIC's Procyon 7 the CPU workers' rate was carried from a stretch on coarse bins while the search
+  moved to bin 1, where a card trial took 20 to 37 s of the card and a CPU trial 249 to 938 worker-seconds.  The
+  card was 97 to 101 % busy and the CPU workers 16 to 44 %, so their rate was never measured again, and the card
+  kept 64 to 73 % of the trials while 12 of the 16 trials in flight queued on it (a user's note of
+  2026-12-02).  The log line says when a share steps.
+- **Each line of `card_shares.jsonl` gives the stretch's span and each side's busy fraction** (`span_s`, and
+  `busy` for each card and the CPU workers under split, beside their `load` under whole trials), so a reader needs
+  no `results.jsonl` to time a line (a user's note of 2026-12-02).
+- **The main process' lines give the scoring in the reduction threads and a new best's images apart**
+  (`Runner._main_note`, `Runner._thread_scored`).  On a pipelined search on worker processes the draws are scored
+  in the threads that ran their reductions, so the main thread's scoring read 0.003 s a trial on NOMIC's 660 px
+  frames whatever the score cost.  The second line now ends with the threads' scoring a trial
+  (`thread_score_s`).  The third gives a new best's images and KLIP-FM preview (`_set_best_images`) apart from the
+  trial's files.  They were counted together, 0.976 s a trial on NOMIC's fourth annulus against 0.04 to 0.14 s on
+  the others (a user's note of 2026-12-02).
+- Docs: RUNNING.md.  Tests: `tests/test_card_whole.py`, `tests/test_main_process.py`.
+
 ## Unreleased — 2026-12-01 (the matched filter correlates the zone, not the frame)
 
 - **The matched filter correlates only the part of an image that holds data** (`metrics.correlate_nonzero`).  The

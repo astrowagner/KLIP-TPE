@@ -693,6 +693,10 @@ CARD_SHARE_FLOOR = 2.0
 #: the most share, in percent of the injected jobs, the automatic share gives the cards together
 CARD_SHARE_CAP = 95.0
 
+#: the least move toward the CPU workers, in points of share, of a card whose share must come down whatever its
+#: balance says (:func:`card_balance_whole`'s ``step_down``)
+CARD_SHARE_STEP = 5.0
+
 
 def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int, float, int]]], eligible: int,
                  shares: Sequence[float], damping: float = 0.5, dead_band: float = 0.05
@@ -769,7 +773,8 @@ def card_balance(cpu: Tuple[int, float, int], cards: Sequence[Optional[Tuple[int
 def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[float, ...]]],
                        shares: Sequence[float], passed: Optional[Sequence[Optional[float]]] = None,
                        damping: float = 0.5, dead_band: float = 0.05,
-                       cpu_rate: Optional[float] = None) -> Tuple[Optional[List[float]], Dict[str, Any]]:
+                       cpu_rate: Optional[float] = None,
+                       step_down: Optional[Sequence[bool]] = None) -> Tuple[Optional[List[float]], Dict[str, Any]]:
     """Return the shares of whole trials at which the cards and the CPU workers keep pace, from what each can do.
 
     Each pool's capacity is its workers times the work it did over its seconds in jobs, ``n * work / busy``, the
@@ -800,6 +805,10 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         The CPU workers' rate to take in place of the stretch's, such as theirs in the last stretch that kept
         them busy, in the units of ``cpu``.  The stretch then needs no number of CPU jobs.  None takes the
         stretch's.
+    step_down : sequence of bool or None, default None
+        Each card whose share moves toward the CPU workers by at least :data:`CARD_SHARE_STEP` points, whatever
+        its balance says, such as a card kept busy through a stretch in which the CPU workers had room.  None
+        moves none so.
 
     Returns
     -------
@@ -808,8 +817,9 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         None when the stretch measured too few jobs (fewer than 10 on the CPU workers, or 3 on every card).
     measured : dict
         ``cpu_rate`` (the rate taken), ``cpu_measured`` (the stretch's own, None where it did no work),
-        ``card_rates`` (work a second at full load, None for a card not measured) and ``balanced`` (each
-        card's balanced share of the trials, None where not measured).
+        ``card_rates`` (work a second at full load, None for a card not measured), ``balanced`` (each
+        card's balanced share of the trials, None where not measured) and ``stepped`` (each card whose share
+        took the step down).
 
     Notes
     -----
@@ -828,7 +838,9 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
 
     wc, bc, nc = float(cpu[0]), float(cpu[1]), max(int(cpu[2]), 1)
     measured: Dict[str, Any] = {"cpu_rate": None, "cpu_measured": nc * wc / bc if bc > 0 and wc > 0 else None,
-                                "card_rates": [None] * len(shares), "balanced": [None] * len(shares)}
+                                "card_rates": [None] * len(shares), "balanced": [None] * len(shares),
+                                "stepped": [False] * len(shares)}
+    down = [bool(v) for v in (step_down or [])] + [False] * len(shares)
     if cpu_rate is not None and float(cpu_rate) > 0:
         mu_c = float(cpu_rate)
     elif jobs(cpu) < 10 or not bc > 0 or not wc > 0:
@@ -852,6 +864,12 @@ def card_balance_whole(cpu: Tuple[float, ...], cards: Sequence[Optional[Tuple[fl
         want = min(100.0 * r / (mu_c + known) / max(float(p), 0.05), 100.0)
         measured["balanced"][i] = round(want, 2)
         ratio = min(max(want / max(cur, CARD_SHARE_FLOOR), 0.5), 2.0)
+        if down[i]:
+            # at least a step toward the CPU workers, more where the balance asks for more
+            moved = round(max(cur, CARD_SHARE_FLOOR) * min(ratio, 1.0) ** float(damping), 1)
+            new.append(max(min(moved, round(cur - CARD_SHARE_STEP, 1)), CARD_SHARE_FLOOR))
+            measured["stepped"][i] = new[-1] < cur
+            continue
         if abs(ratio - 1.0) <= dead_band:
             new.append(cur)
             continue

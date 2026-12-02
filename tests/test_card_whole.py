@@ -429,3 +429,64 @@ def test_the_kept_cpu_rate_starts_over_at_an_annulus_in_jobs_and_goes_on_in_cost
     r._card_cpu_full = ("jobs", 0.4)
     r._mark_card()
     assert r._card_cpu_full is None
+
+
+def test_a_card_whose_share_must_come_down_steps_toward_the_cpu_workers():
+    cpu = (100.0, 100.0, 8, 20)                       # the CPU workers: 8 a second
+    card = (40.0, 10.0, 1, 10)                        # the card: 4 a second, balanced at 33.3 %
+    new, m = card_balance_whole(cpu, [card], [20.0], cpu_rate=8.0)
+    assert new[0] > 20.0 and m["stepped"] == [False]
+    new, m = card_balance_whole(cpu, [card], [20.0], cpu_rate=8.0, step_down=[True])
+    assert new == [15.0] and m["stepped"] == [True], "a step down, though the balance asks for more"
+    new, m = card_balance_whole(cpu, [(4.0, 10.0, 1, 10)], [40.0], cpu_rate=8.0, step_down=[True])
+    assert new == [28.3] and m["stepped"] == [True], "the balance's own move, where it is the larger"
+    new, m = card_balance_whole(cpu, [card], [4.0], cpu_rate=8.0, step_down=[True])
+    assert new == [2.0] and m["stepped"] == [True], "never under the floor"
+    new, m = card_balance_whole(cpu, [card], [2.0], cpu_rate=8.0, step_down=[True])
+    assert new == [2.0] and m["stepped"] == [False]
+
+
+def test_a_card_kept_busy_beside_idle_cpu_workers_gives_them_trials(tmp_path):
+    """On NOMIC's annulus 6 the card was 97 to 101 % busy, beside CPU workers 16 to 44 % busy whose rate was
+    carried from a stretch on coarse bins, and it kept 64 to 73 % of the trials while it held the search up (a
+    user's note of 2026-12-02).  Such a card's share steps toward the CPU workers until they are busy enough for
+    their rate to be measured again."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_share, pr.card_adapt_every, pr.card_place = 30.0, 25, "whole"
+    logs = []
+    r = _runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), logs)
+    os.makedirs(r.run_dir, exist_ok=True)
+    r.ia, r.history = 0, None
+
+    def counts(t, card, cpu, idle):
+        # (jobs, cost, seconds) on each side, the CPU workers' idle worker-seconds, and the time
+        return {"t": t, "cards": [{"jobs": card[0], "busy_s": card[2], "workers": 1, "up": True, "marked": card[0],
+                                   "refused": 0, "memory": 0, "cost": card[1], "cost_busy_s": card[2],
+                                   "cost_jobs": card[0], "marked_cost": card[1], "lost_cost": 0.0}],
+                "cpu": {"jobs": cpu[0], "busy_s": cpu[2], "workers": 8, "cost": cpu[1], "cost_busy_s": cpu[2],
+                        "cost_jobs": cpu[0], "idle_dry_s": idle}}
+
+    def stretch(now, win):
+        r._card_since = 25
+        r._card_adapt_whole(0, now, win)
+        return json.loads(open(os.path.join(r.run_dir, "card_shares.jsonl")).read().splitlines()[-1])
+
+    zero = counts(0.0, (0, 0.0, 0.0), (0, 0.0, 0.0), 0.0)
+    one = counts(100.0, (5, 50.0, 50.0), (40, 380.0, 760.0), 40.0)       # full load: the CPU workers at 4
+    e = stretch(one, zero)
+    assert e["shares"] == [24.5] and e["span_s"] == 100.0 and e["cards"][0]["busy"] == 0.5
+    assert not e["cards"][0]["stepped"]
+    # the card busy all 100 s at 3.5 a second, the CPU workers 20 % busy: the balance on their carried rate asks
+    # 46.7 %, and the share steps down instead
+    two = counts(200.0, (15, 400.0, 150.0), (50, 460.0, 920.0), 680.0)
+    e = stretch(two, one)
+    assert e["cpu"]["carried"] and e["cpu"]["load"] == 0.2 and e["balanced"] == [46.67]
+    assert e["cards"][0]["busy"] == 1.0 and e["cards"][0]["stepped"] and e["shares"] == [19.5]
+    assert logs[-1].endswith("Busy the card 100 % of the stretch while the CPU workers had room, its share steps at "
+                             "least 5 points toward them"), logs[-1]
+    # once the CPU workers are busy again, the balance on their fresh rate takes over
+    three = counts(300.0, (25, 750.0, 250.0), (90, 860.0, 1680.0), 720.0)
+    e = stretch(three, two)
+    assert e["cpu"]["load"] == 0.95 and not e["cpu"]["carried"] and not e["cards"][0]["stepped"]
+    assert e["shares"][0] > 19.5

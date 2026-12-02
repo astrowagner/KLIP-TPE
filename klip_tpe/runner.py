@@ -1001,6 +1001,10 @@ CARD_COST_COVER = 0.9
 #: for its rate to count as theirs at full load.  A job runs up to 3 times faster on workers mostly idle
 #: (:meth:`Runner._card_adapt_whole`)
 CARD_FULL_LOAD = 0.8
+#: the part of a stretch a card must have been busy, beside CPU workers under :data:`CARD_FULL_LOAD`, for its
+#: share of whole trials to step toward them (:meth:`Runner._card_adapt_whole`), a full card as
+#: :data:`BATCH_CARD_FULL` has it
+CARD_SATURATED = 0.9
 
 
 def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = None,
@@ -1629,6 +1633,7 @@ class Runner:
         self._card_annuli: Dict[int, Dict[str, Any]] = {}   # annulus -> its search's card numbers
         self._main_annuli: Dict[int, Dict[str, Any]] = {}   # annulus -> its search's main-process numbers
         self._main_acc: Optional[Dict[str, Any]] = None
+        self._main_acc_lock = threading.Lock()                  # the reduction threads add their scoring to it
         self._card_shares: Optional[List[float]] = None     # the automatic share, one a card
         self._card_trial_shares: Dict[str, List[float]] = {}   # trial tag -> the shares it went out with
         self._card_trial_card: Dict[str, int] = {}          # trial tag -> its card under whole trials, -1 the CPU
@@ -2160,7 +2165,10 @@ class Runner:
         the search's time the main thread was not waiting for a trial's reductions, and how long a trial
         waited for it on average once its reductions were back and scored.  The second gives the main
         thread's time per trial and its steps, scoring what the workers left, recording the trial,
-        proposing and sending out the next one, and the trial's files, checkpoint, display and log line.
+        proposing and sending out the next one, and the trial's files, checkpoint, display and log line, with
+        the time the reduction threads spent scoring its draws beside the main thread (:meth:`_scored_calls`).
+        The third splits the main thread's last step, a new best's images and KLIP-FM preview
+        (:meth:`_set_best_images`) apart from the trial's files since 2026-12-02 (a user's note of that date).
         The numbers go into :attr:`_main_annuli`, from which the annulus' ``annulus_done.json`` and the run's
         summary take them (NEAR2 note, 2026-11-16).  A search without trials in flight gets no line.
 
@@ -2168,6 +2176,13 @@ class Runner:
         ----------
         ia : int
             The annulus, counted from 0.
+
+        Returns
+        -------
+        _main_annuli : dict
+            The annulus' numbers, under its index.
+        _main_acc : None
+            The annulus' counts, done with.
         """
         acc, self._main_acc = self._main_acc, None
         if not isinstance(acc, dict) or not acc.get("n"):
@@ -2181,10 +2196,12 @@ class Runner:
         self.log(f"  annulus {ia+1}: the main process was busy {100 * busy:.0f} % of the search's {_dur(span)}{since}, "
                  f"and a trial waited {float(acc['trial_wait']) / n:.2f} s for it on average once it was reduced "
                  f"and scored")
+        threads = float(acc.get("thread_score", 0.0)) / n
         self.log(f"  annulus {ia+1}: the main process took {per:.3f} s a trial, {steps['score']:.3f} s scoring, "
                  f"{steps['record']:.3f} s recording, {steps['propose']:.3f} s proposing and {steps['rest']:.3f} s "
-                 f"on the files, the checkpoint, the display and the log")
-        rest = {k: float(acc.get("rest_" + k, 0.0)) / n for k in ("checkpoint", "display", "stitch", "files")}
+                 f"on the files, the checkpoint, the display and the log"
+                 + (f", and its reduction threads {threads:.3f} s scoring the trial's draws" if threads else ""))
+        rest = {k: float(acc.get("rest_" + k, 0.0)) / n for k in ("checkpoint", "display", "stitch", "best", "files")}
         c0, c1 = acc.get("ckpt0") or {}, getattr(self, "_ckpt_stats", None) or {}
         writes = int(c1.get("writes", 0)) - int(c0.get("writes", 0))
         w_s = float(c1.get("write_s", 0.0)) - float(c0.get("write_s", 0.0))
@@ -2192,12 +2209,14 @@ class Runner:
               "mb": round(float(c1.get("mb", 0.0)), 2)}
         self.log(f"  annulus {ia+1}: of that, {rest['checkpoint']:.3f} s went to the checkpoint ({writes} write"
                  f"{'s' * (writes != 1)}" + (f" of {ck['write_s']:.2f} s each, the last {ck['mb']:.1f} MB" if writes else "")
-                 + f"), {rest['display']:.3f} s to the display, {rest['stitch']:.3f} s to the running stitch and "
-                 f"{rest['files']:.3f} s to the trial's files and log line")
+                 + f"), {rest['display']:.3f} s to the display, {rest['stitch']:.3f} s to the running stitch, "
+                 f"{rest['best']:.3f} s to a new best's images and KLIP-FM preview and {rest['files']:.3f} s to the "
+                 f"trial's files and log line")
         self._main_annuli[ia] = {"annulus": ia + 1, "trials": n, "search_s": round(span, 1),
                                  "busy_fraction": round(busy, 4),
                                  "trial_wait_s": round(float(acc["trial_wait"]) / n, 4),
                                  "step_s": {k: round(v, 5) for k, v in steps.items()},
+                                 "thread_score_s": round(threads, 5),
                                  "rest_s": {k: round(v, 5) for k, v in rest.items()}, "checkpoint": ck,
                                  "since_resume": bool(acc.get("resumed"))}
 
@@ -2486,7 +2505,8 @@ class Runner:
             The counts the stretch is measured from, and the trials counted since with each whole trial's
             card and time, started again at each re-balance.
         card_shares.jsonl : file
-            A line appended in the run directory for each change, with the stretch's counts.
+            A line appended in the run directory for each change, with the stretch's counts, its span
+            (``span_s``) and each side's busy fraction (``busy``).
         """
         every = self._card_adaptive()
         if not every or getattr(self, "_repro", None) is not None:      # a reproduction takes the recorded shares
@@ -2524,10 +2544,16 @@ class Runner:
                           for k, r in enumerate(measured["card_rates"]) if r is not None)
         self.log(f"  card: share {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} trials, "
                  f"jobs a minute at full load {rates}, CPU workers {60 * measured['cpu_rate']:.0f}")
+        span = float(now.get("t") or 0.0) - float(win.get("t") or 0.0)
+
+        def frac(busy_s, workers):
+            # a side's busy fraction over the stretch, with a reader's timing in the line (a user's note of 2026-12-02)
+            return round(busy_s / (max(int(workers), 1) * span), 4) if span > 0 else None
         entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
-                 "shares": list(new), "previous": list(cur), "trials": n_trials,
-                 "cpu": {"jobs": cpu[0], "busy_s": round(cpu[1], 3), "workers": cpu[2]},
-                 "cards": [None if c is None else {"jobs": c[0], "busy_s": round(c[1], 3), "workers": c[2]}
+                 "shares": list(new), "previous": list(cur), "trials": n_trials, "span_s": round(span, 1),
+                 "cpu": {"jobs": cpu[0], "busy_s": round(cpu[1], 3), "workers": cpu[2], "busy": frac(cpu[1], cpu[2])},
+                 "cards": [None if c is None else {"jobs": c[0], "busy_s": round(c[1], 3), "workers": c[2],
+                                                   "busy": frac(c[1], c[2])}
                            for c in cards],
                  "eligible": measured["eligible"], "balanced": measured["balanced"],
                  "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -2547,8 +2573,12 @@ class Runner:
         :data:`CARD_FULL_LOAD` of their worker-seconds takes their rate from the last stretch that kept them
         busy, since their jobs then ran up to 3 times as fast, each alone on the cores.  That rate goes on into
         the next annulus when it is in cost, which scales with the job, and starts over there when it is in
-        jobs (:meth:`_mark_card`).  The trials' mean times from dispatch go to ``card_shares.jsonl`` too, as a
-        record.
+        jobs (:meth:`_mark_card`).  A card busy at least :data:`CARD_SATURATED` of a stretch in which the CPU
+        workers had room, under :data:`CARD_FULL_LOAD`, steps its share at least
+        :data:`~klip_tpe.parallel.CARD_SHARE_STEP` points toward them, whatever its balance says.  It holds the
+        search up, and their rate at full load can only be measured again once they are busy.  The trials'
+        mean times from dispatch go to ``card_shares.jsonl`` too, as a record, with the stretch's span and each
+        side's busy fraction.
 
         Parameters
         ----------
@@ -2571,7 +2601,7 @@ class Runner:
             A line appended in the run directory for each change, with the stretch's counts, rates and
             balanced shares.
         """
-        from .parallel import card_balance_whole
+        from .parallel import CARD_SHARE_STEP, card_balance_whole
         cur = self._card_shares_now()
         if not cur:
             return
@@ -2611,7 +2641,15 @@ class Runner:
         # their last rate at full load in place of its own (a user's note of 2026-11-30)
         kept = getattr(self, "_card_cpu_full", None)
         carry = load is not None and load < CARD_FULL_LOAD and kept is not None and kept[0] == units
-        new, measured = card_balance_whole(cpu, cards, cur, passed, cpu_rate=kept[1] if carry else None)
+        # a card kept busy while the CPU workers had room holds the search up, and their rate at full load
+        # cannot be measured again while they stay idle, so its share steps toward them (a user's note of
+        # 2026-12-02: a card 97 to 101 % busy beside CPU workers 16 to 44 % busy kept 64 to 73 % of the trials)
+        busy = [None if not c["up"] or not span > 0 else d(c, w, "busy_s") / (max(int(c["workers"]), 1) * span)
+                for c, w in pairs]
+        low = load is not None and load < CARD_FULL_LOAD
+        step = [bool(low and b is not None and b >= CARD_SATURATED) for b in busy]
+        new, measured = card_balance_whole(cpu, cards, cur, passed, cpu_rate=kept[1] if carry else None,
+                                           step_down=step if any(step) else None)
         if new is None:
             return                              # too few jobs measured: the stretch goes on
         if not carry and (load is None or load >= CARD_FULL_LOAD):
@@ -2641,6 +2679,13 @@ class Runner:
                     f"{100 * load:.0f} % busy")
         elif load is not None and load < CARD_FULL_LOAD:
             how += f", the CPU workers {100 * load:.0f} % busy and no rate of theirs at full load yet"
+        stepped = [k for k, v in enumerate(measured.get("stepped") or []) if v]
+        if stepped:
+            who = " and ".join(("the card" if len(new) == 1 else f"card {k}") + f" {100 * busy[k]:.0f} %"
+                               for k in stepped)
+            how += (f".  Busy {who} of the stretch while the CPU workers had room, "
+                    + ("its share steps" if len(stepped) == 1 else "their shares step")
+                    + f" at least {CARD_SHARE_STEP:g} points toward them")
         self.log(f"  card: share of the trials {_shares_text(cur)} -> {_shares_text(new)} over the last {n_trials} "
                  f"trials, {how}")
 
@@ -2651,13 +2696,15 @@ class Runner:
         nc, tc = mean(-1)
         entry = {"annulus": ia + 1, "after_trials": 0 if self.history is None else len(self.history),
                  "place": "whole", "shares": list(new), "previous": list(cur), "trials": n_trials,
-                 "units": "cost" if use_cost else "jobs",
+                 "units": "cost" if use_cost else "jobs", "span_s": round(span, 1),
                  "cpu": dict(counts(now["cpu"], win["cpu"]), rate=round(mu_c, 6),
                              measured=None if measured["cpu_measured"] is None else round(measured["cpu_measured"], 6),
                              load=None if load is None else round(load, 4), carried=bool(carry), trials=nc, mean_s=tc),
                  "cards": [None if not c["up"] else
                            dict(counts(c, w), rate=None if r is None else round(r, 6),
-                                passed=None if p is None else round(p, 4), trials=mean(k)[0], mean_s=mean(k)[1])
+                                passed=None if p is None else round(p, 4), trials=mean(k)[0], mean_s=mean(k)[1],
+                                busy=None if busy[k] is None else round(busy[k], 4),
+                                stepped=bool((measured.get("stepped") or [False] * len(new))[k]))
                            for k, ((c, w), p, r) in enumerate(zip(pairs, passed, measured["card_rates"]))],
                  "balanced": measured["balanced"], "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
@@ -4707,13 +4754,34 @@ class Runner:
                     if not box["done"].wait(timeout=600.0) or isinstance(box["res"], BaseException):
                         return res
                     clean = box["res"]
+                t_s = time.perf_counter()
                 try:
                     sr = self._score_images(res, clean, srcs)
                 except Exception as exc:          # noqa: BLE001 - _trial_finish fails the draw with it
                     sr = exc
+                self._thread_scored(time.perf_counter() - t_s)
                 return _Scored(res, sr)
             out.append(draw_call)
         return out
+
+    def _thread_scored(self, seconds: float) -> None:
+        """Add a draw's scoring in a reduction thread to the annulus' main-process numbers (:meth:`_main_note`).
+
+        Parameters
+        ----------
+        seconds : float
+            The scoring's seconds.
+
+        Returns
+        -------
+        _main_acc : dict
+            Its ``thread_score`` grown by ``seconds``, during a pipelined search.
+        """
+        acc = self._main_acc
+        if not isinstance(acc, dict):
+            return
+        with self._main_acc_lock:
+            acc["thread_score"] = float(acc.get("thread_score", 0.0)) + float(seconds)
 
     def _evaluate_draws_each(self, x: np.ndarray, phase: str, tag: str, n: int, on_draw=None
                              ) -> Tuple[EvalRecord, EvalImages, Optional[EvalImages]]:
@@ -5366,8 +5434,10 @@ class Runner:
         self._card_adapt(ia, rec)                  # the trials that go out next carry a new share
         self._batch_adapt(ia)                      # and go out to a new number in flight
         bi, bs = self.history.best()
+        tb = time.time()
         if i == bi and inj.image is not None and inj.image.ndim == 2:
             self._set_best_images(rec, inj, clean)
+        tb2 = time.time()
         self._save_eval_images(rec, inj, clean)
         t1 = time.time()
         if checkpoint:
@@ -5396,8 +5466,8 @@ class Runner:
                  f"  reduce {_secs(rec.reduce_s)} / eval {_secs(eval_s)}  ({elapsed/3600:.2f} h)")
         self._tally_draws(ia, rec)
         # the pipelined search adds these to its main-process numbers (_main_note)
-        self._rest_split = {"checkpoint": t2 - t1, "stitch": t3 - t2, "display": t4 - t3,
-                            "files": (t1 - t0) + (time.time() - t4)}
+        self._rest_split = {"checkpoint": t2 - t1, "stitch": t3 - t2, "display": t4 - t3, "best": tb2 - tb,
+                            "files": (tb - t0) + (t1 - tb2) + (time.time() - t4)}
 
     #: the share of failed draws, after at least ``FAILED_DRAWS_AFTER`` of them, at which the
     #: log warns once per annulus (the end of the search gives the count either way)
