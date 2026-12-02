@@ -273,6 +273,8 @@ def fetch(name: str, quiet: bool = False, roles=None) -> Dict[str, str]:
     paths : dict
         Each role's local path.  The roles are ``cube``, ``angles``, and ``psf`` or ``ref_cube`` where the
         set has them, and for the ALES release ``meta_<date>`` and ``gNN_<date>``.
+    data_dir : directory
+        The files missing or short, downloaded into it (:func:`data_dir`).
 
     Raises
     ------

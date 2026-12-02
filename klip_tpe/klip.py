@@ -731,6 +731,8 @@ def _opencv_check():
         The OpenCV module when it passes, else None.
     why : str
         Version of OpenCV that passed, or the reason it did not.
+    _ROT : dict
+        Its ``checked``, ``cv2`` and ``why`` set on the first call, which later calls return.
     """
     if _ROT["checked"]:
         return _ROT["cv2"], _ROT["why"]
@@ -783,6 +785,10 @@ def set_rotation_backend(name: str = "auto") -> str:
     -------
     backend : str
         Library now in use, "scipy" or "opencv".
+    _ROT : dict
+        Its ``backend`` set to the library chosen.
+    KLIP_TPE_ROTATE : environment variable
+        Set to the library chosen, for the worker processes started later.
 
     Raises
     ------
@@ -994,6 +1000,8 @@ def _centred_grid(ny: int, nx: int) -> Tuple[np.ndarray, np.ndarray]:
         The x offset of each pixel, read-only.
     dy : ndarray, shape (ny, nx)
         The y offset of each pixel, read-only.
+    _GRIDS : dict
+        The grids kept by shape, emptied before a 17th shape is added.
     """
     g = _GRIDS.get((ny, nx))
     if g is None:

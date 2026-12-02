@@ -541,6 +541,10 @@ def run_benchmark(make_runner: MakeRunner, modes: Sequence[str] = ("tpe", "rando
     -------
     rows : list of dict
         The summary rows this call appended.
+    bench_tag.txt : file
+        The batch's tag, in ``out_dir``.
+    bench_summary.txt : file
+        The new rows appended (:func:`_append_summary`), as each slot's run is summarized.
 
     Raises
     ------

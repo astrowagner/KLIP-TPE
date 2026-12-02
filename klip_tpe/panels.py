@@ -183,6 +183,11 @@ class PanelProcess:
         id : int or None
             The message's number, which its report carries, None without a report or once the process
             is broken.
+        _next, _pending : int and dict
+            With ``reply``, the next message's number, one more, and the message's ``op`` among those awaiting a
+            report, by number.
+        _q : queue.Queue
+            The message queued for the writer thread.
         """
         if self.broken is not None:
             return None
@@ -238,6 +243,8 @@ class PanelProcess:
         reports : list of dict
             Each report's ``id``, ``kind``, ``ok`` and, as the kind has them, ``png``, ``screen``,
             ``error`` and ``s``.
+        _done : list of dict
+            Emptied.
         """
         with self._cv:
             out, self._done = self._done, []
@@ -295,6 +302,15 @@ class PanelProcess:
         ----------
         timeout : float, default 120.0
             Longest wait for the process in seconds, after which it is killed.
+
+        Returns
+        -------
+        _closing : bool
+            True, so the pipes' ends are not taken for a failure.
+        _q : queue.Queue
+            The ``stop`` message queued, then the writer thread's end.
+        dir : directory
+            Removed, with the process' log, once the process has ended or been killed.
         """
         self._closing = True
         self._q.put({"op": "stop"})
@@ -319,6 +335,13 @@ class PanelProcess:
         ----------
         why : str
             The reason.
+
+        Returns
+        -------
+        broken : str
+            The reason, with the tail of the process' log, unless it was broken already.
+        _pending : dict
+            Emptied.
         """
         with self._cv:
             if self.broken is None:
@@ -346,7 +369,15 @@ class PanelProcess:
             pass
 
     def _reader(self) -> None:
-        """Collect the process' reports until its pipe closes."""
+        """Collect the process' reports until its pipe closes.
+
+        Returns
+        -------
+        _pending, _done : dict and list of dict
+            Each report's message taken off those awaiting a report, and the report appended.
+        broken : str or None
+            The reason (:meth:`fail`), when the pipe closes before :meth:`close`.
+        """
         f = self.proc.stdout
         while True:
             try:
@@ -449,6 +480,11 @@ class _Worker:
         ----------
         msg : dict
             ``run_dir``, ``dpi`` and ``corner_mode``.
+
+        Returns
+        -------
+        run_dir, dpi, corner_mode : str, int, str or None
+            The settings.
         """
         self.run_dir = str(msg.get("run_dir") or "")
         self.dpi = int(msg.get("dpi") or 100)
@@ -463,6 +499,15 @@ class _Worker:
             ``kw``, the keywords of :func:`klip_tpe.display.annulus_from_records` but the records, with
             ``stitch_scale`` when the run's display names one (:data:`klip_tpe.display.STITCH_SCALE`),
             and ``reset``.
+
+        Returns
+        -------
+        recipe : dict
+            The keywords, without ``stitch_scale``.
+        records, best, best_curve : list, dict, dict or None
+            Started empty, with ``reset`` or at the first recipe.
+        klip_tpe.display.STITCH_SCALE : str
+            The run's display's, when the message names one.
         """
         if msg.get("reset") or self.recipe is None:
             self.records, self.best, self.best_curve = [], {}, None
@@ -479,6 +524,11 @@ class _Worker:
         ----------
         msg : dict
             ``start``, the first record's index, and ``recs``, the record dicts.
+
+        Returns
+        -------
+        records : list of dict
+            The records from ``start`` on replaced by those given.
 
         Raises
         ------
@@ -498,6 +548,11 @@ class _Worker:
         ----------
         msg : dict
             ``fields``, any of ``best_inj``, ``best_clean``, ``best_noise`` and ``inj_model``.
+
+        Returns
+        -------
+        best : dict
+            Updated with the fields.
         """
         self.best.update(msg["fields"])
 
@@ -508,6 +563,11 @@ class _Worker:
         ----------
         msg : dict
             ``i``, the evaluation's index, and ``clean``, its clean image.
+
+        Returns
+        -------
+        best_curve : dict
+            The evaluation's preview, when it has one.
         """
         from .display import _live_curve_info
         live, _ = _live_curve_info(msg.get("clean"), self._ad(), int(msg["i"]))
@@ -530,6 +590,15 @@ class _Worker:
             curves after the previews), ``kw`` (the keywords of :func:`klip_tpe.display.render_step`),
             ``png``, ``pdf``, ``box``, ``is_best``, ``live``, ``stitch``, ``stitch_sources``, ``corner``
             and ``winner_none``.
+
+        Returns
+        -------
+        best_curve : dict
+            The evaluation's preview, with ``live`` and ``is_best``, when it has one.
+        corner_i : int
+            Stepped on, with ``corner``.
+        png, pdf : file
+            The panel, written by :func:`klip_tpe.display.render_step` where the message names them.
         """
         t0 = time.time()
         out: Dict[str, Any] = {"op": "done", "id": msg.get("id"), "kind": "panel", "png": msg.get("png")}
@@ -587,6 +656,11 @@ class _Worker:
         msg : dict
             ``id``, ``st`` (the panel's state, :meth:`klip_tpe.extract_display.ExtractDisplay.state`) and
             ``png``.
+
+        Returns
+        -------
+        png : file
+            The panel (:func:`klip_tpe.extract_display.render_panel`).
         """
         t0 = time.time()
         out: Dict[str, Any] = {"op": "done", "id": msg.get("id"), "kind": "extract_panel", "png": msg.get("png")}
@@ -606,6 +680,13 @@ class _Worker:
         ----------
         msg : dict
             ``id``, ``frames``, ``gif``, ``mp4`` and ``hold_last``.
+
+        Returns
+        -------
+        _movie : threading.Thread
+            The thread making the movie, started, unless one was being made.
+        gif, mp4 : file
+            The movie, written by that thread (:func:`klip_tpe.animate.make_movie`).
         """
         mid = msg.get("id")
         if self._movie is not None and self._movie.is_alive():

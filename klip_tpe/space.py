@@ -341,6 +341,8 @@ class SearchSpace:
         -------
         space : SearchSpace
             The space itself.
+        params : list of Param
+            The dimension appended.
 
         Raises
         ------
@@ -371,6 +373,10 @@ class SearchSpace:
         -------
         space : SearchSpace
             The space itself.
+        partitions : list
+            The partitions' ids.
+        params : list of Param
+            The replicas appended, partition-major (:meth:`add`).
         """
         block = list(block)
         self.partitions = list(partitions)
@@ -404,6 +410,12 @@ class SearchSpace:
         -------
         space : SearchSpace
             The space itself.
+        partitions : list
+            The partitions' ids, when given.
+        selection, selection_max_drop, p_include : str, int, float
+            The scheme, the number of slots and the probability, unless the space has fewer than 2 partitions.
+        params : list of Param
+            The selection's dimensions appended (:meth:`add`).
 
         Raises
         ------

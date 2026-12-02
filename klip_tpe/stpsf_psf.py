@@ -758,6 +758,9 @@ def unocculted_ee(radius_px: float, instrument: str = "NIRCam", filter: str = "F
     -------
     fraction : float
         The encircled fraction.
+    stpsf_cache : directory
+        The PSF and its total saved as ``eeunocc_<instrument>_<filter>_<key>.fits`` for the next call, with
+        ``cache`` (:func:`cache_dir`).
 
     Raises
     ------

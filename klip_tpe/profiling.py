@@ -114,6 +114,8 @@ class MainThreadSampler:
         -------
         sampler : MainThreadSampler
             This sampler.
+        _th : threading.Thread
+            The sampling thread, started on the first call.
         """
         if self._th is None:
             self._th = threading.Thread(target=self._run, name="klip-tpe-profile", daemon=True)
@@ -121,7 +123,17 @@ class MainThreadSampler:
         return self
 
     def stop(self) -> None:
-        """Stop sampling and write the report one last time."""
+        """Stop sampling and write the report one last time.
+
+        Returns
+        -------
+        _stop : threading.Event
+            Set, which ends the sampling thread's loop.
+        _th : None
+            The thread, joined for up to 5 s.
+        path : file
+            The report, rewritten from the samples so far (:meth:`write`).
+        """
         self._stop.set()
         if self._th is not None:
             self._th.join(timeout=5.0)
@@ -135,6 +147,11 @@ class MainThreadSampler:
         ----------
         weight : float, default 1.0
             Seconds the sample counts for.
+
+        Returns
+        -------
+        total, window : dict
+            The sample counted in both, its weight added to each function on the stack and to the innermost.
         """
         f = sys._current_frames().get(self.main)
         if f is None:
@@ -157,6 +174,15 @@ class MainThreadSampler:
         """Sample until stopped, and rewrite the report every ``every_s`` seconds.
 
         A failure is passed over, since a profile never stops a run.
+
+        Returns
+        -------
+        total, window : dict
+            The samples taken (:meth:`sample`), the window started afresh after each report.
+        t_win, win_status : float and str
+            When the window started, and the status phrase then.
+        path : file
+            The report, rewritten every ``every_s`` seconds (:meth:`write`).
         """
         t_prev = time.perf_counter()
         while not self._stop.wait(self.period_s):

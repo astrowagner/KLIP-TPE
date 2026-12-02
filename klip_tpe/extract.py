@@ -1015,6 +1015,9 @@ def extract_companion(runner, rho: float, pa: float, contrast: float, *, annulus
         The fit (:func:`fit_companion`), ``groups`` (each partition's :func:`fit_contrast` with its
         wavelength, empty with one), ``recovery`` (:func:`recovery_check`, None without fakes), the
         configuration used and the run's geometry.  :func:`write_extract` writes it.
+    runner : Runner
+        Its ``ia``, its ``cfg.subtract_known`` and its reducer's ``injection_scale`` set for the step's reductions,
+        and put back after.
 
     Raises
     ------
@@ -1617,7 +1620,7 @@ def _plot_fit(found: Dict[str, Any], s: Dict[str, Any], path: str) -> str:
     Returns
     -------
     path : str
-        The figure's path.
+        The figure's path, where it is written.
     """
     fit = found["fit"]
     X = np.asarray(fit["trials"]["x"], float)
@@ -1683,7 +1686,7 @@ def _plot_images(found: Dict[str, Any], path: str) -> str:
     Returns
     -------
     path : str
-        The figure's path.
+        The figure's path, where it is written.
     """
     from matplotlib.patches import Circle
     fit = found["fit"]
@@ -1723,7 +1726,7 @@ def _plot_spectrum(s: Dict[str, Any], path: str) -> str:
     Returns
     -------
     path : str
-        The figure's path.
+        The figure's path, where it is written.
     """
     g = s["groups"]
     lam = [x["lam_um"] for x in g]
@@ -1760,7 +1763,7 @@ def _plot_positions(s: Dict[str, Any], path: str) -> str:
     Returns
     -------
     path : str
-        The figure's path.
+        The figure's path, where it is written.
     """
     gp = s["group_positions"]
     rows = gp["rows"]

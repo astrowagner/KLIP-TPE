@@ -983,6 +983,8 @@ class _ScaledImage:
             ``mf(clean)``.
         mf1 : ndarray, shape (ny, nx)
             ``mf(inj) - mf(clean)``.
+        _maps : dict
+            The two maps kept by kernel, for the next call.
         """
         if verify_idl(self.rules):
             if "idl" not in self._maps:
@@ -1043,6 +1045,8 @@ class _ScaledImage:
             The S/N.
         nap : int
             The FAP's ``n`` (:func:`snr_fap`).
+        _snr : dict
+            The S/N and the FAP's ``n`` kept by scale, source and settings, for the next call.
         """
         key = (float(a), float(rho), float(theta), float(pxscale), float(fwhm), float(exr), float(srad),
                tuple((float(x), float(y)) for x, y in exclude_xy), str(angle_convention),

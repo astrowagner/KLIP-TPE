@@ -579,6 +579,11 @@ def fit_chain(runner, nodes: Dict[str, Sequence[Source]], labels: Optional[Seque
     record : dict
         The content of ``chainfit.json``: each node's value and errors, the covariance, the line, the
         annuli, the fit's statistics, the masks and the notes on the noise and the errors.
+    runner : Runner
+        Its ``ia`` set to each annulus in turn for the basis' reductions, and put back after.
+    out_dir : directory
+        ``chainfit.json``, ``chain_fitted.txt``, the model, residual, basis and region as ``chainfit_*.fits``, and
+        ``line_fitted.txt`` with ``line_spec``.
 
     Raises
     ------
@@ -791,6 +796,10 @@ def fit_per_night(runner, chain: Sequence[Source], *, line_pa: Optional[float] =
     -------
     record : dict
         The content of ``per_night.json``.
+    runner : Runner
+        Its ``ia`` set to each annulus in turn for the KLIP-FM reductions, and put back after.
+    out_dir : directory
+        ``per_night.json``, the record returned.
 
     Raises
     ------

@@ -224,6 +224,8 @@ def repair_tail(path: str) -> str:
     -------
     note : str
         A phrase for the run's log, empty when the file ended cleanly or is missing.
+    path : file
+        Cut back to its last newline, when its last line was torn.
     """
     try:
         size = os.path.getsize(path)

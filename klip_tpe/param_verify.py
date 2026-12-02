@@ -360,6 +360,9 @@ def param_verify_cubes(cclean: np.ndarray, cinj: np.ndarray, wts: Sequence[float
         The maps (``stim``, ``detfrac``, ``recovery``, ``combine``, ``combsnr``, ``stim_inj``,
         ``combine_inj``, ``snr_clean``, ``snr_inj``), ``K``, ``Kmed``, ``Kc``, ``Kcal``, ``curve``,
         ``calib``, ``sources``, ``weights``, ``tag`` and ``files``, the products written.
+    out_dir : directory
+        The calibration as ``paramverify_calib_<tag>.txt``, and each map as ``paramverify_<kind>_<tag>.fits`` with
+        ``write_fits``, when given.
 
     Raises
     ------

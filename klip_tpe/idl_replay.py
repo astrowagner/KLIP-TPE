@@ -220,6 +220,8 @@ def replay(runner, log: IDLLog, indices: Sequence[int], out_path: Optional[str] 
     results : list of dict
         Per row ``idl_index``, ``annulus``, ``iter``, ``idl_score``, ``py_score`` and ``py_raw`` (one per
         repeat), ``k_idl``, ``kpn_idl`` and ``wall_s``.
+    out_path : file
+        The results as JSON, when given.
 
     Notes
     -----

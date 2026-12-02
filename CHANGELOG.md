@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — 2026-12-02 (the docstrings name the state each function changes)
+
+- **Each function in the modules brought up to the documentation rule names the state it changes**, in a Returns or
+  Yields entry, as the rule has asked since 2026-11-30 (a user's answer of 2026-12-01 to the GitHub agent's
+  question, to sweep every such module now).  184 docstrings in 33 modules got entries, and no code changed.  The
+  entries cover the instance's attributes (caches, counters, the pool's bookkeeping, the heartbeat's stage, the
+  displays' state), module-level variables (`klip._ROT`, `parallel._pools`, `metrics._prepared_cache`) and
+  parameters changed in place (the parsed command line in `cli`, a reducer's settings, a dict of notes).  The 17
+  functions that wrote a file without naming it got a file entry, among them `chainfit.fit_chain`'s products,
+  `card.json`, the ALES group cache, MIRI's throughput map and `bench_summary.txt`.
+- **`tests/test_docstrings.py` checks the state changed** (`_changed_state`).  An attribute of the instance, a
+  module-level variable or a parameter that a function's own body assigns, deletes, or changes through a call such
+  as `append`, `update`, `pop`, `put` or `set` needs an entry naming it.  A parameter the body rebinds,
+  `**kwargs`, and `__init__`, `__post_init__`, `__new__`, `__setstate__` and `__del__` are left out, and so is what
+  a function changes through the functions it calls.
+- Tests: `tests/test_docstrings.py`.
+
 ## Unreleased — 2026-12-02 (a busy card gives trials to idle CPU workers, and the main process' lines)
 
 - **A card that holds the search up gives trials to the CPU workers** (`Runner._card_adapt_whole`,

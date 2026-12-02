@@ -57,6 +57,11 @@ def _near_objects(a, log=print):
         The guard on the reference frames, None with ``--fast``.
     throughput : callable
         The coronagraph's transmission, from the PSF library, else the analytic one.
+    a : argparse.Namespace
+        Its ``workers`` resolved to a number (:func:`klip_tpe.parallel.resolve_workers`) and its ``declip_isolated``
+        settled (:func:`_despike_for_run`).
+    klip_tpe.klip._ROT : dict
+        Its ``backend`` the library ``--rotate`` names, when given (:func:`klip_tpe.klip.set_rotation_backend`).
 
     Raises
     ------
@@ -123,6 +128,11 @@ def _set_threads_per_job(red, a) -> None:
         The reducer.
     a : argparse.Namespace
         The parsed command line.
+
+    Returns
+    -------
+    red : Reducer
+        Its ``threads_per_job`` set, at least 1.
     """
     if hasattr(red, "threads_per_job"):
         red.threads_per_job = max(int(getattr(a, "threads_per_job", 2) or 2), 1)
@@ -332,6 +342,12 @@ def _subtract(red, a, log=print) -> None:
         The parsed command line.
     log : callable, default print
         Function that takes each line of the log.
+
+    Returns
+    -------
+    red : Reducer
+        Its frames with the sources subtracted, then those added, each partition's reducer on the run's stamp
+        normalization, and its ``data_edits`` given each edit's record.
     """
     from .reducer import _taken_text
     # the frames are edited with the run's stamp normalization (RunConfig.ee_aperture): the one typed,
@@ -552,6 +568,11 @@ def _constants_for_run(a) -> None:
     a : argparse.Namespace
         The parsed command line, changed in place.
 
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its ``pxscale``, ``psflib`` and ``north`` settled.
+
     Raises
     ------
     SystemExit
@@ -617,6 +638,11 @@ def _idl_constants(a) -> None:
     ----------
     a : argparse.Namespace
         The parsed command line, changed in place.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its ``pxscale`` and ``north`` the IDL's where not typed.
     """
     from .instruments.near import NEAR
     given = _explicit_dests(getattr(a, "_argv", None))
@@ -684,6 +710,11 @@ def _despike_for_run(a) -> None:
     a : argparse.Namespace
         The parsed command line, changed in place.
 
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its ``declip_isolated`` settled.
+
     Raises
     ------
     SystemExit
@@ -723,6 +754,13 @@ def _data_edits_for_run(a) -> None:
     ----------
     a : argparse.Namespace
         The parsed command line, changed in place.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, its ``cube_name`` and ``drop_frames`` the run's where not typed, ``_run_ee_aperture`` the
+        run's stamp normalization, and ``_restored_sources``, ``_restored_meta``, ``_restored_injected`` and
+        ``_restored_inject_meta`` the sources restored.
 
     Raises
     ------
@@ -808,6 +846,12 @@ def _data_edits_for_rereduce(a) -> None:
     ----------
     a : argparse.Namespace
         The parsed command line, changed in place.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Changed in place, each option not typed the run's, its sources restored as ``_restored_sources`` and
+        ``_restored_injected`` with their records, and ``_run_ee_aperture`` the run's stamp normalization.
     """
     run_dir = getattr(a, "run_dir", None)
     rec = {}
@@ -861,6 +905,11 @@ def _stitch_blend_for_run(a, r) -> None:
         The command's arguments.  Without ``stitch_blend`` the run keeps the stitch it made.
     r : Runner
         The resumed run, whose ``cfg.stitch_blend`` changes in memory only.
+
+    Returns
+    -------
+    r : Runner
+        Its ``cfg.stitch_blend`` set to ``--stitch-blend``, in memory only, when given.
     """
     v = getattr(a, "stitch_blend", None)
     if v and str(v) != str(getattr(r.cfg, "stitch_blend", "weighted")):
@@ -933,6 +982,11 @@ def _verify_position_for_run(a, r) -> None:
         ``"peak"`` for a run made before 2026-11-25.
     r : Runner
         The resumed run, whose ``cfg.verify_position`` changes in memory only.
+
+    Returns
+    -------
+    r : Runner
+        Its ``cfg.verify_position`` set to ``--verify-position``, in memory only, when given.
     """
     v = getattr(a, "verify_position", None)
     if v and str(v) != str(getattr(r.cfg, "verify_position", "peak")):
@@ -1362,6 +1416,9 @@ def _card_came_up(path: str, moved: bool, info: dict, n_cards: int = 1):
     -------
     line : str or None
         A line for the log when the card is not the one the run has been using, or the record changed.
+    path : file
+        ``card.json``, rewritten with the card's name when it had none for the card, or another and ``moved`` is
+        set, with the change in its history.
 
     Notes
     -----
@@ -1426,6 +1483,12 @@ def _set_card(red, a) -> None:
         The reducer.
     a : argparse.Namespace
         The parsed command line.
+
+    Returns
+    -------
+    red : Reducer
+        Its ``card_share``, ``card_workers``, ``card_rule``, ``card_place``, ``card_adapt_every``, ``card_device``
+        and ``card_on_ready`` set, when it takes cards.
     """
     if not hasattr(red, "card_share"):
         return
@@ -1475,6 +1538,8 @@ def _generic_objects(a, log=print):
         The guard on the reference frames, None with ``--fast``.
     throughput : None
         No transmission, which this instrument does not give.
+    a : argparse.Namespace
+        Its ``workers`` resolved to a number (:func:`klip_tpe.parallel.resolve_workers`).
 
     Raises
     ------
@@ -1591,6 +1656,8 @@ def _nomic_objects(a, log=print):
         The guard on the reference frames, None with ``--fast``.
     throughput : None
         No transmission, which this instrument does not give.
+    a : argparse.Namespace
+        Its ``workers`` resolved to a number (:func:`klip_tpe.parallel.resolve_workers`).
     """
     from .instruments import nomic
     objs = a.obj if isinstance(a.obj, (list, tuple)) else [a.obj]
@@ -1652,6 +1719,8 @@ def _ales_objects(a, log=print):
         The guard on the reference frames, None with ``--fast``.
     throughput : None
         No transmission, which this instrument does not give.
+    a : argparse.Namespace
+        Its ``workers`` resolved to a number (:func:`klip_tpe.parallel.resolve_workers`).
 
     Raises
     ------
@@ -2490,6 +2559,14 @@ def cmd_near(a):
     a : argparse.Namespace
         The parsed command line.
 
+    Returns
+    -------
+    a : argparse.Namespace
+        Its ``run_dir`` the default when none was typed, and its ``nights`` the IDL setup's with
+        ``--from-idl-setup``.
+    run_dir : directory
+        The run, started or gone on with (:meth:`klip_tpe.runner.Runner.run`).
+
     Raises
     ------
     SystemExit
@@ -2615,6 +2692,8 @@ def _resolve_run_dir(a) -> str:
     -------
     run_dir : str
         The run directory.
+    a : argparse.Namespace
+        Its ``run_dir`` the newest run's, when it named one by ``last``, ``latest`` or ``newest``.
 
     Raises
     ------
@@ -2955,6 +3034,13 @@ def cmd_reproduce(a):
     ----------
     a : argparse.Namespace
         The parsed command line.
+
+    Returns
+    -------
+    a : argparse.Namespace
+        Its settings restored from the run's records, and its ``run_dir`` the reproduction's.
+    out : directory
+        The reproduction, with ``reproduce_report.json`` (:meth:`klip_tpe.runner.Runner.reproduce`).
 
     Raises
     ------
@@ -3613,6 +3699,11 @@ def _injected_model_fn(a):
     model_fn : callable
         Function ``fn(sources, shape)``, the injected-PSF model of ``sources``
         (:func:`klip_tpe.injection.injected_model`).
+    a : argparse.Namespace
+        Changed in place, its ``instrument`` and ``pxscale`` the run's where not typed, its ``rotate`` None, and its
+        data edits and constants settled.
+    klip_tpe.klip._ROT : dict
+        Its ``backend`` the run's library (:func:`klip_tpe.klip.set_rotation_backend`).
 
     Raises
     ------

@@ -186,6 +186,8 @@ class Backend:
             The eigenvalues, ascending.
         V : array, shape (N, n, n)
             The eigenvectors, ``V[i][:, j]`` the j-th of matrix ``i``.
+        _xsyev : XsyevBatched or None
+            The batched solver, made at the first ``xbatched`` call on a card and kept.
         """
         xp = self.xp
         dt = xp.float64 if mode.endswith("64") else xp.float32
@@ -1249,6 +1251,8 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         The residuals, float32.
     info : dict
         ``klip_annular``'s info keys, with ``n_modes`` per sector.
+    zone_cache : dict or None
+        Given the sectors' pixel indices of this geometry, when they were not in it.
     """
     from klip_tpe.klip import arcdist_deg, zone_indices
     xp = be.xp

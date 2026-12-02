@@ -313,6 +313,10 @@ class FMTemplates:
         -------
         stamps : list of ndarray or None
             One stamp per position, None where the pass gave nothing.
+        _stamps : dict
+            The new positions' stamps kept, for the next call.
+        n_passes, n_empty : int
+            One more for each new position forward-modeled, and for each that gave nothing.
 
         Raises
         ------
@@ -454,6 +458,8 @@ class _ApertureTemplates:
         -------
         template : ndarray
             The least-squares filter for a source there.
+        _made : dict
+            The template kept by azimuth or by the two templates and their weight, for the next call.
         """
         phi = float(np.arctan2(float(y) - self.cy, float(x) - self.cx))
         u = _wrap(phi - self.az0) / self.step
@@ -713,6 +719,8 @@ class FMMFSNR(Metric):
         -------
         kernels : list of ndarray
             One filter per source.
+        stats : dict
+            Its ``fm`` and ``fallback`` counts, one more for each source's filter.
         """
         rho = np.atleast_1d(np.asarray(rho, float))
         ks = fm_kernels(fm, rho, theta, self.pxscale, self.fwhm, size_fwhm=self.size_fwhm,
@@ -753,6 +761,11 @@ class FMMFSNR(Metric):
         -------
         snr : ndarray
             S/N of each source.
+        stats : dict
+            The filters counted (:meth:`kernels`), and the noise apertures' passes and empty passes added to
+            ``fm_passes`` and ``fm_empty``.
+        why : list or None
+            Filled in place with each source's reason for a NaN, when a list is given.
         """
         img = radprof(img_inj) if self.flatten else np.asarray(img_inj, float)
         ks = self.kernels(fm, rho, theta, shape=np.shape(img))

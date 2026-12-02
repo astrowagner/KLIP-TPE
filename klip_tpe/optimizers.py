@@ -90,6 +90,13 @@ class History:
             The array behind ``X``, ``cap`` at least ``n``.
         ybuf : ndarray, shape (cap,)
             The array behind ``y``.
+        _xbuf, _ybuf : ndarray
+            New arrays with room for twice the rows wanted and at least 64, or 16 for an empty history, when the
+            old ones were too small or set from outside.
+        X, y : ndarray
+            Views of the new arrays' first rows, holding the trials so far, when the arrays are new.
+        _xview, _yview : ndarray
+            The views just set, by which the next call knows the arrays as its own.
         """
         st = self.__dict__
         xbuf, ybuf = st.get("_xbuf"), st.get("_ybuf")
@@ -120,6 +127,12 @@ class History:
         -------
         i : int
             The trial's index.
+        X, y : ndarray
+            Views one row longer, the trial's vector and score in the new row (:meth:`_reserve`).
+        _xview, _yview : ndarray
+            The views just set.
+        flags : list of dict
+            A copy of the trial's flags appended.
 
         Notes
         -----
@@ -196,6 +209,13 @@ class History:
             The score, None for NaN.
         extra : dict
             Flags to add.
+
+        Returns
+        -------
+        y : ndarray
+            Its row ``i`` set to the score, in place.
+        flags : list of dict
+            The trial's flags updated with ``extra``.
         """
         self.y[i] = np.nan if y is None else float(y)
         self.flags[i].update(extra)

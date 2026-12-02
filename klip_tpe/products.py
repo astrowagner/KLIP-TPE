@@ -350,6 +350,8 @@ def snr_map(img: np.ndarray, fwhm: float, kernel: Optional[np.ndarray] = None,
     snr : ndarray, shape (ny, nx)
         The S/N map, NaN where a band holds fewer than 5 pixels or has no scatter, and where ``noise`` is
         NaN.
+    info : dict or None
+        Given ``widened``, each widened radius with its band's half-width, both in pixels, when a dict is given.
 
     Notes
     -----

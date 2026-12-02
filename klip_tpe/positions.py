@@ -132,6 +132,8 @@ class PositionSampler:
         -------
         on_mask : bool
             True when one does, False without a mask.
+        _mask_dist : ndarray, shape (ny, nx)
+            Each pixel's distance to the nearest forbidden one, in pixels, made once per mask shape and kept.
 
         Raises
         ------
@@ -236,6 +238,10 @@ class PositionSampler:
         sources : list of Source
             The sources.  When every try breaks a rule, the sources placed one at a time
             (:meth:`_one_at_a_time`), or the last draw when that fails too or ``fallback`` is off.
+        n_fallbacks : int
+            One more when the sources were placed one at a time.
+        n_rule_breaks : int
+            One more when the draw handed back breaks a rule.
 
         Warns
         -----
@@ -441,6 +447,8 @@ class ReplaySampler:
         -------
         sources : list of Source
             The draw.
+        i : int
+            Index of the next draw, one more.
 
         Raises
         ------

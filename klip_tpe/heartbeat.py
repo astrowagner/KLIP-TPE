@@ -90,6 +90,10 @@ class Heartbeat:
         -------
         hb : Heartbeat
             This heartbeat.
+        _thread : threading.Thread or None
+            The stamping thread, started, None where no thread could start.
+        heartbeat.json : file
+            Stamped at once, on the first start (:meth:`write`).
         """
         if self._thread is not None:
             return self
@@ -113,6 +117,17 @@ class Heartbeat:
         stage : str or None, default None
             The last stage, None to keep the stage the run stopped in, which is the one to read after a
             Ctrl-C or an exception.
+
+        Returns
+        -------
+        _stop : threading.Event
+            Set, which ends the thread's loop.
+        _thread : None
+            The thread, joined unless it is the one calling.
+        _state : dict
+            The stage given and its clock started (:meth:`stage`), unchanged when ``stage`` is None.
+        heartbeat.json : file
+            Stamped a last time.
         """
         self._stop.set()
         if stage is None:
@@ -144,6 +159,15 @@ class Heartbeat:
         kw : dict
             Other details to record, such as ``annulus`` and ``eval``.
 
+        Returns
+        -------
+        _state : dict
+            The stage, its clock started now, and the details in ``kw``.
+        _warned : float
+            0, so the stall warning starts over.
+        heartbeat.json : file
+            Written at once when ``write`` is set (:meth:`write`).
+
         Notes
         -----
         ``write=False`` is for stages that change every step, one per evaluation or validation trial.
@@ -166,6 +190,11 @@ class Heartbeat:
         ----------
         kw : dict
             The details.
+
+        Returns
+        -------
+        _state : dict
+            The details in ``kw``, the stage and its clock as they were.
         """
         with self._lock:
             self._state.update(kw)
@@ -178,6 +207,11 @@ class Heartbeat:
         seconds : float or None
             The duration, None or not positive to turn the warning off.  Scale it to the run's own
             evaluation cost (:attr:`klip_tpe.runner.Runner.STALL_FACTOR`).
+
+        Returns
+        -------
+        _stall_after : float or None
+            The duration in seconds, None with the warning off.
         """
         with self._lock:
             s = None if seconds is None else float(seconds)
@@ -238,6 +272,11 @@ class Heartbeat:
         -------
         heartbeat.json : file
             Written with the stall, when a line was logged.
+        _warned : float
+            The stage's seconds when a line was logged, which the next line waits to see doubled.
+        _state : dict
+            Its ``stall`` set to the stage, its seconds, the children and the main thread's place, when a line was
+            logged.
 
         Notes
         -----

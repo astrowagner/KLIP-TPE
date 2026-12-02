@@ -686,6 +686,8 @@ class _Readings:
             The readings, with this one under ``key``.
         path : file
             The readings file, with the reading appended as a line of JSON when ``keep`` is set.
+        _f : file object
+            The readings file, opened to append at the first reading kept.
         """
         self.data[key] = (float(snr), why)
         if keep and self.path:
@@ -696,6 +698,11 @@ class _Readings:
 
     def flush(self) -> None:
         """Write the readings added to the disk.
+
+        Returns
+        -------
+        path : file
+            The readings added, synced to the disk.
         """
         if self._f is not None:
             self._f.flush()
@@ -703,6 +710,11 @@ class _Readings:
 
     def close(self) -> None:
         """Close the file.
+
+        Returns
+        -------
+        _f : None
+            The file, synced (:meth:`flush`) and closed.
         """
         if self._f is not None:
             self.flush()
@@ -735,6 +747,8 @@ class _Images:
         -------
         image : ndarray or None
             The image.
+        data : OrderedDict
+            The image moved to the newest, when kept.
         """
         img = self.data.get(key)
         if img is not None:
@@ -750,6 +764,11 @@ class _Images:
             The image's key.
         img : ndarray
             The image.
+
+        Returns
+        -------
+        data : OrderedDict
+            The image kept as the newest, the oldest dropped past ``max_n``.
         """
         self.data[key] = img
         self.data.move_to_end(key)
@@ -1135,6 +1154,8 @@ class FinalGrid:
         -------
         cfg : Config
             The configuration.
+        _cfgs : dict
+            The configuration kept by key, for the next call.
         """
         c = self._cfgs.get(key)
         if c is None:
@@ -1159,6 +1180,8 @@ class FinalGrid:
         -------
         image : ndarray, shape (ny, nx)
             The image.
+        n_reductions : int
+            One more.
 
         Raises
         ------
@@ -1182,6 +1205,16 @@ class FinalGrid:
         ----------
         pairs : sequence of tuple
             ``(annulus, key)`` per clean image.
+
+        Returns
+        -------
+        _cleans : dict
+            The clean images made, by annulus and key.
+        images : _Images
+            Its ``max_n`` set to the number of images of a clean image's size that :data:`IMAGE_BUDGET` holds, at
+            least 64.
+        n_reductions : int
+            One more for each clean image (:meth:`_reduce`).
 
         Raises
         ------
@@ -1211,6 +1244,16 @@ class FinalGrid:
             The background's name, "start" or "final".
         assign : dict of int to str
             Each annulus' configuration key.
+
+        Returns
+        -------
+        bgs : dict
+            The background under ``name``, its assignment, clean images, weights and identity, and under
+            ``"mosaic"`` its seams and weight maps.
+        _clean_st : dict
+            The background's clean stitch dropped, for :meth:`_clean_stitch` to build again.
+        _cleans : dict
+            The clean images it lacked (:meth:`_need_cleans`).
         """
         self._need_cleans([(a, assign[a]) for a in self.order])
         imgs = {a: self._cleans[(a, assign[a])] for a in self.order}
@@ -1292,6 +1335,13 @@ class FinalGrid:
         -------
         n : int
             Number of reductions made.
+        readings : _Readings
+            Each reading made, kept in the readings file unless its reduction failed, and the file synced at the
+            end.
+        images : _Images
+            Each image reduced, kept for later readings.
+        n_reductions : int
+            One more for each reduction (:meth:`_reduce`).
         """
         import contextlib
         todo: List[_Job] = []
@@ -1405,6 +1455,8 @@ class FinalGrid:
         -------
         stitch : ndarray, shape (ny, nx)
             The stitch of the background's clean images.
+        _clean_st : dict
+            The stitch kept by background, for the next call.
         """
         if bg not in self._clean_st:
             self._clean_st[bg] = self._stitch(bg, {})
@@ -1459,6 +1511,8 @@ class FinalGrid:
         -------
         geometry : dict
             The settings.
+        _geo : dict
+            The settings kept by annulus and key, for the next call.
         """
         g = self._geo.get((a, key))
         if g is None:
@@ -1596,6 +1650,10 @@ class FinalGrid:
             out, :func:`_brief`), ``changed``, ``n_points``, ``reductions`` and ``finalists``, each with its
             ``run``, ``kind``, ``eval_index``, mean reading ``mean``, ``n`` read, and paired ``gain``,
             ``se``, ``median_gain``, ``p_better`` and ``n_paired`` against the winner going in.
+        assign : dict of int to str
+            The annulus' winner, the one elected.
+        last_change : dict of int to dict
+            The annulus' sweep, the winner replaced and the paired gain, when the winner changed.
         """
         pts = [self.points["elect"][i] for i in self.cover["elect"][a]]
         keys = [e.key for e in self.finalists[a]]
@@ -1643,6 +1701,10 @@ class FinalGrid:
         -------
         sweeps : list of list of dict
             Each sweep's rows (:meth:`_elect_annulus`).
+        assign : dict of int to str
+            Each annulus' elected winner, from the starting winners.
+        last_change : dict of int to dict
+            Each annulus' last change (:meth:`_elect_annulus`), from none.
         """
         self.assign = dict(self.start)
         self.sweeps = []
@@ -1668,6 +1730,10 @@ class FinalGrid:
         -------
         held_out : dict of int to dict
             Per changed 0-based annulus its ``gain``, ``se``, ``median_gain``, ``p_better`` and ``n``.
+        held : dict of int to dict
+            The value returned, kept.
+        bgs : dict
+            The ``final`` background, of the elected winners, when a winner changed (:meth:`background`).
         """
         self.held = {}
         changed = [a for a in self.order if self.assign[a] != self.start[a]]
@@ -2330,6 +2396,12 @@ def elect_products(runner, rec: Dict[str, Any], out_dir: str, log: Callable[[str
     -------
     record : dict
         :meth:`klip_tpe.runner.Runner.rereduce`'s record.
+    runner : Runner
+        Its annulus images kept (``_ann_images``) dropped before and after, and each result's ``final_grid`` held at
+        None for the products and put back.
+    out_dir : directory
+        The products (:meth:`klip_tpe.runner.Runner.rereduce`), and ``contrast_curve.txt`` with the stage's curve
+        when the stage made one.
     """
     from .stitch import write_contrast_curve
     winners = {int(k) - 1: Entrant(**v["winner"]) for k, v in rec["annuli"].items() if v["changed"]}

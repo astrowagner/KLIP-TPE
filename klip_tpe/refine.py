@@ -818,6 +818,13 @@ class StitchScorer:
         winners : dict of int to Entrant
             The base winner of each annulus replaced, by 0-based annulus.
 
+        Returns
+        -------
+        base_cfg, base_from : dict of int
+            Each replaced annulus' configuration, and the entrant it came from.
+        clean : dict of int to ndarray
+            The replaced annuli's clean images dropped, so :meth:`prepare` reduces them again.
+
         Raises
         ------
         ValueError
@@ -851,6 +858,8 @@ class StitchScorer:
         -------
         image : ndarray, shape (ny, nx)
             The reduced image.
+        n_reductions : int
+            One more.
 
         Raises
         ------
@@ -905,6 +914,15 @@ class StitchScorer:
         ----------
         window : int
             Number of reductions in flight at most.
+
+        Returns
+        -------
+        clean : dict of int to ndarray
+            The clean images of the annuli that had none.
+        weights, weights_from : ndarray and str
+            The stitch weights and where they came from, when they were not set.
+        mosaic, maps : list or None
+            The seams and the weight maps under ``"mosaic"``, when they were not set.
         """
         todo = [a for a in self.order if a not in self.clean]
         calls = [(lambda a=a: self.reduce(a, self.base_cfg[a], None, f"rescore_a{a + 1}_clean")) for a in todo]

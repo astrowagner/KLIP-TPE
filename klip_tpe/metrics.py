@@ -90,6 +90,13 @@ class RingRecorder:
         rec : dict
             The record, given ``phase`` from :attr:`phase` and ``role`` from :class:`ring_role` when it
             has neither.  It is dropped once :attr:`limit` records are kept.
+
+        Returns
+        -------
+        rec : dict
+            Given ``phase`` and ``role`` where it had neither, in place.
+        records : list of dict
+            The record appended, while fewer than :attr:`limit` are kept.
         """
         if "phase" not in rec and self.phase is not None:
             try:
@@ -108,6 +115,10 @@ class RingRecorder:
         -------
         rec : RingRecorder
             This recorder.
+        _RING_RECORDER : RingRecorder
+            This recorder, the one :func:`_ring_emit` sends records to.
+        _prev : RingRecorder or None
+            The recorder active before, which :meth:`__exit__` restores.
         """
         global _RING_RECORDER
         self._prev, _RING_RECORDER = _RING_RECORDER, self
@@ -125,6 +136,8 @@ class RingRecorder:
         -------
         suppress : bool
             False, so an exception propagates.
+        _RING_RECORDER : RingRecorder or None
+            The recorder active before :meth:`__enter__`.
         """
         global _RING_RECORDER
         _RING_RECORDER = self._prev
@@ -138,6 +151,14 @@ def _ring_emit(rec: Dict[str, Any]) -> None:
     ----------
     rec : dict
         The record, as :func:`_ring_rec` builds it.
+
+    Returns
+    -------
+    held : list of dict
+        The record appended to the rings held back by the innermost :func:`sidelobe_snr` of this thread, when one
+        holds rings.
+    records : list of dict
+        Otherwise the record added to the active recorder's, when there is one (:meth:`RingRecorder.add`).
     """
     held = getattr(_RING_LOCAL, "held", None)
     if held:
@@ -171,6 +192,10 @@ class ring_role:
         -------
         ctx : ring_role
             This context manager.
+        _RING_LOCAL : threading.local
+            Its ``role``, this thread's, set to this role.
+        _prev : str or None
+            The role set before, which :meth:`__exit__` restores.
         """
         self._prev = getattr(_RING_LOCAL, "role", None)
         _RING_LOCAL.role = self.role
@@ -188,6 +213,8 @@ class ring_role:
         -------
         suppress : bool
             False, so an exception propagates.
+        _RING_LOCAL : threading.local
+            Its ``role`` set back to the role set before :meth:`__enter__`.
         """
         _RING_LOCAL.role = self._prev
         return False
@@ -775,6 +802,11 @@ def _frozen(*arrays: np.ndarray) -> None:
     ----------
     arrays : ndarray
         The arrays, changed in place.
+
+    Returns
+    -------
+    arrays : ndarray
+        Each made read-only, in place.
     """
     for a in arrays:
         a.flags.writeable = False
@@ -798,6 +830,9 @@ def _prepare(img: np.ndarray, declip_nsig: Optional[float], declip_isolated: boo
         ``img`` the despiked image, ``imz`` it zero-filled, ``finite`` its finite pixels and
         ``maps`` its correlations so far, by kernel.  Cached arrays are read-only copies, never the
         caller's.
+    _prepared_cache : OrderedDict
+        The entry kept by the image's bytes and the despike, as the newest, the oldest dropped past
+        :data:`PREPARED_CACHE_SIZE`.
     """
     def build() -> Dict[str, Any]:
         d = declip(img, declip_nsig, isolated=declip_isolated) if declip_nsig is not None else img
@@ -823,7 +858,13 @@ def _prepare(img: np.ndarray, declip_nsig: Optional[float], declip_isolated: boo
 
 
 def clear_prepared_cache() -> None:
-    """Forget every prepared image (:data:`PREPARED_CACHE_SIZE`)."""
+    """Forget every prepared image (:data:`PREPARED_CACHE_SIZE`).
+
+    Returns
+    -------
+    _prepared_cache : OrderedDict
+        Emptied.
+    """
     with _prepared_lock:
         _prepared_cache.clear()
 
@@ -1135,6 +1176,8 @@ class _TurnedFilter:
         -------
         template : ndarray, shape (K, K)
             The turned template.
+        _flip : dict
+            The template kept by turn, for the next call.
         """
         key = int(round(float(dphi) * 1e6))
         if key not in self._flip:
@@ -1237,6 +1280,8 @@ class _PlacedFilter:
         -------
         template : ndarray
             The template as used, kept by the template's identity.
+        _flip : dict
+            The template kept by its identity, for the next call.
         """
         e = self._flip.get(id(k))
         if e is None or e[0] is not k:            # the kernel is kept, so its id stays its own
@@ -1256,6 +1301,8 @@ class _PlacedFilter:
         -------
         padded : ndarray
             The padded image.
+        pads : dict of int to ndarray
+            The padded image kept by pad width, in the dict shared with the other filters.
         """
         if c not in self.pads:                    # the frame padded as mode="nearest" extends it
             self.pads[c] = np.pad(self.imz, c, mode="edge")
@@ -1440,6 +1487,9 @@ def mawet_peak_snr(img: np.ndarray, rho, theta, pxscale: float, fwhm: float, *,
         ``bg``, ``nclean``, ``n_left``, ``min_ring``, ``ring_used``, ``sd_band`` and ``n_uncovered``
         (the ring samples without data), and for a NaN ``why`` (:data:`WHY_GUARD`, :data:`WHY_RING`,
         :data:`WHY_NOISE`, :data:`WHY_COVERAGE`).
+    _prepared_cache : OrderedDict
+        The image prepared (:func:`_prepare`), with each kernel's correlation of it added to its ``maps``, kept for
+        the next call.  Not with ``mfmap``.
 
     Raises
     ------
@@ -1944,6 +1994,8 @@ def _ring_fluxes(img, cx, cy, sep, phi0, nap, aprad, excl_xy, exr, known_xy, ski
         Sum of each aperture kept.
     ok : ndarray of bool
         True for each aperture kept clear of the known companions.
+    trace : list or None
+        Given ``[x, y, what]`` for every aperture, when a list is given.
     """
     ref, ok = [], []
     ny, nx = np.shape(img)
@@ -2305,6 +2357,11 @@ def sidelobe_snr(img: np.ndarray, rho, theta, pxscale: float, fwhm: float, sidel
         own arc's half width), ``n_arcs`` (the apertures outside all the arcs) and ``fallback``.
         Where the fallback too leaves fewer than ``min_apertures``, ``fallback_tried`` names it and
         ``n_fallback`` is the most apertures it found.
+    _RING_LOCAL : threading.local
+        Its ``held``, this thread's stack of rings held back, holds this call's rings while the sources are
+        measured, when a :class:`RingRecorder` is active.
+    RingRecorder.records : list of dict
+        The ring each source kept, sent on (:func:`_ring_emit`) while a recorder is active.
 
     Raises
     ------
@@ -2421,6 +2478,17 @@ def _sidelobe_sources(n, only, src_arcs, rho, theta, hw, rad, known, known_arcs,
         The ``(x, y)`` pixel of every source, for the records.
     n_left : callable
         Function that gives the apertures a ring kept after the exclusions, from its details.
+
+    Returns
+    -------
+    snr : ndarray
+        Filled in place with each source's S/N.
+    dets : list
+        Each source's details appended.
+    held : list
+        The rings each attempt recorded, taken off once used.
+    emits : list
+        The ring records of the attempt each source kept, appended.
     """
     for i in range(n):
         others = src_arcs[:i] + src_arcs[i + 1:]
@@ -2719,6 +2787,8 @@ class MawetPeakSNR(Metric):
         -------
         snr : ndarray
             S/N of each source.
+        why : list or None
+            Filled in place with each source's reason for a NaN, when a list is given.
         """
         img = radprof(img_inj) if self.flatten else np.asarray(img_inj, float)
         kw = dict(kernel=self.kernel(rho), search_px=self.search_px, excl_fwhm=self.excl_fwhm,
@@ -2896,6 +2966,8 @@ def _takes(metric, name: str) -> bool:
     -------
     takes : bool
         True when the signature names it.  The answer is cached per function.
+    _TAKES_WHY : dict
+        The answer kept by function and keyword, for the next call.
     """
     ps = getattr(metric, "per_source", None)
     key = (getattr(ps, "__func__", ps), name)

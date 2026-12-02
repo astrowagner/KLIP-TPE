@@ -1028,7 +1028,7 @@ def render_panel(st: Dict[str, Any], path: str) -> str:
     Returns
     -------
     path : str
-        The PNG's path.
+        The PNG's path, where the panel is written.
     """
     import matplotlib
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -1069,6 +1069,8 @@ def _draw_quietly(st: Dict[str, Any], path: str, errors: List[str]) -> str:
     -------
     path : str
         The PNG's path, empty when the drawing failed.
+    errors : list of str
+        The failure appended, when the drawing failed.
     """
     try:
         return render_panel(st, path)
@@ -1170,6 +1172,11 @@ class ExtractDisplay:
             The event, its ``kind`` one of ``start``, ``trial`` and ``done`` (from
             :func:`klip_tpe.extract.fit_companion`), ``group``, ``group_fakes`` and ``result`` (from
             :func:`klip_tpe.extract.extract_companion`).  Others are ignored.
+
+        Returns
+        -------
+        off : bool
+            True once a handler has raised, after which the display takes no more events.
         """
         if self.off:
             return
@@ -1189,6 +1196,21 @@ class ExtractDisplay:
         ev : dict
             ``phase``, ``n``, ``lo``, ``hi``, ``clean``, ``start``, ``pxscale``, ``fwhm_px`` and
             ``angle_convention``, with ``true``, ``n_fakes`` and ``partition`` where they apply.
+
+        Returns
+        -------
+        geom, psf : dict and dict or None
+            The cut-outs' geometry and the PSF model's stamp, at the first fit.
+        steps : directory
+            Its panels of an earlier extraction removed, at the first fit (:meth:`_clear`).
+        run : dict
+            The fit's state, started afresh.
+        main : dict
+            The first fit's state, at the first fit.
+        status : None
+            Cleared, so the panels' title gives the fit's stage.
+        fakes : dict
+            Started afresh at the first fake source of a partition, or of the whole data.
         """
         clean = np.asarray(ev["clean"], float)
         if self.geom is None:
@@ -1224,6 +1246,15 @@ class ExtractDisplay:
         ev : dict
             ``stage`` (``search`` or ``profile``), ``it``, ``n``, ``x``, ``r``, ``img``, ``flag``, ``best_x``,
             ``best_r``, ``best_img``, ``new_best`` and, in the profile scans, ``profiles``.
+
+        Returns
+        -------
+        run : dict
+            The trial in the fit's trials or profiles, the stage and its count, and a new best.
+        crops, crop_x : list
+            The trial's cut-out and position appended, in the first fit's search.
+        paths, skipped : list of str and int
+            The panel asked for, or skipped while one is being drawn (:meth:`_draw`).
         """
         run = self.run
         if run is None or self.geom is None:
@@ -1260,6 +1291,18 @@ class ExtractDisplay:
         ev : dict
             ``fit`` (:func:`klip_tpe.extract.fit_companion`'s result), with ``true`` for a fake source and
             ``partition`` and ``lam_um`` for a partition's own position.
+
+        Returns
+        -------
+        run : dict
+            Its best, and its stage ``done``.
+        fakes : dict
+            The fake source's row appended to its ``rows``, for a fake source.
+        chromatic : dict
+            The partition's own position appended to its ``rows``, for a partition, and its ``combined`` set at the
+            first fit's end.
+        paths, skipped : list of str and int
+            The panel asked for, or skipped while one is being drawn (:meth:`_draw`).
         """
         run = self.run
         fit = ev.get("fit") or {}
@@ -1297,6 +1340,15 @@ class ExtractDisplay:
         ev : dict
             ``k``, ``n`` and ``group``, with the partition's ``partition``, ``lam_um``, ``contrast`` and
             ``sigma``.
+
+        Returns
+        -------
+        spectrum : list of dict
+            The partition's contrast appended.
+        run, status : dict and str
+            The first fit's state, and the panels' title.
+        paths, skipped : list of str and int
+            The panel asked for, or skipped while one is being drawn (:meth:`_draw`).
         """
         g = ev["group"]
         sig = g.get("sigma")
@@ -1313,6 +1365,15 @@ class ExtractDisplay:
         ----------
         ev : dict
             ``k``, ``n``, ``partition`` and ``scatter``, the fakes' scatter as a fraction of the contrast.
+
+        Returns
+        -------
+        spectrum : list of dict
+            The partition's sigma widened to its fake sources' scatter, where that is larger.
+        run, status : dict and str
+            The first fit's state, and the panels' title.
+        paths, skipped : list of str and int
+            The panel asked for, or skipped while one is being drawn (:meth:`_draw`).
         """
         sc = float("nan") if ev.get("scatter") is None else float(ev["scatter"])
         for s in self.spectrum:
@@ -1330,6 +1391,15 @@ class ExtractDisplay:
         ev : dict
             ``quoted`` and ``sigma``, each a dict of ``rho``, ``pa`` and ``contrast``, and ``corrected``, which
             of them are the best less the fakes' significant bias.
+
+        Returns
+        -------
+        quoted : dict
+            The values to quote, their sigmas, and which of them are corrected.
+        run, status : dict and str
+            The first fit's state and the title of the results, when there was a first fit.
+        paths, skipped : list of str and int
+            The panel asked for, or skipped while one is being drawn (:meth:`_draw`).
         """
         self.quoted = {"value": dict(ev["quoted"]), "sigma": dict(ev["sigma"]),
                        "corrected": dict(ev.get("corrected") or {})}
@@ -1383,7 +1453,13 @@ class ExtractDisplay:
             return None
 
     def _clear(self) -> None:
-        """Remove the panels an earlier extraction left in ``steps/``."""
+        """Remove the panels an earlier extraction left in ``steps/``.
+
+        Returns
+        -------
+        steps : directory
+            Its ``step*.png`` and ``step*.part`` files removed.
+        """
         old = glob.glob(os.path.join(self.steps, "step*.png")) + glob.glob(os.path.join(self.steps, "step*.part"))
         for p in old:
             try:
@@ -1460,7 +1536,15 @@ class ExtractDisplay:
         return self._fut is not None and not self._fut.done()
 
     def _reap(self) -> None:
-        """Read the panel process' reports, and log the first panel that failed."""
+        """Read the panel process' reports, and log the first panel that failed.
+
+        Returns
+        -------
+        _errors : list of str
+            The first line of each failed panel's error appended.
+        _told : int
+            Number of failures the log has counted.
+        """
         if self._pp is not None:
             for rep in self._pp.take():
                 if not rep.get("ok") and rep.get("kind") == "extract_panel":
@@ -1478,6 +1562,21 @@ class ExtractDisplay:
         ----------
         force : bool, default False
             Whether to ask for it even while one is being drawn.
+
+        Returns
+        -------
+        skipped : int
+            One more when the panel is skipped.
+        paths : list of str
+            The panel's path appended, when it is asked for.
+        _pp : PanelProcess or None
+            The panel process, started at the first panel under ``process``.
+        engine : str
+            ``thread`` once the panel process has failed to start or stopped.
+        _ex, _fut : ThreadPoolExecutor and Future
+            The drawing thread, made at its first panel, and the panel it draws.
+        stepNNNN.png : file
+            The panel in ``steps/``, drawn here under ``inline``, else by the panel process or the thread.
         """
         if self.off or self.geom is None or self.run is None:
             return
@@ -1522,6 +1621,15 @@ class ExtractDisplay:
         -------
         files : dict of str to str
             ``crops`` and ``movie``, where written.
+        extract_trial_crops.npz : file
+            The first fit's clean cut-out, the trials' cut-outs and their positions, with ``keep_crops``
+            (:data:`CROPS`).
+        extract_steps.gif, extract_steps.mp4 : file
+            The progress movie of the panels drawn, with ``movie``, the MP4 where imageio has ffmpeg.
+        _ex : None
+            The drawing thread, shut down once its panels are drawn.
+        _pp : None
+            The panel process, closed once it has drawn its panels and the movie.
         """
         out: Dict[str, str] = {}
         if self.keep_crops and self.crops and self.main is not None and self.geom is not None:

@@ -613,6 +613,8 @@ def write_candidates(path: str, rows: Sequence[Dict[str, Any]], source: str = ""
     -------
     text : str
         The text written.
+    path : file
+        The text, written.
     """
     meta = rows[0].get("meta", {}) if rows else {}
     L = [f"# KLIP-TPE automatic candidate search -- {_dt.datetime.now().isoformat(timespec='seconds')}"]

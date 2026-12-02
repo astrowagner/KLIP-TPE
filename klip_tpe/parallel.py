@@ -88,6 +88,8 @@ def physical_cores(sysfs: str = "/sys/devices/system/cpu") -> int:
     -------
     n : int
         The count, at least 1 and at most the logical count.
+    _physical : int
+        The count for the default ``sysfs``, kept for later calls.
 
     Notes
     -----
@@ -177,6 +179,13 @@ def _after_fork_in_child() -> None:
     A forked worker inherits the parent's thread pools without their threads, so work submitted to one
     would wait forever.  It also inherits ``_lock`` as it stood, possibly held by a parent thread that
     does not exist there.
+
+    Returns
+    -------
+    _lock : threading.Lock
+        A new lock.
+    _pools : dict
+        Emptied.
     """
     global _lock
     _lock = threading.Lock()
@@ -192,6 +201,13 @@ def _install_signal_reaper() -> None:
 
     Then ``pkill`` or a closed terminal leaves no workers behind.  It installs once, from the main
     thread, and only over the default handlers.
+
+    Returns
+    -------
+    _reaper_installed : bool
+        True, once the handlers are in.
+    SIGTERM, SIGHUP : signal handlers
+        The handler that closes the pools and ends the process, where the default was in place.
     """
     global _reaper_installed
     if _reaper_installed or threading.current_thread() is not threading.main_thread():
@@ -279,6 +295,8 @@ def target_pool(n: int) -> cf.ThreadPoolExecutor:
     -------
     pool : concurrent.futures.ThreadPoolExecutor
         The pool.
+    _pools : dict
+        The pool kept by size, made at the first call for its size.
     """
     with _lock:
         p = _pools.get(n)
@@ -332,6 +350,8 @@ def pin_blas(limit: int = 1) -> bool:
     -------
     applied : bool
         True when the pin is in place, False without threadpoolctl.
+    _pinned : bool
+        True once the pin is in place, after which later calls change nothing.
     """
     global _pinned
     if _pinned:
@@ -1408,6 +1428,8 @@ class ProcessPool:
         -------
         process : multiprocessing.Process
             The worker, started.
+        _readers : dict
+            The pipe's read end, by which the collector knows the worker.
         """
         r, w = ctx.Pipe(duplex=False)
         p = ctx.Process(target=target, args=tuple(head) + (w,) + tuple(tail), name=name, daemon=True)
@@ -1564,6 +1586,16 @@ class ProcessPool:
             The card.
         why : str
             Why, for the log and the card's ``why``.
+
+        Returns
+        -------
+        c : _Card
+            Its ``ok`` False, its ``why`` set and its ``out`` emptied, and a stop sent on its queue for each of its
+            workers.
+        _waiting : list
+            Its jobs still outstanding pushed back, ahead of the rest.
+        _notes : list of str
+            The line for the log.
         """
         if not c.ok:
             return
@@ -1605,6 +1637,8 @@ class ProcessPool:
         -------
         notes : list of str
             The lines.
+        _notes : list of str
+            Emptied.
         """
         with self._lock:
             out, self._notes = self._notes, []
@@ -1695,6 +1729,8 @@ class ProcessPool:
             The same over the jobs with a cost estimate, a job sent back for memory counting in ``lost_cost``.
         _notes : list of str
             The lines for the log, with the card's coming up, a job sent back or the card going down.
+        _futures : dict
+            The job's future taken off, once its result is in.
         """
         kind = item[0]
         with self._lock:
@@ -1805,6 +1841,14 @@ class ProcessPool:
         -------
         results : list
             The results, in the order of ``jobs``.
+        _next : int
+            One more per job, the next job's id.
+        _futures : dict
+            Each job's future by its id, until the collector settles it.
+        _waiting : list
+            The CPU workers' jobs, until they are sent (:meth:`_dispatch`).
+        _cards : list of _Card
+            Each job a card takes (:meth:`_to_card`) in its ``out``, and sent on its queue.
 
         Raises
         ------
@@ -1839,6 +1883,14 @@ class ProcessPool:
 
         It runs before the number of jobs in flight or waiting changes, so the interval since the last call
         had the idle workers and the waiting jobs it sees.
+
+        Returns
+        -------
+        _tick_t : float
+            Now, on the ``time.perf_counter`` clock.
+        cpu_idle_queued, cpu_idle_dry : float
+            The idle workers' seconds since the last call, added to the first while jobs wait and to the second
+            while none does.
         """
         now = time.perf_counter()
         dt, self._tick_t = now - getattr(self, "_tick_t", now), now
@@ -1893,6 +1945,9 @@ class ProcessPool:
         -------
         req : ReductionRequest
             The request, a copy with fewer threads where it was cut.
+        _threads, _threads_running : dict and int
+            The job's threads by its id, and added to the running count, with a budget and a request that has
+            ``threads``.
 
         Notes
         -----
@@ -1985,6 +2040,16 @@ class ProcessPool:
         ----------
         r : multiprocessing.connection.Connection
             The pipe's read end.
+
+        Returns
+        -------
+        _readers : dict
+            The pipe taken off, and closed.
+        _cards : list of _Card
+            The card left out, when its worker died while the pool was open (:meth:`_card_down`).
+        _futures : dict
+            Emptied, every outstanding job failed, when a CPU worker died while the pool was open
+            (:meth:`_fail_all`).
         """
         kind, idx = self._readers.pop(r, (None, None))
         try:
@@ -2025,6 +2090,10 @@ class ProcessPool:
             worker timed reducing.
         cpu_cost, cpu_cost_busy, cpu_cost_jobs : float, float, int
             The same over the jobs with a cost estimate, with the job's estimated cost.
+        _futures, _sent, _cost_out, _threads : dict
+            The job taken off each.
+        _busy, _threads_running : int
+            One fewer, and less the job's threads.
         """
         if isinstance(item, tuple) and item and isinstance(item[0], str):
             try:
@@ -2070,10 +2139,12 @@ class ProcessPool:
 
         Returns
         -------
-        futures : list of concurrent.futures.Future
-            Every outstanding job's, given the exception, and the pool's emptied.
+        _futures : dict of int to concurrent.futures.Future
+            Emptied, every outstanding job's future given the exception.
         _waiting, _sent, _cost_out : list, dict, dict
-            Emptied, with the threads in flight and each card's jobs out.
+            Emptied, as is each card's ``out``.
+        _threads, _threads_running : dict and int
+            Emptied, and 0.
         """
         with self._lock:
             futs, self._futures = self._futures, {}
@@ -2089,6 +2160,15 @@ class ProcessPool:
 
     def close(self):
         """Close the pool: stop the workers, terminate one still alive after 5 s, and wake the collector.
+
+        Returns
+        -------
+        _closed : bool
+            True.
+        inq : multiprocessing.Queue
+            A stop for each CPU worker, as each card's queue gets one for each of its workers.
+        procs, card_procs : list of multiprocessing.Process
+            Joined for up to 5 s each, and those still alive terminated.
         """
         self._closed = True
         for _ in self.procs:
@@ -2238,6 +2318,11 @@ class SharedArrays:
 
     def release(self) -> None:
         """Close and unlink the block, the parent's side.
+
+        Returns
+        -------
+        _shm : None
+            The block, closed and unlinked.
         """
         shm, self._shm = self._shm, None
         if shm is None:

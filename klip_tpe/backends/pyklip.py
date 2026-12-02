@@ -75,6 +75,12 @@ def _pyklip_start_method(par) -> None:
     par : module
         ``pyklip.parallelized``, whose ``mp`` this replaces with a :class:`_NoMainContext`.
 
+    Returns
+    -------
+    par : module
+        Its ``mp`` replaced with a :class:`_NoMainContext` of the start method chosen, and ``_klip_tpe_start`` set
+        to the method's name, unless that method is already set.
+
     Notes
     -----
     Under ``spawn``, macOS's default, each worker is a new interpreter that imports numpy, scipy and
@@ -232,6 +238,12 @@ def _quiet_pyklip_progress(par) -> None:
     ----------
     par : module
         ``pyklip.parallelized``.
+
+    Returns
+    -------
+    par : module
+        Its ``trange`` and ``tqdm`` replaced by disabled bars and ``_klip_tpe_quiet`` set, once, unless
+        ``KLIP_TPE_PYKLIP_PROGRESS`` is set or tqdm is missing.
     """
     if getattr(par, "_klip_tpe_quiet", False) or os.environ.get("KLIP_TPE_PYKLIP_PROGRESS"):
         return
@@ -374,6 +386,12 @@ class PyKLIPReducer(KLIPReducer):
         default_mode : str, default "ADI+RDI"
             The seeded configuration's mode, the last possible one when it has no references.
 
+        Returns
+        -------
+        _native_lib : dict
+            The pools' sizes (``n_alt``, ``n_ref``), the modes kept and the default mode, which
+            :meth:`reference_params` reads.
+
         Raises
         ------
         ValueError
@@ -488,6 +506,8 @@ class PyKLIPReducer(KLIPReducer):
             No forward model.
         info : dict
             ``backend``, ``algo``, ``mode``, ``movement_px`` and ``maxnumbasis``.
+        meta : dict
+            Changed in place, with ``rdi_note`` when RDI falls back to ADI.
 
         Notes
         -----

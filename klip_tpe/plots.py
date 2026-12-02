@@ -840,6 +840,8 @@ def plot_testbed(results: Dict[str, Any], out_path: Optional[str] = None, title:
     -------
     fig : matplotlib.figure.Figure
         The figure.
+    out_path : file
+        The figure, when given.
     """
     with _style():
         fig, ax = plt.subplots(figsize=(6.5, 4.0))
@@ -899,6 +901,8 @@ def plot_bench_convergence(curves: Dict[str, Dict[str, Any]], out_path: Optional
     -------
     fig : matplotlib.figure.Figure
         The figure.
+    out_path : file
+        The figure, when given.
     """
     with _style():
         fig = ax.figure if ax is not None else plt.figure(figsize=(7.0, 4.2))

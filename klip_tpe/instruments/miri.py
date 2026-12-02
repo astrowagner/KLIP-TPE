@@ -311,6 +311,9 @@ def throughput_map(filter: str = "F1065C", seps_as: Optional[Sequence[float]] = 
     map : dict
         ``seps``, ``az``, ``trans`` of shape (nsep, naz), ``boundaries``, ``pxscale``, ``fwhm_px``,
         ``ee_radius_px``, ``meta`` and ``path``.
+    stpsf_cache : directory
+        The map saved, with ``cache``, and while it is built a partial map after each separation
+        (:func:`klip_tpe.stpsf_psf.cache_dir`).
 
     Raises
     ------
@@ -466,6 +469,8 @@ def _offset_sum(inst, rho_as: float, az_deg: float, fov: float, oversample: int,
     -------
     total : float
         The PSF's sum in the aperture.
+    inst : object
+        Its ``options`` given the source's ``source_offset_r`` and ``source_offset_theta``, left set.
 
     Notes
     -----

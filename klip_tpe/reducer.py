@@ -587,6 +587,9 @@ class _CropCache:
             True when the set is seen for the first time.
         frames : dict of int to list or None
             The dict the set's per-frame stamps go in, or None when they are not kept.
+        seen, key, frames : tuple, tuple and dict
+            A set seen for the first time becomes ``seen``, and a set seen last time becomes ``key`` with ``frames``
+            started empty.
         """
         with self.lock:
             if key == self.key:
@@ -1338,6 +1341,8 @@ class KLIPReducer(Reducer):
         -------
         seconds : float or None
             The estimate, or None when it fails.
+        _cost_cache : dict
+            The estimate kept by its request's settings, for the next call, emptied past 4,096.
         """
         try:
             p = dict(self.defaults)
@@ -1430,6 +1435,8 @@ class KLIPReducer(Reducer):
         -------
         cube : ndarray
             The injected frames, in float32.
+        _inj_cache : dict
+            The new set of sources alone, its frames injected as they are asked for (:meth:`_fill`).
 
         Raises
         ------
@@ -1477,6 +1484,8 @@ class KLIPReducer(Reducer):
         -------
         mcube : ndarray
             The model frames, in float32.
+        _fm_cache : dict
+            The new set of sources alone, its frames injected as they are asked for (:meth:`_fill`).
 
         Raises
         ------
@@ -1521,6 +1530,8 @@ class KLIPReducer(Reducer):
         -------
         cube : ndarray
             The entry's cube, or its frames in ``keep``.
+        ent : _FrameCache
+            The frames asked for that it lacked, injected into its ``cube`` and marked in its ``done``.
         """
         want = np.ones(ent.done.size, bool) if keep is None else np.asarray(keep, bool)
         with ent.lock:
@@ -1649,6 +1660,8 @@ class KLIPReducer(Reducer):
         -------
         peak : float
             The level, in data units.
+        _peak : float
+            The level, kept for later calls.
         """
         if getattr(self, "_peak", None) is None:
             self._peak = cube_peak(self.data.cube)
@@ -1677,6 +1690,12 @@ class KLIPReducer(Reducer):
         -------
         n : int
             Number of sources subtracted.
+        data : Dataset
+            Its frames with the sources taken out, a float32 copy (:meth:`_edit_frames`).
+        subtracted_kept : float
+            The fraction of the sources' flux that left the frames, when a source had a contrast.
+        data_edits : dict
+            The sources added to its ``subtracted_sources``.
 
         Raises
         ------
@@ -1724,6 +1743,12 @@ class KLIPReducer(Reducer):
         -------
         n : int
             Number of sources added.
+        data : Dataset
+            Its frames with the sources added, a float32 copy (:meth:`_edit_frames`).
+        injected_kept : float
+            The fraction of the sources' flux that reached the frames, when a source had a contrast.
+        data_edits : dict
+            The sources added to its ``injected_sources``.
 
         Raises
         ------
@@ -1772,6 +1797,12 @@ class KLIPReducer(Reducer):
             Number of sources applied, those with a contrast other than 0.
         fraction : float
             Fraction of their flux that moved (:func:`_flux_taken`).
+        data : Dataset
+            A copy with the edited frames, when a source has a contrast.
+        _peak : None
+            The cube's level, measured again when next asked for (:meth:`cube_peak`).
+        _inj_cache, _fm_cache, _crops, _reflib_cache : dict
+            Started afresh, since they were worked out from the old frames.
 
         Raises
         ------
@@ -1870,6 +1901,13 @@ class KLIPReducer(Reducer):
             counted by ``nkeep_sdi``, as ``{"n_frames": frames the groups hold, "cap": maximum count,
             "lenders": the groups' identifiers}``.  The frames arrive with each request
             (``ReductionRequest.siblings``), so this only declares the pool.
+
+        Returns
+        -------
+        _reflib_spec : dict
+            The library's settings, which :meth:`_reflib` builds each library from.
+        _reflib_cache : dict
+            Emptied.
 
         Raises
         ------
@@ -2009,6 +2047,8 @@ class KLIPReducer(Reducer):
             The selection.
         library : ndarray
             The basis rows.
+        _reflib_cache : dict
+            The selection kept by the frames, the zone and the measure, for the next call.
 
         Raises
         ------
@@ -2148,6 +2188,8 @@ class KLIPReducer(Reducer):
         -------
         ref : ndarray or None
             The frames in float32, or None, which falls back to ADI.
+        meta : dict
+            Given ``rdi_note`` when the cube is missing or does not fit.
 
         Notes
         -----
@@ -2186,6 +2228,10 @@ class KLIPReducer(Reducer):
         -------
         changed : bool
             Whether a model changed its normalization.
+        model, fallback : InjectionModel
+            Normalized in the aperture, those not already.
+        _inj_cache, _fm_cache, _crops : dict
+            Started afresh when a model changed.
         """
         mode = str(mode or "exact").lower()
         changed = False
@@ -3762,6 +3808,8 @@ class PartitionedReducer(Reducer):
         -------
         factors : dict or None
             The factor of each partition, or None for a flat spectrum.
+        injection_scale, injection_spectrum_info : dict or None
+            Each partition's factor, and the spectrum's record for :meth:`describe`, None for a flat spectrum.
 
         Raises
         ------
@@ -3924,6 +3972,12 @@ class PartitionedReducer(Reducer):
         -------
         n : int
             Number of sources applied per partition.
+        reducers : dict
+            Each partition's frames edited (``method``).
+        subtracted_kept, injected_kept : dict
+            Each partition's measured flux fraction, in the one ``attr`` names.
+        data_edits : dict
+            The sources added under ``key``.
 
         Raises
         ------
@@ -3963,6 +4017,8 @@ class PartitionedReducer(Reducer):
         kind : {"processes", "threads", "serial"}
             The pool in use.  "processes" runs :meth:`n_procs` forked workers, and "threads" is the
             fallback or the request.
+        _pool_logged : bool
+            True once the pool's kind is logged, at the first call.
         """
         kind = self._pool_kind_now()
         if not self._pool_logged:
@@ -4006,6 +4062,10 @@ class PartitionedReducer(Reducer):
         -------
         kind : {"processes", "threads"}
             "processes", or "threads" when they cannot start or are not asked for.
+        _procs : ProcessPool or None
+            The worker processes, started when asked for and able to.
+        _threads_fallback : bool
+            True once they have failed to start, after which threads serve.
         """
         if self._procs is not None:
             return "processes"
@@ -4219,6 +4279,8 @@ class PartitionedReducer(Reducer):
         -------
         results : list
             Each job's result, in order.
+        _pool : concurrent.futures.ThreadPoolExecutor or None
+            The thread pool, made at its first jobs.
         """
         if self.max_workers > 1 and (len(jobs) > 1 or self._procs is not None):
             if self.pool_kind != "threads" and self._procs is None:
@@ -4239,6 +4301,11 @@ class PartitionedReducer(Reducer):
 
     def close(self):
         """Shut down the worker processes and the thread pool.
+
+        Returns
+        -------
+        _procs, _pool : None
+            The worker processes closed and the thread pool shut down.
         """
         if self._procs is not None:
             self._procs.close()
@@ -4298,6 +4365,8 @@ class PartitionedReducer(Reducer):
             The prepared frames for the requests, or None.
         shared : SharedArrays or None
             The shared-memory block to release afterward, or None.
+        _no_shared_memory : bool
+            True once shared memory has failed, after which the frames go with the jobs.
         """
         lenders = self.sdi_lender_ids(sel)
         if lenders is None or int(round(float(config.params.get("nkeep_sdi", 0) or 0))) <= 0:
@@ -4368,6 +4437,8 @@ class PartitionedReducer(Reducer):
         -------
         ev : EvalImages
             The combined images, the per-partition stack, the weights and each partition's notes.
+        _combine_said : bool
+            True once the log has said the combination fell back to one weight each.
         """
         sel = list(config.selected if selected is None else selected)
         kind = self.start_workers() if self.max_workers > 1 else "serial"

@@ -221,6 +221,11 @@ def add_crop(frame: np.ndarray, crop) -> None:
         The frame, changed in place.
     crop : tuple
         The ``(y0, y1, x0, x1, values)`` that :func:`stamp_crop` gives.
+
+    Returns
+    -------
+    frame : ndarray, shape (ny, nx)
+        Changed in place, the values added where the crop lies.
     """
     y0, y1, x0, x1, v = crop
     frame[y0:y1, x0:x1] += v
@@ -602,6 +607,12 @@ class TemplatePSF(InjectionModel):
         -------
         mode : str
             The aperture now in use.
+        _stamp, template_flux : ndarray and float
+            The template normalized in the aperture, and its sum there.
+        flux_unit : float
+            The star's flux in the aperture, else the template's sum there.
+        ee_aperture : str
+            The aperture now in use.
         """
         mode = _ee_mode(mode)
         if mode == "whole" or self._ee_r is None:
@@ -816,6 +827,8 @@ class AiryPSF(InjectionModel):
             The ``(x, y)`` stamp pixel of its center.
         flux_unit_j : float
             Core flux of the frame's star, in data units.
+        _cache : dict
+            The frame's stamp and star flux kept by its fit's parameters, for the next call, up to 4,096 fits.
         """
         if self._frame_params is None or not self._frame_ok[j]:
             return self._stamp, self._center, float(self.flux_unit)
@@ -1082,6 +1095,12 @@ class LibraryPSF(InjectionModel):
         Returns
         -------
         mode : str
+            The aperture now in use.
+        slices, _eew : ndarray and ndarray or None
+            The slices normalized in the aperture, and the exact aperture's pixel weights, None under ``whole``.
+        flux_unit : float
+            The star's flux in the aperture.
+        ee_aperture : str
             The aperture now in use.
         """
         mode = _ee_mode(mode)
@@ -1484,6 +1503,11 @@ def inject_frames(out: np.ndarray, cube: np.ndarray, angles: np.ndarray, sources
         Number of threads.
     interp : {"linear", "cubic", "quintic"}, default "linear"
         How each stamp goes to its sub-pixel position (:func:`interp_order`).
+
+    Returns
+    -------
+    out : ndarray, shape (n, ny, nx)
+        Changed in place, each listed frame set to the cube's with the sources added.
     """
     from .klip import frame_blocks, run_blocks
     prepared = _prepare(sources, model, fallback, pxscale, interp)

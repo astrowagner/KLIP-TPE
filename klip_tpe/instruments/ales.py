@@ -631,6 +631,8 @@ def load_ales(products_dir: str, target: str = "TARGET", ref: Optional[str] = No
         FWHM of each group, in pixels.
     table : list of dict
         The group table (:func:`load_groups`).
+    cache : directory
+        Each group's cube and each reference group's mean not cached yet, saved as ``.npy``, when given.
     """
     paths = product_paths(products_dir, target)
     w = np.asarray(_fits(paths["waves"], memmap=False)[0], float).ravel()
@@ -1166,6 +1168,8 @@ class GroupCountGuard:
         -------
         x : ndarray
             The projected draw, a copy when changed.
+        last_restored : int
+            Number of groups this call switched back on, 0 when the draw was within the bound.
         """
         self.last_restored = 0
         if getattr(space, "selection", None) != "binary" or not space.partitions:

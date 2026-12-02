@@ -742,7 +742,7 @@ def write_fits(path: str, data: np.ndarray, header: Optional[Dict[str, Any]] = N
     Returns
     -------
     path : str
-        The path given, also without astropy.
+        The path given, where the FITS file is written, also without astropy.
     """
     try:
         from astropy.io import fits
@@ -860,6 +860,8 @@ def write_params_table(path: str, rows: Sequence[Dict[str, Any]]) -> str:
     -------
     text : str
         The text written.
+    path : file
+        The text, written.
     """
     def g(v, w):
         return f"{_fmt(v, '{:.6g}'):>{w}}"
@@ -977,6 +979,8 @@ def write_contrast_curve(path: str, curves: Sequence[Optional[Dict[str, Any]]], 
     curve : dict of str to ndarray
         The joined ``r_as`` and ``curve``, ``sample_r`` and ``sample_c``, and ``fm_r`` and ``fm_c``
         where a KLIP-FM section was written.
+    path : file
+        The curve's text, written.
     """
     nann = len(curves)
     trim = 0.0 if legacy else seam_trim(fwhm, pxscale)
@@ -1157,6 +1161,8 @@ def write_setup_file(path: str, phase: str, annulus: int, step: int, params: Dic
     -------
     text : str
         The text written, empty on a failure.
+    path : file
+        The text, written unless it failed.
     """
     try:
         L = [f"# KLIP-TPE step setup -- {_dt.datetime.now().isoformat(timespec='seconds')}  (klip_tpe {__version__})",
