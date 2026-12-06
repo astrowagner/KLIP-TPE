@@ -1174,6 +1174,47 @@ def _card_worker_main(reducers, inq, out, ppid: Optional[int] = None, index: int
             _post(out, ("card", job_id, RuntimeError(f"card result not picklable: {exc!r}"), dt, index))
 
 
+def _note_job(res, on: str, seconds: float, cost: Optional[float] = None, work_s: Optional[float] = None,
+              card: Optional[int] = None) -> None:
+    """Note in a job's result where it ran and its seconds, for its trial's record (``meta.job``).
+
+    A card's cost model can then be fitted trial by trial, from each trial's seconds and estimated cost on each
+    side (a user's note of 2026-12-05).
+
+    Parameters
+    ----------
+    res : object
+        The job's result, noted when it has a dict ``meta``, as :class:`klip_tpe.reducer.ReductionResult` does.
+    on : {"cpu", "card"}
+        Where the job ran.
+    seconds : float
+        Its seconds as the pool counts them toward its busy time, from its sending to its result on the CPU
+        workers and as the card worker timed it on a card.
+    cost : float or None, default None
+        Its estimated cost (``ReductionRequest.cost``), None without one.
+    work_s : float or None, default None
+        The seconds a CPU worker timed reducing it.
+    card : int or None, default None
+        The card, counted from 0, for a card's job.
+
+    Returns
+    -------
+    res : object
+        Its ``meta`` given ``job``, ``{"on", "s"}`` with ``cost``, ``work_s`` and ``card`` where given.
+    """
+    meta = getattr(res, "meta", None)
+    if not isinstance(meta, dict):
+        return
+    job: Dict[str, Any] = {"on": str(on), "s": round(float(seconds), 4)}
+    if cost is not None:
+        job["cost"] = float(cost)
+    if work_s is not None:
+        job["work_s"] = round(float(work_s), 4)
+    if card is not None:
+        job["card"] = int(card)
+    meta["job"] = job
+
+
 class _Card:
     """One card of a :class:`ProcessPool`: its workers, its queue and its counts.
 
@@ -1799,6 +1840,7 @@ class ProcessPool:
                 c.cost_busy += float(dt)
                 c.cost_jobs += 1
         if not f.done():
+            _note_job(res, "card", dt, getattr(sent[1], "cost", None), card=c.index)
             f.set_result(res)
 
     def memory(self) -> Optional[dict]:
@@ -2112,6 +2154,7 @@ class ProcessPool:
                 self._threads_running -= self._threads.pop(jid, 0)
                 t_sent = self._sent.pop(jid, None)
                 cost = self._cost_out.pop(jid, None)
+                dt = None
                 if t_sent is not None:
                     dt = time.perf_counter() - t_sent
                     self.cpu_busy += dt
@@ -2125,6 +2168,8 @@ class ProcessPool:
                 if isinstance(res, BaseException):
                     f.set_exception(res)
                 else:
+                    if dt is not None:
+                        _note_job(res, "cpu", dt, cost, work_s=item[2] if len(item) > 2 else None)
                     f.set_result(res)
         except Exception:
             pass

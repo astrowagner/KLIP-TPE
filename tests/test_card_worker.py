@@ -686,6 +686,13 @@ def test_whole_trials_go_to_one_place_and_change_no_score(tmp_path, cpu_only):
         if where == 0:
             on += 1
             inj += len(draws) * len(r["meta"]["selected"])
+        # the trial's jobs where they ran, its clean ones apart (a user's note of 2026-12-05)
+        lane = "card" if where == 0 else "cpu"
+        job, clean = r["meta"]["job"], r["meta"]["job_clean"]
+        assert list(job) == [lane] and job[lane]["jobs"] == len(draws) * len(r["meta"]["selected"]), job
+        assert list(clean) == [lane] and clean[lane]["jobs"] == len(r["meta"]["selected"]), clean
+        assert job[lane]["s"] > 0 and ("work_s" in job[lane]) == (lane == "cpu")
+        assert "cost" not in job[lane], "the synthetic reducer gives no estimate"
     assert 0 < on < len(recs)
     card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
     assert card["place"] == "whole" and card["jobs"] == card["marked"] and card["refused"] == {}
@@ -693,6 +700,22 @@ def test_whole_trials_go_to_one_place_and_change_no_score(tmp_path, cpu_only):
     assert any("2 workers on stand-in card (driver 0.0), 50 % of the search's trials, each wholly" in ln
                for ln in logs), logs
     assert json.load(open(os.path.join(run_dir, "checkpoint.json")))["card_place"] == "whole"
+
+
+@pytest.mark.slow
+def test_each_record_gives_its_jobs_where_they_ran(cpu_only):
+    """A record of a run on worker processes gives its injected reduction's jobs on the CPU workers, their
+    seconds as the pool counts them and the seconds the workers timed reducing (``meta.job``), and its clean
+    reduction's apart (``meta.job_clean``), so a card's cost model can be fitted trial by trial (a user's note
+    of 2026-12-05).  The jobs' estimated cost joins them where the reducer gives one, as the next test's does."""
+    recs = cpu_only[0]
+    assert recs
+    for r in recs:
+        n_part = len(r["meta"]["selected"])
+        job = r["meta"]["job"]["cpu"]
+        assert list(r["meta"]["job"]) == ["cpu"] and job["jobs"] == int(r["meta"].get("draw_n") or 1) * n_part
+        assert job["s"] > 0 and 0 < job["work_s"] <= job["s"] + 1e-4 * job["jobs"], job
+        assert r["meta"]["job_clean"]["cpu"]["jobs"] == n_part
 
 
 @pytest.mark.slow
@@ -716,3 +739,5 @@ def test_the_automatic_share_of_whole_trials_weighs_the_jobs_by_their_cost(tmp_p
         shares = r["meta"].get("card_shares")
         assert shares, r["meta"]
         assert r["meta"]["trial_card"] == (0 if card_trial_pick(f"a1_e{r['index'] + 1}", shares) == 0 else -1)
+        lane = "card" if r["meta"]["trial_card"] == 0 else "cpu"
+        assert r["meta"]["job"][lane]["cost"] >= r["meta"]["job"][lane]["jobs"] * 1.0 > 0, r["meta"]["job"]

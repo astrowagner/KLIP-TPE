@@ -1194,6 +1194,66 @@ def _crop_notes(meta: Optional[Dict[str, Any]], clean: Optional[Dict[str, Any]] 
     return out
 
 
+def _job_seconds(meta: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """Return an evaluation's reduction jobs by where they ran, from the pool's notes in the images' notes.
+
+    Each job's note comes from :func:`klip_tpe.parallel._note_job`.
+
+    Parameters
+    ----------
+    meta : dict or None
+        The images' notes (:attr:`klip_tpe.reducer.EvalImages.meta`), each partition's under its id, or one
+        reducer's own.
+
+    Returns
+    -------
+    jobs : dict of str to dict
+        Under ``cpu``, ``card`` (the first card) and ``card1``, ``card2`` and so on, the ``jobs`` that ran there,
+        their seconds ``s`` as the pool counts them, their estimated ``cost`` where every one has one, and on the
+        CPU workers the seconds they timed reducing (``work_s``).  Empty without worker processes.
+    """
+    if not isinstance(meta, dict):
+        return {}
+    parts = [meta] if isinstance(meta.get("job"), dict) else [m for m in meta.values() if isinstance(m, dict)]
+    out: Dict[str, Dict[str, float]] = {}
+    for m in parts:
+        j = m.get("job")
+        if not isinstance(j, dict) or j.get("s") is None:
+            continue
+        k = int(j.get("card") or 0)
+        lane = "cpu" if j.get("on") != "card" else ("card" if k == 0 else f"card{k}")
+        _job_add(out, lane, j)
+    return out
+
+
+def _job_add(out: Dict[str, Dict[str, float]], lane: str, j: Dict[str, Any]) -> None:
+    """Add one job, or a sum of jobs, to the jobs of an evaluation under where they ran.
+
+    Parameters
+    ----------
+    out : dict of str to dict
+        The jobs by where they ran, as :func:`_job_seconds` gives them.
+    lane : str
+        Where they ran, such as ``"cpu"`` or ``"card"``.
+    j : dict
+        The job's ``s`` and, where it has them, ``cost`` and ``work_s``, or a sum's with its ``jobs``.
+
+    Returns
+    -------
+    out : dict of str to dict
+        Its entry under ``lane`` grown by the job, its ``cost`` dropped once a job lacks one.
+    """
+    d = out.setdefault(lane, {"jobs": 0, "s": 0.0})
+    first = d["jobs"] == 0
+    d["jobs"] += int(j.get("jobs", 1))
+    d["s"] = round(d["s"] + float(j["s"]), 4)
+    for key, nd in (("cost", 6), ("work_s", 4)):
+        if j.get(key) is not None and (first or key in d):
+            d[key] = round(d.get(key, 0.0) + float(j[key]), nd)
+        else:
+            d.pop(key, None)
+
+
 def _whys(counts: "collections.Counter", top: int = 3) -> str:
     """The commonest reasons of a count of failed draws, for a log line."""
     items = counts.most_common()
@@ -4465,7 +4525,8 @@ class Runner:
         objective's reason for a NaN score.  The partitions the cards reduced go into ``meta['card']``, and on
         several cards each one's card into ``meta['card_index']``.  The frame crop of each partition, and why
         one kept the full frames, go into ``meta['frame_crop']`` and ``meta['frame_crop_note']``
-        (:func:`_crop_notes`).
+        (:func:`_crop_notes`).  The injected reduction's jobs by where they ran go into ``meta['job']``, and the
+        clean reduction's into ``meta['job_clean']`` (:func:`_job_seconds`).
 
         Parameters
         ----------
@@ -4530,6 +4591,11 @@ class Runner:
             if any(which.values()):
                 meta["card_index"] = which
         meta.update(_crop_notes(getattr(inj, "meta", None), getattr(clean, "meta", None)))
+        # each side's seconds and cost, for a card's cost model fitted trial by trial (a user's note of 2026-12-05)
+        for key, imgs in (("job", inj), ("job_clean", clean)):
+            jobs = _job_seconds(getattr(imgs, "meta", None))
+            if jobs:
+                meta[key] = jobs
         rec = EvalRecord(
             annulus=self.ia, index=-1, phase=phase, x=[float(v) for v in cfg.x], config=cfg.to_dict(),
             sources=[s.as_tuple() for s in sources],
@@ -4898,8 +4964,9 @@ class Runner:
                        reduce: Optional[float] = None) -> EvalRecord:
         """Average the draws' scores onto the last draw's record.
 
-        Every draw's injections, raw score and card partitions go into the record's ``draw_*`` entries, and
-        each draw's reasons for the full frames into its ``frame_crop_note``.
+        Every draw's injections, raw score and card partitions go into the record's ``draw_*`` entries, each
+        draw's reasons for the full frames into its ``frame_crop_note``, and every draw's jobs into its ``job``,
+        the shared clean reduction's staying in ``job_clean``.
 
         Parameters
         ----------
@@ -4943,6 +5010,16 @@ class Runner:
         if notes:
             meta["frame_crop_note"] = ({k: v for n in notes for k, v in n.items()}
                                        if all(isinstance(n, dict) for n in notes) else notes[-1])
+        # every draw's jobs, and the clean reduction's once, since the draws share it (_job_seconds)
+        if any(r.meta.get("job") for r in recs):
+            total: Dict[str, Dict[str, float]] = {}
+            for r in recs:
+                for lane, d in (r.meta.get("job") or {}).items():
+                    _job_add(total, lane, d)
+            meta["job"] = total
+        shared = next((r.meta["job_clean"] for r in reversed(recs) if r.meta.get("job_clean")), None)
+        if shared is not None:
+            meta["job_clean"] = shared
         # the last draw's reason is not the trial's: the trial fails only when every draw does
         meta.pop("why", None)
         if meta["draw_failed"]:

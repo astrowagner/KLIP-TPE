@@ -911,7 +911,13 @@ fails the evaluation with the message to resume.  Under the one result queue the
 before 2026-11-29, the run could wait on the broken message for good.  `final_results.json` and `bench_summary.txt` give the cards' jobs and
 the fraction of the time their workers were busy, from which to set the next run's share.  Each
 record in `results.jsonl` lists the nights the cards reduced (`meta.card`, and `meta.draw_card`
-draw by draw, with `meta.card_index` and `meta.draw_card_index` on several cards).  After each
+draw by draw, with `meta.card_index` and `meta.draw_card_index` on several cards).  On worker
+processes it also gives the trial's reduction jobs by where they ran (`meta.job`, under `cpu`,
+`card` and `card1` for a second card): their number, their seconds as the pool counts them toward
+the busy fractions, their estimated cost where the reducer gives one, and on the CPU workers the
+seconds the workers timed reducing (`work_s`).  Its clean reduction's jobs go apart, into
+`meta.job_clean`.  A card's cost model can be fitted from them trial by trial (a user's note of
+2026-12-05).  After each
 annulus' search the log says how many of its jobs were marked for the cards, how many the cards
 reduced, how many their reducer turned away and why, such as `extras` or `KLIP-FM`
 (`GPUKLIPReducer.refusal`), how busy each card's workers were over that search (the time since

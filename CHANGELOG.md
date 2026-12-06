@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-06 (each record gives its trial's jobs where they ran)
+
+- **Each record in `results.jsonl` gives its trial's reduction jobs by where they ran** (`meta.job`, under `cpu`,
+  `card` and `card1` and so on, and `meta.job_clean` for its clean reduction's), on worker processes: their
+  number, their seconds as the pool counts them toward the busy fractions, their estimated cost where the reducer
+  gives one, and the seconds the CPU workers timed reducing (`work_s`).  A card's speed against the cost estimate
+  changes with the bin, its rate ranging 40 to 163 within one annulus of NOMIC's Procyon 7, and a cost model of the
+  card's own needs each trial's seconds on each side, which the records did not give (a user's note of
+  2026-12-05).  The pool notes each job in its result (`parallel._note_job`), and the runner sums them
+  (`runner._job_seconds`), every draw's and the shared clean reduction's once.
+- Docs: RUNNING.md.  Tests: `tests/test_trial_jobs.py`, `tests/test_card_worker.py`, and `tests/test_concurrency.py`,
+  whose runs on one process and on many compare their records without the jobs' timings.
+
 ## Unreleased — 2026-12-06 (the automatic share goes on from a share as set)
 
 - **A resume that turns `--gpu-share auto` on in a run at a number goes on from that number**
