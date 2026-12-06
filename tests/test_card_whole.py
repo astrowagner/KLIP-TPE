@@ -490,3 +490,96 @@ def test_a_card_kept_busy_beside_idle_cpu_workers_gives_them_trials(tmp_path):
     e = stretch(three, two)
     assert e["cpu"]["load"] == 0.95 and not e["cpu"]["carried"] and not e["cards"][0]["stepped"]
     assert e["shares"][0] > 19.5
+
+
+def test_auto_after_a_share_as_set_goes_on_from_that_share(tmp_path):
+    """A resume at a share as set left the automatic share of the run's last re-balance in the checkpoint, and a
+    later ``--gpu-share auto`` went back to it, 64.1 % on a NOMIC run kept at 20 % (a user's note of 2026-12-05).
+    The checkpoint keeps the share in use and whether it is automatic, and the automatic share goes on from a
+    share as set within its bounds.  A checkpoint saved before then holds no kind, and ``card.json`` gives the
+    number the command line turned ``auto`` on from."""
+    from klip_tpe.runner import _shares_within
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_factory, pr.card_place = (lambda r: object()), "whole"
+    d = str(tmp_path / "run")
+
+    def resumed(st):
+        logs = []
+        q = _runner(pr, space, obj, samp, cfg, d, logs)
+        q._apply_checkpoint(st, same_frames=False)
+        q._resumed = True
+        q._card_place_sync()
+        return q, logs
+
+    # at a fixed 20 %, the state still holding the last automatic share
+    pr.card_share, pr.card_adapt_every = 20.0, 0
+    r = _runner(pr, space, obj, samp, cfg, d)
+    r.ia, r.history, r._card_shares = 0, None, [64.1]
+    st = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    assert st["card_shares"] == [20.0] and st["card_shares_auto"] is False
+    q, logs = resumed(st)
+    assert q._card_shares_now() is None and pr.card_shares_run is None, "a share as set stays as set"
+    # the resume that turns auto on goes on from 20 %
+    pr.card_share, pr.card_adapt_every = 50.0, 25
+    q, logs = resumed(st)
+    assert pr.card_shares_run == [20.0] and list(pr._card_spec().shares) == [20.0]
+    assert q._card_shares_now() == [20.0]
+    assert any("share auto of the trials" in ln and "at 20 %, from the share as set the run has been at, re-balanced"
+               in ln for ln in logs), logs
+    st2 = json.loads(q._serialize_checkpoint(q._checkpoint_snapshot(False)))
+    assert st2["card_shares"] == [20.0] and st2["card_shares_auto"] is True
+    q2, logs2 = resumed(st2)
+    assert q2._card_shares_now() == [20.0] and any("at 20 %, the automatic share where the run left it" in ln
+                                                    for ln in logs2), logs2
+    # a checkpoint saved before 2026-12-06: the stale automatic share, unless card.json gives the number
+    old = {k: v for k, v in st.items() if k != "card_shares_auto"}
+    old["card_shares"] = [64.1]
+    q3, logs3 = resumed(old)
+    assert q3._card_shares_now() == [64.1], "no record of the share as set"
+    pr.card_shares_fixed_before = [20.0]
+    q4, logs4 = resumed(old)
+    assert pr.card_shares_run == [20.0] and q4._card_shares_now() == [20.0]
+    assert any("at 20 %, from the share as set the run has been at (card.json)" in ln for ln in logs4), logs4
+    pr.card_shares_fixed_before = None
+    # within the automatic share's bounds, and nothing kept without a card
+    pr.card_share, pr.card_adapt_every = 0.5, 0
+    low = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    assert low["card_shares"] == [0.5] and low["card_shares_auto"] is False
+    pr.card_share, pr.card_adapt_every = 50.0, 25
+    assert resumed(low)[0]._card_shares_now() == [2.0], "the floor, so the card's speed is measured"
+    assert _shares_within([60.0, 60.0]) == [47.5, 47.5] and _shares_within([30.0, 120.0]) == [21.9, 73.1]
+    pr.card_share, pr.card_adapt_every = 0.0, 0
+    none = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    assert "card_shares" not in none and "card_shares_auto" not in none, "no card, no share to go on from"
+
+
+def test_turning_auto_on_in_a_run_at_a_number_gives_that_number(tmp_path, monkeypatch):
+    """``card.json`` holds a run's share as set, so a command line that turns ``auto`` on passes it to the
+    reducer (``card_shares_fixed_before``) for the automatic share to go on from, once."""
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 50.0 if place == "whole" else 12.0)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "card.json").write_text(json.dumps({"gpu_share": 20.0, "gpu_workers": 1, "rule": "trial",
+                                               "place": "whole", "history": []}))
+
+    def settle(extra=()):
+        base = ["resume", "--root", str(tmp_path), "--run-dir", str(run)] + list(extra)
+        a = cli._build_parser().parse_args(base)
+        a._argv = base
+        cli._card_for_run(a)
+        return a
+
+    red, *_ = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    a = settle()
+    assert (a.gpu_share, a.gpu_adapt, a.gpu_share_before) == (20.0, 0, None), "the number kept"
+    a = settle(["--gpu-share", "auto"])
+    assert (a.gpu_share, a.gpu_adapt, a.gpu_share_before) == (50.0, 25, 20.0)
+    cli._set_card(pr, a)
+    assert pr.card_shares_fixed_before == [20.0] and pr.card_share == 50.0
+    a = settle()
+    assert a.gpu_share_before is None, "card.json says auto from then on"
+    cli._set_card(pr, a)
+    assert pr.card_shares_fixed_before is None

@@ -3595,6 +3595,9 @@ class PartitionedReducer(Reducer):
     #: the automatic share where a resumed run left it, one a card, which the runner sets for the pool's
     #: lines on the cards and its share of a job that carries none, None for the share as set
     card_shares_run: Optional[List[float]] = None
+    #: the share as set a run was at before this command line turned the automatic share on, one a card
+    #: (``card.json``), which the automatic share goes on from, None otherwise
+    card_shares_fixed_before: Optional[List[float]] = None
     #: the card, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it (set in the card workers
     #: alone), None for the environment's, one card
     card_device: Any = None

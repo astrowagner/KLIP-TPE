@@ -1254,15 +1254,18 @@ def _card_for_run(a, record: bool = True) -> None:
     card, stays as set.  The shares, their rule and the placement decide which reductions the cards make,
     and a card's images differ from the CPU's at about 1e-5 of the noise, so a run keeps them, and its
     cards, across resumes, however they are typed.  A command line that changes one writes the new values
-    there with the time.
+    there with the time.  One that turns ``auto`` on in a run at a number gives that number as
+    ``gpu_share_before``, which the automatic share goes on from
+    (:meth:`klip_tpe.runner.Runner._card_shares_resumed`).
 
     Parameters
     ----------
     a : argparse.Namespace
         The parsed command line, changed in place: ``gpu_share`` (where each card starts, a number or one
         per card), ``gpu_adapt`` (trials between re-balances, 0 for a fixed share), ``gpu_workers``,
-        ``gpu_device`` (one card or a list), ``gpu_rule``, ``gpu_place`` and ``gpu_moved``, whether this
-        command line names the cards.
+        ``gpu_device`` (one card or a list), ``gpu_rule``, ``gpu_place``, ``gpu_moved``, whether this
+        command line names the cards, and ``gpu_share_before``, the run's number when this command line
+        turns ``auto`` on, else None.
     record : bool, default True
         Whether a change is written to ``card.json``.
 
@@ -1355,6 +1358,11 @@ def _card_for_run(a, record: bool = True) -> None:
     rule = "trial" if was is None or "gpu_share" in given else was["rule"]
     a.gpu_share, a.gpu_adapt, a.gpu_workers, a.gpu_device, a.gpu_rule, a.gpu_place, a.gpu_moved = (
         share, every if auto else 0, workers, device, rule, place, moved)
+    # a run at a number whose command line turns auto on goes on from that number, which a checkpoint saved
+    # before 2026-12-06 does not hold: it kept the share of the run's last re-balance (a user's note of 2026-12-05)
+    before = was["gpu_share"] if auto and was is not None and "gpu_share" in given else "auto"
+    a.gpu_share_before = (None if before == "auto" or (max(before) if isinstance(before, list) else float(before)) <= 0
+                          else before)
     now = {"gpu_share": "auto" if auto else share, "gpu_workers": workers, "gpu_device": device, "rule": rule,
            "adapt_every": every if auto else None, "place": place}
 
@@ -1487,8 +1495,8 @@ def _set_card(red, a) -> None:
     Returns
     -------
     red : Reducer
-        Its ``card_share``, ``card_workers``, ``card_rule``, ``card_place``, ``card_adapt_every``, ``card_device``
-        and ``card_on_ready`` set, when it takes cards.
+        Its ``card_share``, ``card_workers``, ``card_rule``, ``card_place``, ``card_adapt_every``, ``card_device``,
+        ``card_shares_fixed_before`` and ``card_on_ready`` set, when it takes cards.
     """
     if not hasattr(red, "card_share"):
         return
@@ -1505,6 +1513,10 @@ def _set_card(red, a) -> None:
     dev = getattr(a, "gpu_device", None)
     red.card_device = None if dev is None or not settled else ([str(v) for v in dev] if isinstance(dev, (list, tuple))
                                                              else str(dev))
+    before = getattr(a, "gpu_share_before", None) if settled else None
+    n_cards = len(dev) if isinstance(dev, (list, tuple)) else 1
+    red.card_shares_fixed_before = (None if not before else [float(v) for v in before]
+                                    if isinstance(before, (list, tuple)) else [float(before)] * n_cards)
     run_dir = getattr(a, "run_dir", None)
     on = max(red.card_share) if isinstance(red.card_share, list) else red.card_share
     if on > 0 and run_dir and os.path.exists(os.path.join(run_dir, _CARD_FILE)):

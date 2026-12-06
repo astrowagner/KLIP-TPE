@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-06 (the automatic share goes on from a share as set)
+
+- **A resume that turns `--gpu-share auto` on in a run at a number goes on from that number**
+  (`Runner._card_shares_resumed`, `_card_shares_saved`).  A resume at a number left the automatic share of the
+  run's last re-balance in the checkpoint, which went on saving it, so `auto` went back to it: 64.1 % on NOMIC's
+  joint Procyon run, kept at 20 % after its card held the search up (a user's note of 2026-12-05).  The checkpoint
+  now keeps the share in use and whether it is automatic (`card_shares`, `card_shares_auto`), and the automatic
+  share goes on from a number within its bounds, 2 % a card at least and 95 % for the cards together at most.  A
+  checkpoint saved before then holds no kind, so a command line that turns `auto` on passes the number in
+  `card.json` to the reducer (`card_shares_fixed_before`).  The log line says what the share it starts from was,
+  `at 20 %, from the share as set the run has been at` or `at 64.1 %, the automatic share where the run left it`.
+- Docs: RUNNING.md.  Tests: `tests/test_card_whole.py`.
+
 ## Unreleased — 2026-12-02 (the docstrings name the state each function changes)
 
 - **Each function in the modules brought up to the documentation rule names the state it changes**, in a Returns or

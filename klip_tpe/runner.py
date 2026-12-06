@@ -1100,6 +1100,27 @@ def _shares_text(shares: Optional[Sequence[float]]) -> str:
     return " / ".join(f"{float(v):g}" for v in shares) + " %"
 
 
+def _shares_within(shares: Sequence[float]) -> List[float]:
+    """Return the cards' shares within the automatic share's bounds, for an automatic share that starts from them.
+
+    Parameters
+    ----------
+    shares : sequence of float
+        One share a card, in percent, such as the share as set a run has been at.
+
+    Returns
+    -------
+    shares : list of float
+        Each at least :data:`~klip_tpe.parallel.CARD_SHARE_FLOOR`, so the card's speed is measured, and at most
+        100, and all together at most :data:`~klip_tpe.parallel.CARD_SHARE_CAP`, as the re-balances keep them.
+    """
+    from .parallel import CARD_SHARE_CAP, CARD_SHARE_FLOOR
+    out = [min(max(float(v), CARD_SHARE_FLOOR), 100.0) for v in shares]
+    if sum(out) > CARD_SHARE_CAP:
+        out = [round(v * CARD_SHARE_CAP / sum(out), 1) for v in out]
+    return out
+
+
 def _json_default(o):
     if isinstance(o, (np.floating,)):
         return None if not np.isfinite(o) else float(o)
@@ -1635,6 +1656,7 @@ class Runner:
         self._main_acc: Optional[Dict[str, Any]] = None
         self._main_acc_lock = threading.Lock()                  # the reduction threads add their scoring to it
         self._card_shares: Optional[List[float]] = None     # the automatic share, one a card
+        self._card_shares_auto = True                       # False for a checkpoint's share as set
         self._card_trial_shares: Dict[str, List[float]] = {}   # trial tag -> the shares it went out with
         self._card_trial_card: Dict[str, int] = {}          # trial tag -> its card under whole trials, -1 the CPU
         self._card_place_ckpt: Optional[str] = None         # the placement the checkpoint recorded
@@ -2302,40 +2324,115 @@ class Runner:
         """Return each card's share for the trials dispatched now, under the automatic share.
 
         It starts at the reducer's ``card_share`` (:meth:`~klip_tpe.reducer.PartitionedReducer.card_shares_start`)
-        and changes at the re-balances (:meth:`_card_adapt`), and a resume takes it from the checkpoint,
-        unless the placement changed (:meth:`_card_place`), when it starts again.
+        and changes at the re-balances (:meth:`_card_adapt`).  A resume goes on from the share the run left, the
+        automatic share or the share as set it has been at (:meth:`_card_shares_resumed`), unless the number of
+        cards or the placement changed (:meth:`_card_place`), when it starts again.  The log says which.
 
         Returns
         -------
         shares : list of float or None
             One share a card, in percent, None when the share stays as set, which the pool then holds.
+        _card_shares, _card_shares_auto : list of float and bool
+            The automatic share, set at the first call under it, and True.
+        _card_place_ckpt : str
+            The placement now, set at the first call, so a change from the checkpoint's is seen once.
         """
         if not self._card_adaptive():
             return None
         start = list(self.reducer.card_shares_start())
-        if self._card_shares is not None and len(self._card_shares) != len(start):
-            self.log(f"  card: the run's automatic share was for {len(self._card_shares)} card(s) and this "
-                     f"process has {len(start)}, so it starts again at {_shares_text(start)}")
-            self._card_shares = None
-        place = self._card_place()
-        was = str(self._card_place_ckpt) if self._card_place_ckpt in ("whole", "split") else "split"
-        if self._card_shares is not None and self._resumed and was != place:
-            what = {"whole": "the trials", "split": "the injected draws"}
-            self.log(f"  card: the run's automatic share was of {what[was]}, and now it is of {what[place]} "
-                     f"(--gpu-place {place}), so it starts again at {_shares_text(start)}")
-            self._card_shares = None
-        self._card_place_ckpt = place              # the change is seen once
         if not getattr(self, "_card_said", False):
+            shares, origin, note = self._card_shares_resumed(start)
             self._card_said = True
+            if note:
+                self.log(note)
             what = "of the trials, each wholly on a card or the CPU workers" if self._card_place() == "whole" \
                 else "of each trial's injected draws"
-            self.log(f"  card: share auto {what}, " + (f"at {_shares_text(self._card_shares)} where the run left it"
-                                                       if self._card_shares is not None else
-                                                       f"starting at {_shares_text(start)}")
-                     + f", re-balanced every {self._card_adaptive()} trials")
+            if shares is None:
+                at = f"starting at {_shares_text(start)}"
+            elif origin == "auto":
+                at = f"at {_shares_text(shares)}, the automatic share where the run left it"
+            else:
+                at = (f"at {_shares_text(shares)}, from the share as set the run has been at"
+                      + (" (card.json)" if origin == "card.json" else ""))
+            self.log(f"  card: share auto {what}, {at}, re-balanced every {self._card_adaptive()} trials")
+            self._card_shares, self._card_shares_auto = shares, True
+            self._card_place_ckpt = self._card_place()     # the change is seen once
         if self._card_shares is None:
             self._card_shares = start
         return list(self._card_shares)
+
+    def _card_shares_resumed(self, start: List[float]) -> Tuple[Optional[List[float]], str, Optional[str]]:
+        """Return the share the automatic share goes on from in this process, where it comes from, and why not.
+
+        It is the checkpoint's share (:attr:`_card_shares`), the automatic share where the run left it or, from
+        2026-12-06, the share as set it has been at (:meth:`_card_shares_saved`), which goes on within the
+        automatic share's bounds (:func:`_shares_within`).  A resume whose command line turns the automatic share
+        on in a run at a share as set goes on from that share, as ``card.json`` gives it (the reducer's
+        ``card_shares_fixed_before``).  A checkpoint saved before then kept the automatic share of the run's last
+        re-balance through the share as set, and ``auto`` went back to 64.1 % on a NOMIC run kept at 20 % (a
+        user's note of 2026-12-05).
+
+        Parameters
+        ----------
+        start : list of float
+            Each card's share as set (:meth:`~klip_tpe.reducer.PartitionedReducer.card_shares_start`).
+
+        Returns
+        -------
+        shares : list of float or None
+            One share a card, None to start at ``start``, for a new run, another number of cards or another
+            placement.
+        origin : {"auto", "fixed", "card.json", ""}
+            The automatic share the run left, the share as set the checkpoint holds, the one ``card.json`` gives,
+            or none.
+        note : str or None
+            Why the run's share starts again, for the log, None when it does not.
+        """
+        if getattr(self, "_card_said", False):
+            return (None if self._card_shares is None else [float(v) for v in self._card_shares]), "auto", None
+        shares, origin = self._card_shares, ("auto" if self._card_shares_auto else "fixed")
+        before = getattr(self.reducer, "card_shares_fixed_before", None)
+        if before and getattr(self, "_resumed", False):
+            shares, origin = [float(v) for v in before], "card.json"
+        if shares is None:
+            return None, "", None
+        kind = "automatic share" if origin == "auto" else "share as set"
+        if len(shares) != len(start):
+            return None, "", (f"  card: the run's {kind} was for {len(shares)} card(s) and this process has "
+                              f"{len(start)}, so it starts again at {_shares_text(start)}")
+        if self._card_place_moved():
+            was = str(self._card_place_saved) if self._card_place_saved in ("whole", "split") else "split"
+            place = self._card_place()
+            what = {"whole": "the trials", "split": "the injected draws"}
+            return None, "", (f"  card: the run's {kind} was of {what[was]}, and now it is of {what[place]} "
+                              f"(--gpu-place {place}), so it starts again at {_shares_text(start)}")
+        if origin != "auto":
+            shares = _shares_within(shares)
+        return [float(v) for v in shares], origin, None
+
+    def _card_shares_saved(self) -> Tuple[Optional[List[float]], bool]:
+        """Return the cards' share the checkpoint keeps, and whether it is the automatic share.
+
+        Under the automatic share it is the share where the re-balances left it.  Under a share as set it is
+        that share, from 2026-12-06, so a resume that turns the automatic share on goes on from the share the run
+        has been at (:meth:`_card_shares_resumed`).  The checkpoint kept the automatic share of the run's last
+        re-balance through a share as set before then (a user's note of 2026-12-05).
+
+        Returns
+        -------
+        shares : list of float or None
+            One share a card, None without a card.
+        auto : bool
+            Whether it is the automatic share.
+        """
+        if self._card_adaptive():
+            return (None if self._card_shares is None else [float(v) for v in self._card_shares]), True
+        f = getattr(self.reducer, "card_shares_start", None) if isinstance(self.reducer, PartitionedReducer) else None
+        try:
+            fixed = [float(v) for v in f()] if callable(f) else []
+        except ValueError:
+            fixed = []
+        return (fixed if fixed and max(fixed) > 0 else None), False
 
     def _card_place(self) -> str:
         """Return where the cards' shares send the search's trials, ``"whole"`` or ``"split"``.
@@ -2390,14 +2487,16 @@ class Runner:
         card_place_run : str
             Set on the reducer, the run's placement (:meth:`_card_place`).
         card_shares_run : list of float or None
-            Set on the reducer, the automatic share the run left, None for the share as set.
+            Set on the reducer, the share the run's automatic share goes on from, None for the share as set.
         """
         if isinstance(self.reducer, PartitionedReducer):
             self.reducer.card_place_run = self._card_place()
             self.reducer.card_shares_run = self._card_shares_kept()
 
     def _card_shares_kept(self) -> Optional[List[float]]:
-        """Return the automatic share a resumed run left, which its trials go out with from the start.
+        """Return the share a resumed run's automatic share goes on from, which its trials go out with from the start.
+
+        It is the automatic share the run left, or the share as set it has been at (:meth:`_card_shares_resumed`).
 
         Returns
         -------
@@ -2405,15 +2504,13 @@ class Runner:
             One share a card, None without the automatic share, for a new run, or when the share starts
             again, for another number of cards or another placement (:meth:`_card_shares_now`).
         """
-        if not self._card_adaptive() or self._card_shares is None:
+        if not self._card_adaptive():
             return None
         try:
             start = self.reducer.card_shares_start()
         except ValueError:
             return None
-        if len(self._card_shares) != len(start) or self._card_place_moved():
-            return None
-        return [float(v) for v in self._card_shares]
+        return self._card_shares_resumed(list(start))[0]
 
     def _despike_sync(self, run_dir: Optional[str] = None) -> None:
         """Give the objective's metric the despike rule a run was made with, as its ``run_setup.json`` says.
@@ -9307,11 +9404,11 @@ class Runner:
     def _checkpoint_snapshot(self, final_annulus: bool) -> Dict[str, Any]:
         """Return the state between two evaluations, taken without serializing it.
 
-        Scalars, the RNG state, the automatic share and the small lists are copied.  The history and the
-        finished annuli are kept by reference, with the history's length.  Until the next save written at
-        once, which drops a held snapshot, the history only grows and the finished annuli stay as they are, so
-        its first ``n_hist`` rows and those objects are this moment's state when :meth:`_serialize_checkpoint`
-        reads them.
+        Scalars, the RNG state, the cards' share (:meth:`_card_shares_saved`) and the small lists are copied.
+        The history and the finished annuli are kept by reference, with the history's length.  Until the next
+        save written at once, which drops a held snapshot, the history only grows and the finished annuli stay
+        as they are, so its first ``n_hist`` rows and those objects are this moment's state when
+        :meth:`_serialize_checkpoint` reads them.
 
         Parameters
         ----------
@@ -9323,6 +9420,7 @@ class Runner:
         snapshot : dict
             The state.
         """
+        shares, auto = self._card_shares_saved()
         return {"config": self.cfg.to_dict(), "ia": self.ia, "contrast": self.contrast,
                 "k_default": getattr(self, "_k_default", None), "recal_done": self._recal_done,
                 "history": self.history, "n_hist": None if self.history is None else len(self.history),
@@ -9335,7 +9433,7 @@ class Runner:
                 # "pipeline"): a resume reduces them again before it asks for anything new
                 "pending": self._pending_state(),
                 "extends": int(getattr(self, "_extends", 0)),
-                "card_shares": None if self._card_shares is None else list(self._card_shares),
+                "card_shares": shares, "card_shares_auto": auto,
                 "card_place": self._card_place(),
                 "reproduce_of": None if self._repro is None else self._repro.run_dir}
 
@@ -9350,8 +9448,8 @@ class Runner:
         Returns
         -------
         text : str
-            The checkpoint, ``card_shares`` among it under the automatic share, ``card_place``, and in a
-            reproduction ``reproduce_of``.
+            The checkpoint, ``card_shares`` and ``card_shares_auto`` among it with a card's share, ``card_place``,
+            and in a reproduction ``reproduce_of``.
         """
         h = snap["history"]
         st = {
@@ -9367,6 +9465,7 @@ class Runner:
         }
         if snap.get("card_shares") is not None:
             st["card_shares"] = snap["card_shares"]
+            st["card_shares_auto"] = bool(snap.get("card_shares_auto", True))
         if snap.get("card_place") is not None:
             st["card_place"] = snap["card_place"]
         if snap.get("reproduce_of") is not None:
@@ -9504,7 +9603,8 @@ class Runner:
         The search configuration and space come from the checkpoint rather than from whatever the caller
         built, by design: the recorded history was produced under those settings and would not be comparable
         with evaluations made under any others.  A caller that wants different settings wants a new run
-        directory.  The automatic share goes on from where the checkpoint left it.
+        directory.  The automatic share goes on from the checkpoint's share, the automatic share where it left
+        it or the share as set it has been at (:meth:`_card_shares_resumed`).
 
         Parameters
         ----------
@@ -9538,8 +9638,9 @@ class Runner:
         self._recal_done = int(st.get("recal_done", 0))
         self.records_count = int(st.get("records_count", 0))
         self._extends = int(st.get("extends") or 0)
-        cs = st.get("card_shares")                 # the automatic share where the run left it
+        cs = st.get("card_shares")                 # the share where the run left it, automatic or as set
         self._card_shares = [float(v) for v in cs] if isinstance(cs, list) and cs else None
+        self._card_shares_auto = st.get("card_shares_auto") is not False   # before 2026-12-06 the automatic one
         self._card_place_ckpt = st.get("card_place")    # None in a run saved before 2026-11-29
         self._card_place_saved = self._card_place_ckpt
         self._reproduce_of = st.get("reproduce_of")      # the run this directory reproduces, if any

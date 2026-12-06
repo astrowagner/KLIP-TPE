@@ -858,7 +858,15 @@ run left, which its trials go out with.  They gave the share as set until 2026-1
 again from scratch measures other times and so sends the card other trials, which changes its scores
 by about 1e-5 of the noise.  A number, or one per card (`12,8`), stays as set and reproduces from
 scratch.  A run keeps `auto` or its numbers across resumes in `card.json`, as it keeps
-`--klip-gram`, and a resume that names another share writes it there with the time.  Until
+`--klip-gram`, and a resume that names another share writes it there with the time.  The
+checkpoint keeps the share in use and whether it is automatic (`card_shares`, `card_shares_auto`),
+so a resume that turns `auto` on in a run at a number goes on from that number, within the
+automatic share's bounds (2 % a card at least, 95 % for the cards together at most).  The log says
+which, `card: share auto of the trials, ..., at 20 %, from the share as set the run has been at,
+re-balanced every 25 trials` or `at 64.1 %, the automatic share where the run left it`.  Until
+2026-12-06 the checkpoint kept the automatic share of the run's last re-balance through a number, and
+`auto` went back to it, 64.1 % on a NOMIC run kept at 20 % (a user's note of 2026-12-05).  For such
+a checkpoint the number comes from `card.json`.  Until
 2026-11-16 `auto` was a fixed share, 12 from 2026-11-15 and 30 before, and the runs started then
 keep their number.  On NEAR2 (patrick, OpenCV rotation, 3 card workers, run `run_20261114_232646`) a
 fixed 12 of the draws never ran slower than 30 and halved the search's time at small bins, and the
