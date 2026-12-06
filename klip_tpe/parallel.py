@@ -671,11 +671,16 @@ def card_picks(tags: Sequence[str], share: float) -> set:
     return set(card_assign(tags, [share]))
 
 
-#: where the cards' shares send a search's trials (``PartitionedReducer.card_place``): ``"whole"``, each
-#: trial wholly to one card or to the CPU workers, its clean reduction with it, or ``"split"``, each trial's
-#: injected draws shared out among the cards and the CPU workers and its clean reduction on the CPU, as
-#: runs did before 2026-11-29
-CARD_PLACES = ("whole", "split")
+#: where a search's trials go with cards (``PartitionedReducer.card_place``): ``"side"``, each card a lane of
+#: its own beside the CPU workers', with its own proposals and no share, the default for new runs since
+#: 2026-12-06, ``"whole"``, each trial wholly to one card or to the CPU workers by the cards' shares, its clean
+#: reduction with it, or ``"split"``, each trial's injected draws shared out among the cards and the CPU workers
+#: and its clean reduction on the CPU, as runs did before 2026-11-29
+CARD_PLACES = ("whole", "split", "side")
+
+#: trials each card's lane keeps queued under ``"side"`` (``PartitionedReducer.card_queue``, ``--gpu-queue``):
+#: one on the card and one waiting, so the card does not idle while the host prepares its next trial
+CARD_QUEUE = 2
 
 
 def card_trial_pick(tag: str, shares: Sequence[float]) -> Optional[int]:
@@ -941,10 +946,11 @@ def describe_card(summary: Optional[dict]) -> str:
     who = f"{k} of {n} workers" if k != n else f"{n} worker{'s' * (n != 1)}"
     cap = info.get("memory_cap_gb")
     dev = summary.get("device")
+    place = summary.get("place")
     return (f"{who} on {name}" + (f" (CUDA_VISIBLE_DEVICES={dev})" if dev else "")
             + (f" (driver {drv})" if drv else "")
-            + (f", {summary.get('share', 0):g} % of the search's trials, each wholly"
-               if summary.get("place") == "whole" else
+            + (", a lane of the search's trials of its own, beside the CPU workers'" if place == "side" else
+               f", {summary.get('share', 0):g} % of the search's trials, each wholly" if place == "whole" else
                f", {summary.get('share', 0):g} % of the search's injected draws"
                + (", each job picked by its own slot" if summary.get("rule") == "job" else ""))
             + (f", each worker held to {cap:g} GB of its memory" if cap else ""))
@@ -976,9 +982,9 @@ class CardSpec:
     on_ready : callable or None, default None
         Function ``on_ready(info) -> str or None`` called once a card, as it comes up, with what its first
         worker reported at ``warm()`` and ``card_index``.  A line it returns goes to the log.
-    place : {"split", "whole"}, default "split"
-        Where the shares send the search's trials (:data:`CARD_PLACES`), for the lines on the cards.  The
-        runner sends a whole trial's jobs with all of one card's share (``Runner._trial_calls``).
+    place : {"split", "whole", "side"}, default "split"
+        Where the search's trials go (:data:`CARD_PLACES`), for the lines on the cards.  The runner sends a
+        whole trial's jobs, and a card lane's, with all of one card's share (``Runner._trial_calls``).
 
     Attributes
     ----------
@@ -1014,7 +1020,7 @@ class CardSpec:
             raise ValueError(f"card rule {rule!r}: one of {', '.join(CARD_RULES)}")
         self.rule = rule
         self.on_ready = on_ready
-        self.place = "whole" if str(place) == "whole" else "split"
+        self.place = str(place) if str(place) in CARD_PLACES else "split"
 
 
 #: card job failures after which the card is left out for the rest of the run.  A job that

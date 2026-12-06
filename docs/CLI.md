@@ -43,7 +43,9 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                        [--gpu-share GPU_SHARE]
+                        [--gpu-place {side,whole,split}]
+                        [--gpu-queue GPU_QUEUE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -142,9 +144,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -155,35 +158,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -878,7 +894,8 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                      [--workers WORKERS] [--pool {auto,processes,threads}]
                      [--threads-per-job THREADS_PER_JOB]
-                     [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                     [--gpu-share GPU_SHARE] [--gpu-place {side,whole,split}]
+                     [--gpu-queue GPU_QUEUE]
                      [--gpu-adapt-every GPU_ADAPT_EVERY]
                      [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                      [--weighting {equal,sqrt_texp}]
@@ -973,9 +990,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -986,35 +1004,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -1709,7 +1740,9 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                       [--gpu-share GPU_SHARE]
+                       [--gpu-place {side,whole,split}]
+                       [--gpu-queue GPU_QUEUE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -1759,9 +1792,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -1772,35 +1806,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -2124,7 +2171,9 @@ usage: klip-tpe extend [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                       [--gpu-share GPU_SHARE]
+                       [--gpu-place {side,whole,split}]
+                       [--gpu-queue GPU_QUEUE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -2168,9 +2217,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -2181,35 +2231,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -2521,7 +2584,9 @@ usage: klip-tpe reproduce [-h] [--instrument {near,nomic,generic,ales}]
                           [--max-frames MAX_FRAMES] [--workers WORKERS]
                           [--pool {auto,processes,threads}]
                           [--threads-per-job THREADS_PER_JOB]
-                          [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                          [--gpu-share GPU_SHARE]
+                          [--gpu-place {side,whole,split}]
+                          [--gpu-queue GPU_QUEUE]
                           [--gpu-adapt-every GPU_ADAPT_EVERY]
                           [--gpu-workers GPU_WORKERS]
                           [--gpu-device GPU_DEVICE]
@@ -2573,9 +2638,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -2586,35 +2652,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -2941,7 +3020,9 @@ usage: klip-tpe fit-chain [-h] [--instrument {near,nomic,generic,ales}]
                           [--max-frames MAX_FRAMES] [--workers WORKERS]
                           [--pool {auto,processes,threads}]
                           [--threads-per-job THREADS_PER_JOB]
-                          [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                          [--gpu-share GPU_SHARE]
+                          [--gpu-place {side,whole,split}]
+                          [--gpu-queue GPU_QUEUE]
                           [--gpu-adapt-every GPU_ADAPT_EVERY]
                           [--gpu-workers GPU_WORKERS]
                           [--gpu-device GPU_DEVICE]
@@ -2990,9 +3071,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -3003,35 +3085,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -3368,7 +3463,9 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--max-frames MAX_FRAMES] [--workers WORKERS]
                          [--pool {auto,processes,threads}]
                          [--threads-per-job THREADS_PER_JOB]
-                         [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                         [--gpu-share GPU_SHARE]
+                         [--gpu-place {side,whole,split}]
+                         [--gpu-queue GPU_QUEUE]
                          [--gpu-adapt-every GPU_ADAPT_EVERY]
                          [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                          [--weighting {equal,sqrt_texp}]
@@ -3420,9 +3517,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -3433,35 +3531,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -3839,7 +3950,9 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                        [--gpu-share GPU_SHARE]
+                        [--gpu-place {side,whole,split}]
+                        [--gpu-queue GPU_QUEUE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -3896,9 +4009,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -3909,35 +4023,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -4330,7 +4457,8 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                       [--workers WORKERS] [--pool {auto,processes,threads}]
                       [--threads-per-job THREADS_PER_JOB]
-                      [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                      [--gpu-share GPU_SHARE] [--gpu-place {side,whole,split}]
+                      [--gpu-queue GPU_QUEUE]
                       [--gpu-adapt-every GPU_ADAPT_EVERY]
                       [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                       [--weighting {equal,sqrt_texp}]
@@ -4385,9 +4513,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -4398,35 +4527,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -4813,7 +4955,9 @@ usage: klip-tpe extract [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                        [--gpu-share GPU_SHARE]
+                        [--gpu-place {side,whole,split}]
+                        [--gpu-queue GPU_QUEUE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -4869,9 +5013,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -4882,35 +5027,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -5294,7 +5452,9 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                       [--gpu-share GPU_SHARE]
+                       [--gpu-place {side,whole,split}]
+                       [--gpu-queue GPU_QUEUE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -5341,9 +5501,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -5354,35 +5515,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -5710,7 +5884,9 @@ usage: klip-tpe replay [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
-                       [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                       [--gpu-share GPU_SHARE]
+                       [--gpu-place {side,whole,split}]
+                       [--gpu-queue GPU_QUEUE]
                        [--gpu-adapt-every GPU_ADAPT_EVERY]
                        [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                        [--weighting {equal,sqrt_texp}]
@@ -5757,9 +5933,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -5770,35 +5947,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS
@@ -6114,7 +6304,9 @@ usage: klip-tpe compare [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
-                        [--gpu-share GPU_SHARE] [--gpu-place {whole,split}]
+                        [--gpu-share GPU_SHARE]
+                        [--gpu-place {side,whole,split}]
+                        [--gpu-queue GPU_QUEUE]
                         [--gpu-adapt-every GPU_ADAPT_EVERY]
                         [--gpu-workers GPU_WORKERS] [--gpu-device GPU_DEVICE]
                         [--weighting {equal,sqrt_texp}]
@@ -6166,9 +6358,10 @@ options:
                         use only the first N frames per night (tests)
   --workers WORKERS     worker budget, the threads the jobs running together
                         may use: 'auto' (default) = one per physical core,
-                        'all' = every logical CPU (hardware threads included;
-                        'auto' before 2026-10-27), an integer pins it, -k =
-                        'auto' less k
+                        less --threads-per-job for each card's lane under
+                        --gpu-place side, 'all' = every logical CPU (hardware
+                        threads included; 'auto' before 2026-10-27), an
+                        integer pins it, -k = one per physical core less k
   --pool {auto,processes,threads}
                         how the budget is spent: forked worker processes
                         (default; the IDL bridges) or threads
@@ -6179,35 +6372,48 @@ options:
                         partitions). A job expected to take long gets up to 4x
                         as many and a light one 1
   --gpu-share GPU_SHARE
-                        percentage of the search's trials each card reduces
-                        (an NVIDIA GPU, through klip_tpe.gpu_reducer), the
-                        rest on the CPU workers, or of their injected draws
-                        under --gpu-place split. 'auto' (the default for a new
-                        run, where Linux shows a card and the module is there,
-                        else 0): start at 50 of the trials (12 of the draws
-                        under split) and re-balance every --gpu-adapt-every
-                        trials from the work the cards and the CPU workers do
-                        a second at full load, the jobs weighed by their
-                        estimated cost, so that they keep pace (under split:
-                        from the jobs, so that they finish the trials' jobs
-                        together). A number, or one per card (12,8), stays as
-                        set. A run keeps its share, and each trial's, across
-                        resumes (card.json, the checkpoint)
-  --gpu-place {whole,split}
-                        where the share sends the search's trials. 'whole'
-                        (the default for a new run): each trial, clean
-                        reduction and all, to one card or to the CPU workers,
-                        by the hash of the trial's tag, so a trial never waits
-                        on the other device. 'split': each trial sends a card
-                        its share of its injected draws, lowest hash of the
+                        whether each card (an NVIDIA GPU, through
+                        klip_tpe.gpu_reducer) takes part, under --gpu-place
+                        side, where any number above 0 turns it on. Under
+                        whole, the percentage of the search's trials each card
+                        reduces, the rest on the CPU workers, or of their
+                        injected draws under split. 'auto' (the default for a
+                        new run, where Linux shows a card and the module is
+                        there, else 0): start at 50 of the trials (12 of the
+                        draws under split) and re-balance every --gpu-adapt-
+                        every trials from the work the cards and the CPU
+                        workers do a second at full load, the jobs weighed by
+                        their estimated cost, so that they keep pace (under
+                        split: from the jobs, so that they finish the trials'
+                        jobs together). A number, or one per card (12,8),
+                        stays as set. A run keeps its share, and each trial's,
+                        across resumes (card.json, the checkpoint)
+  --gpu-place {side,whole,split}
+                        where the search's trials go with a card. 'side' (the
+                        default for a new run): each card a lane of its own
+                        beside the CPU workers', keeping --gpu-queue trials
+                        queued and asking for its next as it scores one, from
+                        every trial scored so far, so the CPU workers' trials
+                        go out and come in as they would with no card, and a
+                        run with a card is never slower than the CPU alone.
+                        'whole' (the default from 2026-11-29 to 2026-12-06):
+                        each trial, clean reduction and all, to one card or to
+                        the CPU workers, by the share and the hash of the
+                        trial's tag. 'split': each trial sends a card its
+                        share of its injected draws, lowest hash of the
                         evaluation, the draw and the night first, and its
                         clean reduction stays on the CPU, as runs started
                         before 2026-11-29 do. A run keeps its placement across
                         resumes (card.json, the checkpoint), and a change
                         starts the automatic share again
+  --gpu-queue GPU_QUEUE
+                        trials each card's lane keeps queued under --gpu-place
+                        side (default 2, one on the card and one waiting, so
+                        the card does not idle while the host prepares the
+                        next). A run keeps its number (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
-                        (default 25)
+                        under --gpu-place whole or split (default 25)
   --gpu-workers GPU_WORKERS
                         worker processes on each card (default 1, 3 before
                         2026-11-29, and a run keeps its number). Without MPS

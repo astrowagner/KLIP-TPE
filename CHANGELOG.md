@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — 2026-12-06 (the cards on lanes of their own)
+
+- **A new run gives each card a lane of its own beside the CPU workers'** (`--gpu-place side`, the default with a
+  card, `Runner._search_lanes`), so a run with a card is never slower than the CPU alone (a user's note of
+  2026-12-06).  Under a share of whole trials the search waited for its oldest trial, a card's among them, while
+  the CPU workers idled behind it, and the share was only as good as its estimates of the two sides' speeds.  On
+  NOMIC's joint Procyon 7 + 8 run the card made the search slower than the CPU alone would have been for about 30
+  hours.  The CPU workers' lane is the pipelined search as with no card, `--batch` trials in flight or the number
+  `--batch auto` moves, from the run's generator.  Each card's lane keeps `--gpu-queue` trials queued (2 by
+  default, `parallel.CARD_QUEUE`), asking for the next from every trial scored so far, with a generator of its own.
+  Each record gives its lane (`meta.trial_card`) and the history's length it was asked at (`meta.asked_at`).
+- **No share under side.**  `--gpu-share` only turns a card on or off, and nothing re-balances.  The budget counts
+  every lane's trials in flight, and once it is all asked for the search ends as the CPU workers' lane scores its
+  last trial, dropping a card's trials still running, so an annulus' history can end a few trials short.  A line
+  every 25 trials gives each lane's trials, their number an hour and its busy fraction (`card_lanes.jsonl`), and
+  each annulus' line and `annulus_done.json` give each lane's trials and those dropped.
+- **`--workers auto` leaves `--threads-per-job` threads for each card's lane** under side (`cli._resolve_workers`),
+  47 workers of 48 with one card on patrick.
+- **The checkpoint keeps every lane's trials in flight and each card lane's generator** (`lane_rngs`), and a resume
+  sends each trial on its lane again, or on the CPU workers' when its card is gone.  `klip-tpe reproduce` replays a
+  run on the lanes from its records in the history's order.  `--gpu-place whole` and `split` stay, and a run keeps
+  its placement across resumes.  Under `--batch auto` the cards' busy time no longer enters the number of trials in
+  flight on the side.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_card_side.py`, with the user's rule on a stand-in card of fixed
+  durations (a trial taking T on the CPU workers and 0.1 T to 10 T on the card), and `tests/test_card_whole.py`.
+
 ## Unreleased — 2026-12-06 (each record gives its trial's jobs where they ran)
 
 - **Each record in `results.jsonl` gives its trial's reduction jobs by where they ran** (`meta.job`, under `cpu`,

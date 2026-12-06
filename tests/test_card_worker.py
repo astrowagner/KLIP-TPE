@@ -1,7 +1,8 @@
 """The card workers in the pool (PartitionedReducer.card_share, parallel.CardSpec).
 
 Under the "split" placement (``card_place``, that of runs started before 2026-11-29, whose whole
-trials are tested at this file's end and in tests/test_card_whole.py) a share of the search's injected draws goes to card worker
+trials are tested at this file's end and in tests/test_card_whole.py, and the cards' own lanes of the default
+since 2026-12-06 at its end and in tests/test_card_side.py) a share of the search's injected draws goes to card worker
 processes with their own queue, picked by a hash of the job's tag, so a run and its resumes send the
 same jobs there.  Each trial sends the card the lowest-hash share of its jobs (the "trial" rule, since
 2026-11-15), or each job goes by its own slot (the "job" rule, which a run started before keeps).  Here a stand-in card
@@ -642,10 +643,11 @@ def test_the_automatic_share_moves_and_every_trial_keeps_its_own(tmp_path, cpu_o
 
 
 def test_the_checkpoint_keeps_the_automatic_share(tmp_path):
-    """The automatic share and each trial in flight's shares go into the checkpoint and come back."""
+    """The automatic share and each trial in flight's shares go into the checkpoint and come back, under whole
+    trials (the cards on the side have no share)."""
     red, space, obj, samp, cfg = build_synthetic_run()
     pr = PartitionedReducer(red.reducers)
-    pr.card_share, pr.card_adapt_every = 12.0, 25
+    pr.card_share, pr.card_adapt_every, pr.card_place = 12.0, 25, "whole"
     r = Runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), log=lambda s: None)
     assert r._card_shares_now() == [12.0]
     r._card_shares = [17.0]
@@ -700,6 +702,31 @@ def test_whole_trials_go_to_one_place_and_change_no_score(tmp_path, cpu_only):
     assert any("2 workers on stand-in card (driver 0.0), 50 % of the search's trials, each wholly" in ln
                for ln in logs), logs
     assert json.load(open(os.path.join(run_dir, "checkpoint.json")))["card_place"] == "whole"
+
+
+@pytest.mark.slow
+def test_the_cards_lane_runs_its_trials_on_the_card(tmp_path):
+    """Under ``card_place="side"`` the card has a lane of its own beside the CPU workers' (a user's note of
+    2026-12-06): each of its trials goes wholly to it and each of theirs wholly to them, and the records, the
+    pool's line on the card and the checkpoint say so.  ``tests/test_card_side.py`` tests the lanes' timing."""
+    recs, logs, run_dir = _run(tmp_path, "side", StandIn.from_cpu, place="side", n_iter=16)
+    search = [r for r in recs if r["phase"] not in ("seed", "reseed")]
+    assert {r["meta"]["trial_card"] for r in search} == {-1, 0}
+    assert all(0 < r["meta"]["asked_at"] <= r["index"] for r in search)
+    for r in recs:
+        where = r["meta"].get("trial_card", -1)
+        draws = r["meta"].get("draw_card") or [[]] * int(r["meta"].get("draw_n") or 1)
+        for got in draws:
+            assert sorted(got) == (sorted(r["meta"]["selected"]) if where == 0 else []), (where, got)
+        lane = "card" if where == 0 else "cpu"
+        assert list(r["meta"]["job"]) == [lane] and list(r["meta"]["job_clean"]) == [lane], r["meta"]["job"]
+    card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
+    assert card["place"] == "side" and card["jobs"] == card["marked"] and card["refused"] == {}
+    assert any("2 workers on stand-in card (driver 0.0), a lane of the search's trials of its own, beside the CPU "
+               "workers'" in ln for ln in logs), logs
+    assert any(ln.startswith("[ann 1] lanes: the CPU workers keep 2 trials in flight and the card 2 queued")
+               for ln in logs), logs
+    assert json.load(open(os.path.join(run_dir, "checkpoint.json")))["card_place"] == "side"
 
 
 @pytest.mark.slow

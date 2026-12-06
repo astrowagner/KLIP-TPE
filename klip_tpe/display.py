@@ -6571,6 +6571,9 @@ class LiveDisplay(RunCallback):
         last50 = tt[-50:]
         now = getattr(runner, "_batch_now", None)          # 1 under --batch auto on a serial reducer
         flight = now() if callable(now) else getattr(runner.cfg, "batch", 1)
+        lanes = getattr(runner, "_lanes", None)            # the cards on lanes of their own (--gpu-place side)
+        if isinstance(lanes, list) and lanes:
+            flight = sum(len(L.get("pend") or ()) for L in lanes)
         return {"avg": (mean([e for e, _ in last50]), mean([r for _, r in last50])), "last": tt[-1],
                 "every": per, "flight": max(int(flight or 1), 1)}
 

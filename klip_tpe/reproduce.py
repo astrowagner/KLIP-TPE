@@ -1,13 +1,14 @@
 """Reproduce a run from its records (``klip-tpe reproduce``, :meth:`klip_tpe.runner.Runner.reproduce`).
 
-A search with trials in flight under ``--batch auto``, or under the automatic card share, follows a
-trajectory that depends on the machine's timing, so its seed alone no longer gives the run.  Its records
+A search with trials in flight under ``--batch auto``, under the automatic card share, or with its cards on
+lanes of their own (``--gpu-place side``), follows a trajectory that depends on the machine's timing, so its
+seed alone no longer gives the run.  Its records
 do.  :class:`RecordedRun` reads them from a run directory and hands a new runner, in order:
 
 * each annulus' calibration, as ``annulusNN/calibration.json`` recorded it,
 * each search trial's configuration, its draws' positions, the cards' shares it went out with and, under
-  whole trials, the card or the CPU workers it went to, from ``results.jsonl``, and the re-calibrations
-  where the run made them,
+  whole trials and on the lanes of ``--gpu-place side``, the card or the CPU workers it went to, from
+  ``results.jsonl``, in the history's order, and the re-calibrations where the run made them,
 * the generator's state as each annulus' search ended, from ``rng_states.jsonl`` or, in a run made
   before that file, from the first validation candidate's ``annulusNN/val_cand01.pkl``, so the
   validation, the election and every stage after them draw what the run drew.
@@ -398,9 +399,9 @@ class RecordedRun:
     def placement_for(self, index: int) -> Optional[Tuple[str, Optional[int]]]:
         """Return where a trial of this history went, as its record says.
 
-        A whole trial records its card, or -1 for the CPU workers (``meta['trial_card']``).  A record without
-        one is a trial whose injected draws were shared out, the only placement before 2026-11-29, or one
-        that met no card.
+        A whole trial records its card, or -1 for the CPU workers (``meta['trial_card']``), and so does a trial
+        of the lanes (``--gpu-place side``), each wholly on its lane.  A record without one is a trial whose
+        injected draws were shared out, the only placement before 2026-11-29, or one that met no card.
 
         Parameters
         ----------

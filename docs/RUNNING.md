@@ -88,7 +88,9 @@ physical core the process can use.  On patrick (96 cores, 192 logical CPUs) a fa
 NEAR2's nights reduced them 1.25x faster with 48 jobs of 2 threads at a budget of 96 than with
 48 jobs of 4 at 192, so the second hardware thread of a core (SMT) adds nothing on this code.  `--workers all`
 uses every logical CPU, as `auto` did before 2026-10-27.  `--workers 8` pins the budget and
-`--workers -2` leaves two cores free.  The budget is spent like IDL's bridges.  After the nights are loaded the reducer forks
+`--workers -2` leaves two cores free.  With a card on the side (`--gpu-place side`, the default with a
+card, below) `auto` leaves `--threads-per-job` threads for each card's lane.  The budget is spent like
+IDL's bridges.  After the nights are loaded the reducer forks
 `workers / threads-per-job` worker processes, and never fewer than `min(workers, 2 × nights)`.
 They share the loaded cubes copy-on-write, and only requests and the small result images
 cross between processes.  A partition job runs its injection, its per-target KLIP work, its
@@ -764,13 +766,55 @@ without the key means that rule.  The paper's stages pin the IDL rule
 
 `noise_image` stays `"own"` by default, the IDL predecessor's, and a run records it only when set.
 
-### The card (`--gpu-share`, `--gpu-place`, `--gpu-adapt-every`, `--gpu-workers`, `--gpu-device`)
+### The card (`--gpu-share`, `--gpu-place`, `--gpu-queue`, `--gpu-adapt-every`, `--gpu-workers`, `--gpu-device`)
 
 The search's trials can be reduced on an NVIDIA card, or on several, beside the CPU workers.  The
 card's reducer is `klip_tpe.gpu_reducer`, the chain in `klip_tpe.klip_gpu` on CuPy, so the run's
 environment needs CuPy for CUDA 12: `pip install -e ".[gpu]"` in the checkout, or
-`pip install "cupy-cuda12x[ctk]"`.  `--gpu-place whole`, the default for a new run, sends each
-trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
+`pip install "cupy-cuda12x[ctk]"`.
+
+`--gpu-place side`, the default for a new run since 2026-12-06, gives each card a lane of its own
+beside the CPU workers' (`Runner._search_lanes`).  The CPU workers' lane is the pipelined search as it
+runs with no card: `--batch` trials in flight, or the number `--batch auto` moves, the next asked as
+its oldest is scored, from the run's generator.  Each card's lane keeps `--gpu-queue` trials queued on
+its card, 2 by default, one reducing and one waiting so the card does not idle while the host prepares
+the next, and asks for the next whenever it has fewer, from a generator of its own.  Every proposal is
+asked from every trial scored so far on either lane, the pending ones counting toward the warm-up and
+the grid as before.  Each trial enters the history as it is scored, and its record says its lane
+(`meta.trial_card`, the card counted from 0, -1 for the CPU workers) and the history's length it was
+asked at (`meta.asked_at`).  There is no share, so whoever is free takes the next trial, and `--gpu-share`
+only turns a card on, with any number above 0 or with `auto` where Linux shows a card and CuPy is
+installed, or off, with 0.  So the CPU workers' trials go out and come in when they would with no card,
+however fast or slow the card, and a run with a card is never slower than the CPU alone (a user's note
+of 2026-12-06).  Under a share the search waited for its oldest trial, a card's among them, while the
+CPU workers idled behind it, and the share was only as good as its estimates of the two sides' speeds.
+On NOMIC's joint Procyon 7 + 8 run the card made the search slower than the CPU alone would have been
+for about 30 hours.  `tests/test_card_side.py` checks the rule on a stand-in card of fixed durations, a
+trial taking T on the CPU workers and from 0.1 T to 10 T on the card.
+
+The budget counts every lane's trials in flight.  Once all of it has been asked for, the search ends
+as the CPU workers' lane scores its last trial.  A card's trials already in by then are taken, and those
+still running are dropped, with a line in the log, so an annulus' history can end up to `--gpu-queue`
+trials a card short of its budget.  The main thread takes whichever lane's oldest trial is ready first,
+the CPU workers' first.  `--workers auto` leaves `--threads-per-job` threads, one CPU worker, for each
+card's lane, whose host steps and scoring run beside the CPU workers (47 workers of 48 on patrick with
+one card), and a number keeps its value.  Under `--batch auto` the number of the CPU workers' trials in
+flight moves on their own trials, and the cards' busy time is left out.  Every 25 trials a line gives
+each lane's trials, their number an hour and how busy its workers were, such as `lanes over the last 25
+trials (14m): the CPU workers 19 (81 an hour, busy 97 %), the card 6 (26 an hour, busy 99 %)`, and
+`card_lanes.jsonl` in the run directory keeps them.  After each annulus' search the log says how many
+trials each lane scored and how many were dropped, and `annulus_done.json` (`card.lanes`) and
+`bench_summary.txt` keep the numbers.  A re-calibration drops every lane's trials in flight.  The
+checkpoint keeps every lane's trials in flight, each with its lane, and each card lane's generator, and
+a resume sends each trial on its lane again, or on the CPU workers' lane when its card is gone, before
+it asks for anything new.  The trajectory depends on the timing, as under `--batch auto`, so the seed
+alone no longer gives the run.  `klip-tpe reproduce` replays it from its records, taking the trials in
+the history's order, each on the card or the CPU workers as its record says.  A run keeps its placement
+and its `--gpu-queue` across resumes (`card.json`), and a resume with `--gpu-place side` puts a run of
+whole or split trials on the lanes, its trials in flight going out again on the CPU workers' lane.
+
+`--gpu-place whole`, the default from 2026-11-29 to 2026-12-06, which the runs started then keep, sends
+each trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
 and `--gpu-share 50` sends 50 % of the trials to the card.  A trial's place comes from the hash
 of its tag (`parallel.card_trial_pick`), so where a trial runs does not depend on timing, and a
 run and its resumes reproduce to the bit.  Each record says where its trial went
@@ -797,8 +841,8 @@ less than the draw scatter.  A run keeps its placement across resumes, in `card.
 and in its checkpoint (`card_place`), and a resume with `--gpu-place` changes it, which starts
 the automatic share again.
 
-`--gpu-share auto`, the default for a new run, starts each card at 50 % of the trials (12 % of the
-injected draws under split) where Linux shows a card and CuPy is installed (else no card worker
+Under whole and split, `--gpu-share auto`, the default, starts each card at 50 % of the trials (12 % of
+the injected draws under split) where Linux shows a card and CuPy is installed (else no card worker
 starts, as on a Mac) and re-balances it every 25 trials (`--gpu-adapt-every`).  Each re-balance
 measures, over the trials since the last, the rate of the CPU workers and of each card: its workers
 times the work it did over its seconds in jobs, the work it would do a second with every worker
@@ -894,7 +938,8 @@ model have the same name, which this cannot tell apart.
 
 Several cards are used only when asked: `--gpu-device 0,1` names them, and `--gpu-device all`
 takes every card Linux shows.  Each card gets its own workers (`--gpu-workers` each), its own
-queue and its own share, which `auto` re-balances card by card from each one's own times or rate.
+queue and, under side, its own lane, or under whole and split its own share, which `auto` re-balances
+card by card from each one's own times or rate.
 Under whole trials each card takes the trials whose place falls in its stretch, the first card's
 from 0 up to its share and the next card's after it.  Under split a trial's jobs go in the order of
 their hash, the first card taking its share of them and the next card the next.  Either way which

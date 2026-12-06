@@ -10,8 +10,9 @@ workers, 1.2 to 1.45 times the pace.  What must hold:
   trials over many, and a run and its resumes pick the same,
 * the automatic share moves toward the point where the card and the CPU workers keep pace, from their job
   rates at full load, however long the trials queued (a user's note of 2026-11-29),
-* a new run takes whole trials, a run saved before keeps the split placement, in its checkpoint and in
-  ``card.json``, until asked, and a change of placement starts the automatic share again.
+* a run of whole trials keeps them, a run saved before keeps the split placement, in its checkpoint and in
+  ``card.json``, until asked, and a change of placement starts the automatic share again.  A new run takes
+  whole trials from 2026-11-29 and puts its cards on the side from 2026-12-06 (``tests/test_card_side.py``).
 
 ``tests/test_card_worker.py`` runs whole trials on its stand-in card.
 """
@@ -134,18 +135,21 @@ def _runner(pr, space, obj, samp, cfg, d, logs=None):
 
 
 def test_a_run_saved_before_keeps_split_trials(tmp_path):
-    """A new run takes whole trials and its checkpoint says so.  A checkpoint without the placement,
-    a run saved before 2026-11-29, keeps the split one, unless the reducer names one.  A change of
-    placement starts the automatic share again, once."""
+    """A run of whole trials says so in its checkpoint, and a resume keeps them (a new run puts its cards on
+    the side since 2026-12-06, tests/test_card_side.py).  A checkpoint without the placement, a run saved before
+    2026-11-29, keeps the split one, unless the reducer names one.  A change of placement starts the automatic
+    share again, once."""
     red, space, obj, samp, cfg = build_synthetic_run()
     pr = PartitionedReducer(red.reducers)
     pr.card_share, pr.card_adapt_every = 50.0, 25
     d = str(tmp_path / "run")
     r = _runner(pr, space, obj, samp, cfg, d)
-    assert r._card_place() == "whole", "a new run"
+    assert r._card_place() == "side", "a new run"
+    pr.card_place = "whole"
     r.ia, r.history, r._card_shares = 0, None, [12.0]
     st = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
     assert st["card_place"] == "whole" and st["card_shares"] == [12.0]
+    pr.card_place = None
     r2 = _runner(pr, space, obj, samp, cfg, d)
     r2._apply_checkpoint(st, same_frames=False)
     assert r2._card_place() == "whole" and r2._card_shares_now() == [12.0]
@@ -171,9 +175,10 @@ def test_a_run_saved_before_keeps_split_trials(tmp_path):
 
 
 def test_the_command_line_keeps_a_runs_placement(tmp_path, monkeypatch):
-    """``--gpu-place``: ``whole`` for a new run, ``split`` for a ``card.json`` written before 2026-11-29,
-    a change recorded with the time, and the automatic share starting at 50 % of the trials."""
-    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 50.0 if place == "whole" else 12.0)
+    """``--gpu-place``: ``side`` for a new run (``whole`` from 2026-11-29 to 2026-12-06), ``split`` for a
+    ``card.json`` written before 2026-11-29, a change recorded with the time, and the automatic share starting at
+    50 % of the trials."""
+    monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 50.0 if place in ("whole", "side") else 12.0)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
     def settle(run, extra=()):
@@ -186,8 +191,8 @@ def test_the_command_line_keeps_a_runs_placement(tmp_path, monkeypatch):
     new = tmp_path / "run_new"
     new.mkdir()
     a = settle(new)
-    assert (a.gpu_place, a.gpu_share, a.gpu_adapt) == ("whole", 50.0, 25)
-    assert json.loads((new / "card.json").read_text())["place"] == "whole"
+    assert (a.gpu_place, a.gpu_share, a.gpu_adapt) == ("side", 50.0, 25)
+    assert json.loads((new / "card.json").read_text())["place"] == "side"
     old = tmp_path / "run_old"
     old.mkdir()
     rec = old / "card.json"
@@ -218,9 +223,10 @@ def test_auto_starts_whole_trials_at_50(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object() if name == "cupy" else find(name, *a))
     monkeypatch.setattr(reducer, "_gpu_card_factory", lambda: object())
     assert cli._auto_card_share("whole") == cli.AUTO_TRIAL_SHARE == 50.0
+    assert cli._auto_card_share("side") == 50.0, "the side's number only turns the card on"
     assert cli._auto_card_share("split") == cli._auto_card_share() == cli.AUTO_CARD_SHARE
     monkeypatch.setattr(parallel, "card_present", lambda: False)
-    assert cli._auto_card_share("whole") == 0.0
+    assert cli._auto_card_share("whole") == 0.0 and cli._auto_card_share("side") == 0.0
 
 
 @pytest.mark.parametrize("n", [1, 3])

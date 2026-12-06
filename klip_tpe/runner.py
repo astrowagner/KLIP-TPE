@@ -1100,6 +1100,31 @@ def _shares_text(shares: Optional[Sequence[float]]) -> str:
     return " / ".join(f"{float(v):g}" for v in shares) + " %"
 
 
+#: what the cards' share is of under each placement that has one, for the log
+_PLACE_WHAT = {"whole": "the trials", "split": "the injected draws"}
+
+
+def _per_hour(n: int, seconds: float) -> str:
+    """Return a count over a stretch as a rate for the log, such as "84 an hour".
+
+    Parameters
+    ----------
+    n : int
+        The count.
+    seconds : float
+        The stretch, in seconds.
+
+    Returns
+    -------
+    text : str
+        The rate, "--" for a stretch of no time.
+    """
+    if not seconds > 0:
+        return "--"
+    v = 3600.0 * float(n) / float(seconds)
+    return f"{v:.0f} an hour" if v >= 10 else f"{v:.1f} an hour"
+
+
 def _shares_within(shares: Sequence[float]) -> List[float]:
     """Return the cards' shares within the automatic share's bounds, for an automatic share that starts from them.
 
@@ -1448,8 +1473,23 @@ class _ReductionQueue:
         self._items: collections.deque = collections.deque()
         self._n = 0
 
-    def submit(self, fn: Callable[[], Any]) -> None:
+    def submit(self, fn: Callable[[], Any]):
+        """Queue a reduction.
+
+        Parameters
+        ----------
+        fn : callable
+            The reduction, a function of no arguments.
+
+        Returns
+        -------
+        future : concurrent.futures.Future or None
+            Its future, which the card lanes wait on (:meth:`Runner._lanes_wait`), None on a window of 1.
+        _items : deque
+            The reduction appended, as its future or, on a window of 1, itself.
+        """
         self._items.append(fn if self.serial else self._ex.submit(fn))
+        return None if self.serial else self._items[-1]
 
     def __iter__(self):
         return self
@@ -1719,6 +1759,11 @@ class Runner:
         self._card_shares_auto = True                       # False for a checkpoint's share as set
         self._card_trial_shares: Dict[str, List[float]] = {}   # trial tag -> the shares it went out with
         self._card_trial_card: Dict[str, int] = {}          # trial tag -> its card under whole trials, -1 the CPU
+        self._lanes: Optional[List[Dict[str, Any]]] = None  # the lanes of a search under --gpu-place side
+        self._lane_rngs: Dict[Tuple[int, int], np.random.Generator] = {}   # (annulus, card) -> its lane's generator
+        self._lane_rng_states: Dict[Tuple[int, int], Dict[str, Any]] = {}  # the same, as the checkpoint left them
+        self._lane_tally: Dict[int, Dict[str, Any]] = {}    # annulus -> its trials by lane, and those dropped
+        self._lane_win: Optional[Dict[str, Any]] = None     # the start of the lanes' line's stretch
         self._card_place_ckpt: Optional[str] = None         # the placement the checkpoint recorded
         self._card_place_saved: Optional[str] = None        # the same, kept after the change is seen
         self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
@@ -2236,6 +2281,16 @@ class Runner:
             rec["cards_busy_fraction"] = [round(b, 4) for b in each]
         if shares is not None:
             rec["shares_end"] = list(shares)
+        lt = (getattr(self, "_lane_tally", None) or {}).pop(ia, None)
+        if lt:                                    # the cards on lanes of their own (--gpu-place side)
+            n_cards = len(now.get("cards") or []) or 1
+            got = [int(lt["trials"].get(k, 0)) for k in range(n_cards)]
+            rec["lanes"] = {"cpu": int(lt["trials"].get(-1, 0)), "cards": got, "dropped": int(lt["dropped"])}
+            who = (f"the card's {got[0]}" if n_cards == 1 else
+                   " and ".join(f"card {k}'s {v}" for k, v in enumerate(got)))
+            self.log(f"  annulus {ia+1}: the CPU workers' lane scored {rec['lanes']['cpu']} trials and {who}"
+                     + (f", and {lt['dropped']} still on a card at the end were dropped" if lt["dropped"] else "")
+                     + (" since the resume" if resumed else ""))
         self._card_annuli[ia] = rec
         self._card_mark = None
 
@@ -2372,9 +2427,10 @@ class Runner:
         Returns
         -------
         every : int
-            The reducer's ``card_adapt_every``, 0 without a partitioned reducer or a card share.
+            The reducer's ``card_adapt_every``, 0 without a partitioned reducer or a card share, and under
+            ``--gpu-place side``, which has no share (:meth:`_search_lanes`).
         """
-        if not isinstance(self.reducer, PartitionedReducer):
+        if not isinstance(self.reducer, PartitionedReducer) or self._card_place() == "side":
             return 0
         n = int(getattr(self.reducer, "card_adapt_every", 0) or 0)
         f = getattr(self.reducer, "card_shares_start", None)
@@ -2461,11 +2517,15 @@ class Runner:
             return None, "", (f"  card: the run's {kind} was for {len(shares)} card(s) and this process has "
                               f"{len(start)}, so it starts again at {_shares_text(start)}")
         if self._card_place_moved():
-            was = str(self._card_place_saved) if self._card_place_saved in ("whole", "split") else "split"
+            was = self._card_place_saved if self._card_place_saved in ("whole", "split", "side") else "split"
             place = self._card_place()
-            what = {"whole": "the trials", "split": "the injected draws"}
-            return None, "", (f"  card: the run's {kind} was of {what[was]}, and now it is of {what[place]} "
-                              f"(--gpu-place {place}), so it starts again at {_shares_text(start)}")
+            if was == "side":
+                return None, "", (f"  card: the run's cards had lanes of their own (--gpu-place side), and now "
+                                  f"the share is of {_PLACE_WHAT[place]} (--gpu-place {place}), so it starts at "
+                                  f"{_shares_text(start)}")
+            return None, "", (f"  card: the run's {kind} was of {_PLACE_WHAT[was]}, and now it is of "
+                              f"{_PLACE_WHAT[place]} (--gpu-place {place}), so it starts again at "
+                              f"{_shares_text(start)}")
         if origin != "auto":
             shares = _shares_within(shares)
         return [float(v) for v in shares], origin, None
@@ -2481,12 +2541,14 @@ class Runner:
         Returns
         -------
         shares : list of float or None
-            One share a card, None without a card.
+            One share a card, None without a card and under ``--gpu-place side``, which has no share.
         auto : bool
             Whether it is the automatic share.
         """
         if self._card_adaptive():
             return (None if self._card_shares is None else [float(v) for v in self._card_shares]), True
+        if self._card_place() == "side":
+            return None, False
         f = getattr(self.reducer, "card_shares_start", None) if isinstance(self.reducer, PartitionedReducer) else None
         try:
             fixed = [float(v) for v in f()] if callable(f) else []
@@ -2495,16 +2557,16 @@ class Runner:
         return (fixed if fixed and max(fixed) > 0 else None), False
 
     def _card_place(self) -> str:
-        """Return where the cards' shares send the search's trials, ``"whole"`` or ``"split"``.
+        """Return where the search's trials go with cards, ``"side"``, ``"whole"`` or ``"split"``.
 
         It is the reducer's ``card_place`` when that names one, as the command line's ``--gpu-place`` and
-        ``card.json`` do.  Otherwise it is the run's own, ``"whole"`` for a new run and on a resume the
-        checkpoint's, ``"split"`` for a run saved before 2026-11-29, which records none.  A reproduction takes
-        the reproduced run's (:meth:`reproduce`).
+        ``card.json`` do.  Otherwise it is the run's own, ``"side"`` for a new run (``"whole"`` from 2026-11-29
+        to 2026-12-06) and on a resume the checkpoint's, ``"split"`` for a run saved before 2026-11-29, which
+        records none.  A reproduction takes the reproduced run's (:meth:`reproduce`).
 
         Returns
         -------
-        place : {"whole", "split"}
+        place : {"side", "whole", "split"}
             The placement (:data:`klip_tpe.parallel.CARD_PLACES`).
         """
         from .parallel import CARD_PLACES
@@ -2516,13 +2578,13 @@ class Runner:
         if getattr(self, "_resumed", False):
             was = getattr(self, "_card_place_ckpt", None)
             return str(was) if was in CARD_PLACES else "split"
-        return "whole"
+        return "side"
 
     def _card_place_moved(self) -> bool:
-        """Return whether this resume sends the trials elsewhere than the checkpoint did, whole or split.
+        """Return whether this resume sends the trials elsewhere than the checkpoint did.
 
-        The trials the checkpoint had in flight went out with shares of the other kind then, of the trials
-        or of their injected draws.
+        The trials the checkpoint had in flight went out with shares of another kind then, of the trials, of
+        their injected draws or none, on the lanes.
 
         Returns
         -------
@@ -2532,8 +2594,9 @@ class Runner:
         """
         if not getattr(self, "_resumed", False):
             return False
+        from .parallel import CARD_PLACES
         was = getattr(self, "_card_place_saved", None)
-        return (str(was) if was in ("whole", "split") else "split") != self._card_place()
+        return (str(was) if was in CARD_PLACES else "split") != self._card_place()
 
     def _card_place_sync(self) -> None:
         """Give the reducer the run's placement and its automatic share, for the pool's line on each card.
@@ -2616,13 +2679,15 @@ class Runner:
             The card, counted from 0, -1 for the CPU workers, None under ``"split"`` or without a card.
             A reproduction sends each trial where its record says it went
             (:meth:`klip_tpe.reproduce.RecordedRun.placement_for_tag`), whatever the run's last placement.
+            Under ``"side"`` a trial that no lane sends, such as an annulus' seed, goes to the CPU workers.
         """
         if not isinstance(self.reducer, PartitionedReducer):
             return None
         got = getattr(getattr(self, "_repro", None), "placement_for_tag", lambda t: None)(tag)
         if got is not None:
             return None if got[0] == "split" else int(got[1])
-        if self._card_place() != "whole":
+        place = self._card_place()
+        if place not in ("whole", "side"):
             return None
         try:
             sh = list(shares) if shares is not None else list(self.reducer.card_shares_start())
@@ -2630,6 +2695,8 @@ class Runner:
             return None
         if not sh or max(sh) <= 0:
             return None
+        if place == "side":
+            return -1
         from .parallel import card_trial_pick
         k = card_trial_pick(tag, sh)
         return -1 if k is None else int(k)
@@ -2876,11 +2943,13 @@ class Runner:
         Returns
         -------
         measures : dict
-            ``t``, ``wait`` (the main thread's wait for the oldest trial so far in this annulus' search),
-            ``cpu`` (:meth:`_cpu_counts`) and ``card`` (:meth:`_card_counts`).
+            ``t``, ``wait`` (the main thread's wait for the oldest trial so far in this annulus' search, for the
+            CPU workers' oldest on the lanes, :meth:`_search_lanes`), ``cpu`` (:meth:`_cpu_counts`) and ``card``
+            (:meth:`_card_counts`).
         """
         acc = self._main_acc if isinstance(self._main_acc, dict) else {}
-        return {"t": time.time(), "wait": float(acc.get("wait", 0.0)), "cpu": self._cpu_counts(),
+        wait = acc["wait_cpu"] if "wait_cpu" in acc else acc.get("wait", 0.0)
+        return {"t": time.time(), "wait": float(wait), "cpu": self._cpu_counts(),
                 "card": self._card_counts()}
 
     def _batch_adapt(self, ia: int) -> None:
@@ -2891,7 +2960,9 @@ class Runner:
         oldest trial, the
         CPU workers' idle time with no job waiting and each card's busy time, and :func:`batch_step` takes
         the next number from them.  Each change is logged and appended to ``batch.jsonl`` in the run
-        directory, and the checkpoint's configuration keeps the number.
+        directory, and the checkpoint's configuration keeps the number.  With the cards on lanes of their own
+        (:meth:`_search_lanes`) the number is the CPU workers' lane's, the stretch counts its trials alone, and
+        the cards' busy time is left out.
 
         Parameters
         ----------
@@ -2920,7 +2991,9 @@ class Runner:
             dry = min(max(now["cpu"]["idle_dry_s"] - win["cpu"]["idle_dry_s"], 0.0)
                       / (max(int(now["cpu"]["workers"]), 1) * dt), 1.0)
         cards = None
-        if now["card"] is not None and win["card"] is not None \
+        # the cards on lanes of their own (--gpu-place side) do not wait on the CPU workers' trials in flight,
+        # so their busy fractions say nothing of the number
+        if now["card"] is not None and win["card"] is not None and self._card_place() != "side" \
                 and len(now["card"]["cards"]) == len(win["card"]["cards"]):
             dt = max(now["card"]["t"] - win["card"]["t"], 1e-9)
             cards = [min(max(c1["busy_s"] - c0["busy_s"], 0.0) / (c1["workers"] * dt), 1.0)
@@ -2931,7 +3004,9 @@ class Runner:
         if new == b:
             return
         c.batch = new
-        said = (f"the main thread waited {100 * wait:.0f} % of the time for the oldest trial"
+        lanes = isinstance(self._main_acc, dict) and "wait_cpu" in self._main_acc
+        said = (f"the main thread waited {100 * wait:.0f} % of the time for the "
+                + ("CPU workers' oldest trial" if lanes else "oldest trial")
                 + ("" if dry is None else f", the CPU workers sat idle with nothing queued {100 * dry:.0f} %")
                 + ("" if not cards else ", " + " and ".join(
                     (f"card {k} busy" if len(cards) > 1 else "the card busy") + f" {100 * v:.0f} %"
@@ -4142,13 +4217,31 @@ class Runner:
                 out[str(pid)] = None
         return out
 
-    def _project(self, x: np.ndarray, is_random: bool) -> np.ndarray:
+    def _project(self, x: np.ndarray, is_random: bool, rng: Optional[np.random.Generator] = None) -> np.ndarray:
+        """Return a proposal as the search records it: sanitized, projected and folded.
+
+        Parameters
+        ----------
+        x : ndarray, shape (ndim,)
+            The proposal.
+        is_random : bool
+            Whether it was drawn at random rather than proposed by the model.
+        rng : numpy.random.Generator or None, default None
+            The generator the projection draws from, None for the run's, a card lane's own under
+            ``--gpu-place side`` (:meth:`_search_lanes`).
+
+        Returns
+        -------
+        x : ndarray, shape (ndim,)
+            The point.
+        """
         x = self.space.sanitize(x)
         fold = bool(getattr(self.cfg, "fold_equivalent", False))
         if self.space.project is not None or fold:
             zone = self._zone(self.ia, self.space.decode(x)) if self.cfg.opt_width else self._annulus(self.ia)
             if self.space.project is not None:
-                x = self.space.project(x, self.space, rng=self.rng, is_random=is_random, zone=zone)
+                x = self.space.project(x, self.space, rng=self.rng if rng is None else rng, is_random=is_random,
+                                       zone=zone)
                 x = self.space.sanitize(x)
             if fold:
                 x = self.space.sanitize(self._fold(x, zone))
@@ -4316,18 +4409,20 @@ class Runner:
         return cfg, k_used, info
 
     # -- evaluation ------------------------------------------------------------
-    def _draw_sources(self, cfg: Config, contrast: float) -> List[Source]:
+    def _draw_sources(self, cfg: Config, contrast: float, rng: Optional[np.random.Generator] = None) -> List[Source]:
         """The sources one evaluation of ``cfg`` injects when the caller supplies none.
 
         A fresh draw per evaluation, from the band this configuration defines (with
         opt_width that band is the configuration's own mid-radius, which is why freezing is
         meaningless there and stays off).  The non-default ``fixed_sources`` returns the
-        annulus' frozen set instead, which does not touch ``self.rng``.
+        annulus' frozen set instead, which does not touch ``self.rng``.  ``rng`` is the
+        generator to draw from, None for the run's, a card lane's own under
+        ``--gpu-place side`` (:meth:`_search_lanes`).
         """
         if self.cfg.fixed_sources and not self.cfg.opt_width:
             return self.search_sources(self.ia, contrast)
         rlo, rhi = self._band(self.ia, cfg)
-        return self.sampler.sample(self._nsrc(self.ia), rlo, rhi, self.rng, contrast)
+        return self.sampler.sample(self._nsrc(self.ia), rlo, rhi, self.rng if rng is None else rng, contrast)
 
     def _kscan_active(self) -> bool:
         """Each evaluation picks its own k by a k-scan (``k_mode`` scan / scan_rescore)."""
@@ -4676,16 +4771,17 @@ class Runner:
         return [one(fn) for fn in calls]
 
     def _trial_calls(self, cfg: Config, draws: Sequence[Sequence[Source]], tag: str,
-                     shares: Optional[Sequence[float]] = None) -> List[Callable[[], Any]]:
+                     shares: Optional[Sequence[float]] = None, lane: Optional[int] = None) -> List[Callable[[], Any]]:
         """Return the reductions of one trial, in the order :meth:`_trial_finish` reads them.
 
         They are the clean image, when the objective needs one, then each draw's injected image, tagged as
-        the per-draw evaluations named them (a single draw as :meth:`evaluate` does).  Under whole trials
-        (:meth:`_card_place`) the trial goes, clean image and all, to the card or the CPU workers its tag
-        picks (:func:`klip_tpe.parallel.card_trial_pick`), which :attr:`_card_trial_card` keeps for its
-        record.  Otherwise the injected images may go to the cards, each carrying the trial's injected
-        tags, over which the cards' ``"trial"`` rule counts the shares.  Under the automatic share the
-        trial's shares go with it, and :attr:`_card_trial_shares` keeps them for its record.
+        the per-draw evaluations named them (a single draw as :meth:`evaluate` does).  A trial of a lane
+        (:meth:`_search_lanes`) goes, clean image and all, to its lane's card or to the CPU workers.  Under
+        whole trials (:meth:`_card_place`) the trial goes, clean image and all, to the card or the CPU workers
+        its tag picks (:func:`klip_tpe.parallel.card_trial_pick`).  :attr:`_card_trial_card` keeps where it
+        went for its record.  Otherwise the injected images may go to the cards, each carrying the trial's
+        injected tags, over which the cards' ``"trial"`` rule counts the shares.  Under the automatic share
+        the trial's shares go with it, and :attr:`_card_trial_shares` keeps them for its record.
 
         Parameters
         ----------
@@ -4698,6 +4794,9 @@ class Runner:
         shares : sequence of float or None, default None
             Each card's share for the trial, as a resumed trial in flight recorded it.  None takes the
             automatic share now (:meth:`_card_shares_now`).
+        lane : int or None, default None
+            The lane the trial goes out on under ``--gpu-place side``, its card counted from 0 or -1 for the
+            CPU workers, None to place it by the shares.
 
         Returns
         -------
@@ -4710,13 +4809,16 @@ class Runner:
         # the injected draws' tags: the trial the card's share is counted over
         itags = [f"{tag}_inj"] if one else [f"{tag}_d{j + 1}_inj" for j in range(len(draws))]
         # the automatic share goes out with the trial, which keeps it (the record, a resume), and a
-        # reproduced trial goes out with the shares it was recorded with
-        if shares is None and getattr(self, "_repro", None) is not None:
-            shares = self._repro.shares_for_tag(tag)
-        shares = list(shares) if shares is not None else self._card_shares_now()
-        if shares is not None:
-            self._card_trial_shares[tag] = shares
-        where = self._card_trial_where(tag, shares)
+        # reproduced trial goes out with the shares it was recorded with.  A lane's trial carries none
+        if lane is not None:
+            shares, where = None, int(lane)
+        else:
+            if shares is None and getattr(self, "_repro", None) is not None:
+                shares = self._repro.shares_for_tag(tag)
+            shares = list(shares) if shares is not None else self._card_shares_now()
+            if shares is not None:
+                self._card_trial_shares[tag] = shares
+            where = self._card_trial_where(tag, shares)
         if where is None:                         # each trial's injected draws shared out
             if ctag is not None:
                 calls.append(lambda: self._reduce(cfg, None, tag=ctag))
@@ -5471,6 +5573,11 @@ class Runner:
         c = self.cfg
         n_iter = c.per_annulus(c.n_iter, ia)
         opt = self._make_optimizer(ia)
+        cards = self._card_lanes()
+        if cards:
+            if self._search_lanes(ia, n_iter, opt, cards):
+                return self._search_annulus(ia)
+            return
         if self._pipelined():
             if self._search_pipeline(ia, n_iter, opt):
                 return self._search_annulus(ia)
@@ -5568,7 +5675,8 @@ class Runner:
         return self._recal_apply(ia, rc)
 
     def _eval_bookkeeping(self, ia: int, n_iter: int, i: int, phase: str, rec: EvalRecord, inj: EvalImages,
-                          clean: Optional[EvalImages], t_loop: float, checkpoint: bool = True) -> None:
+                          clean: Optional[EvalImages], t_loop: float, checkpoint: bool = True,
+                          count_batch: bool = True) -> None:
         """Do everything after a trial enters the history.
 
         That is the cards' log lines, a step of the automatic share (:meth:`_card_adapt`), which the trials
@@ -5600,13 +5708,17 @@ class Runner:
             No longer used.
         checkpoint : bool, default True
             Whether to take the checkpoint, False inside a batch, which is checkpointed after its last trial.
+        count_batch : bool, default True
+            Whether the trial counts toward the stretches of the trials in flight (:meth:`_batch_adapt`), False for
+            a card lane's trial (:meth:`_search_lanes`).
         """
         c = self.cfg
         t0 = time.time()
         for line in getattr(self.reducer, "take_card_notes", lambda: [])():
             self.log(line)
         self._card_adapt(ia, rec)                  # the trials that go out next carry a new share
-        self._batch_adapt(ia)                      # and go out to a new number in flight
+        if count_batch:
+            self._batch_adapt(ia)                  # and go out to a new number in flight
         bi, bs = self.history.best()
         tb = time.time()
         if i == bi and inj.image is not None and inj.image.ndim == 2:
@@ -5914,8 +6026,20 @@ class Runner:
         -------
         pending : list of dict or None
             Each trial's ``phase``, ``x``, ``tag``, ``draws``, ``rng_after`` and, under the automatic share,
-            ``card_shares``, in JSON, None with none in flight.
+            ``card_shares``, in JSON, None with none in flight.  With the cards on lanes of their own
+            (:meth:`_search_lanes`) each also gives its ``lane``, its card or -1 for the CPU workers,
+            ``asked_at`` and ``rng_before``, the CPU workers' lane's trials first.
         """
+        lanes = getattr(self, "_lanes", None)
+        if lanes:
+            items = [it for L in lanes for it in L["pend"]]
+            if not items:
+                return None
+            return [{"phase": it["phase"], "x": [float(v) for v in it["x"]], "tag": it["tag"],
+                     "draws": [[list(s.as_tuple()) for s in d] for d in it["draws"]],
+                     "rng_after": it.get("rng_after"), "rng_before": it.get("rng_before"),
+                     "lane": int(it.get("lane", -1)), "asked_at": it.get("asked_at")}
+                    for it in items]
         pend = getattr(self, "_inflight", None)
         if not pend:
             return None
@@ -5930,34 +6054,56 @@ class Runner:
 
         They must continue this annulus' history, the first being its next evaluation, else they are asked
         again.  Each keeps the shares it went out with (``card_shares``), so its jobs go to the same cards,
-        unless the placement changed (:meth:`_card_place_moved`), when :meth:`_resume_items` drops them.
+        unless the placement changed (:meth:`_card_place_moved`), when :meth:`_resume_items` drops them.  The
+        trials of the lanes (:meth:`_search_lanes`) are tagged in the order they were asked and scored in the
+        order they came in, so theirs must be this annulus' distinct tags, none past the history's length and
+        the trials in flight.
 
         Returns
         -------
         items : list of dict
-            Each trial's ``phase``, ``x``, ``cfg``, ``tag``, ``draws``, ``rng_after`` and ``card_shares``.
+            Each trial's ``phase``, ``x``, ``cfg``, ``tag``, ``draws``, ``rng_after`` and ``card_shares``, and
+            ``lane``, ``asked_at`` and ``rng_before`` for a trial of the lanes.
         """
         raw, self._resume_pending = getattr(self, "_resume_pending", None), None
         nxt = f"a{self.ia + 1}_e{len(self.history) + 1}"
-        if raw and raw[0].get("tag") != nxt:
+        if raw and any("lane" in d for d in raw):
+            pre = f"a{self.ia + 1}_e"
+            tags = [str(d.get("tag", "")) for d in raw]
+            nums = [int(t[len(pre):]) if t.startswith(pre) and t[len(pre):].isdigit() else -1 for t in tags]
+            if min(nums) < 1 or len(set(nums)) != len(nums) or max(nums) > len(self.history) + len(raw):
+                self.log(f"  (checkpoint's trials in flight on the lanes, {', '.join(tags)}, do not continue the "
+                         f"{len(self.history)} evaluations of annulus {self.ia + 1}: asked again)")
+                raw = None
+        elif raw and raw[0].get("tag") != nxt:
             self.log(f"  (checkpoint's trials in flight start at {raw[0].get('tag')}, not {nxt}: asked again)")
             raw = None
         items = []
         for d in raw or []:
             x = np.asarray(d["x"], float)
-            items.append({"phase": d["phase"], "x": x, "cfg": self.space.decode(x), "tag": d["tag"],
-                          "draws": [[Source(*s) for s in dr] for dr in d["draws"]],
-                          "rng_after": d["rng_after"], "card_shares": d.get("card_shares")})
+            it = {"phase": d["phase"], "x": x, "cfg": self.space.decode(x), "tag": d["tag"],
+                  "draws": [[Source(*s) for s in dr] for dr in d["draws"]],
+                  "rng_after": d["rng_after"], "card_shares": d.get("card_shares")}
+            if "lane" in d:
+                it.update(lane=int(d["lane"]), asked_at=d.get("asked_at"), rng_before=d.get("rng_before"))
+            items.append(it)
         return items
 
-    def _resume_items(self) -> List[Dict[str, Any]]:
+    def _resume_items(self, lanes: bool = False) -> List[Dict[str, Any]]:
         """Return the trials a checkpoint had in flight (:meth:`_take_resume_pending`), to go out again.
 
         Each keeps the shares it went out with, unless this resume changed the placement
         (:meth:`_card_place_moved`).  Its shares were then of the other kind, of the trials or of their
         injected draws, so it goes out with the share of the moment, which its record then carries.  Read
         as the new kind, the old shares had sent 5 of a resume's first 30 trials to the card, which then
-        idled for 23 minutes (a user's note of 2026-11-30).
+        idled for 23 minutes (a user's note of 2026-11-30).  The trials of the lanes (:meth:`_search_lanes`)
+        that go out again on a search without them are tagged afresh from the next evaluation, in order, since
+        their tags were in the order they were asked, not scored.
+
+        Parameters
+        ----------
+        lanes : bool, default False
+            Whether they go out on the lanes.
 
         Returns
         -------
@@ -5969,11 +6115,461 @@ class Runner:
             for it in items:
                 it["card_shares"] = None
             place = self._card_place()
-            what = {"whole": "the trials", "split": "the injected draws"}
-            self.log(f"  card: the {len(items)} trial(s) in flight went out with shares of "
-                     f"{what['split' if place == 'whole' else 'whole']}, so they go out again with the share of "
-                     f"{what[place]} now")
+            was = self._card_place_saved if self._card_place_saved in ("whole", "split") else "split"
+            now = "on the CPU workers' lane" if place == "side" else f"with the share of {_PLACE_WHAT[place]}"
+            self.log(f"  card: the {len(items)} trial(s) in flight went out with shares of {_PLACE_WHAT[was]}, "
+                     f"so they go out again {now} now")
+        if not lanes and any("lane" in it for it in items):
+            for k, it in enumerate(items):
+                it["tag"] = f"a{self.ia + 1}_e{len(self.history) + k + 1}"
+                it.pop("lane", None)
         return items
+
+    # -- the cards on lanes of their own (--gpu-place side) --------------------------------
+    #: trials between two lines on the lanes' pace (:meth:`_lane_note`), the stretch of the automatic share
+    #: these lines replace
+    LANE_NOTE_EVERY = 25
+
+    def _card_queue(self) -> int:
+        """Return the trials each card's lane keeps queued (``PartitionedReducer.card_queue``, ``--gpu-queue``).
+
+        Returns
+        -------
+        k : int
+            At least 1, :data:`klip_tpe.parallel.CARD_QUEUE` for a reducer that says none.
+        """
+        from .parallel import CARD_QUEUE
+        try:
+            return max(int(getattr(self.reducer, "card_queue", CARD_QUEUE) or CARD_QUEUE), 1)
+        except (TypeError, ValueError):
+            return CARD_QUEUE
+
+    def _card_lanes(self) -> List[int]:
+        """Return the cards that get a lane of their own in this annulus' search, under ``--gpu-place side``.
+
+        Returns
+        -------
+        cards : list of int
+            Each card up in the pool with a share above 0, counted from 0.  Empty under another placement, in a
+            reproduction, which takes its trials in the history's order (:meth:`reproduce`), without a card, and
+            where the pipelined search keeps no trials in flight (a serial reducer, the k-scan modes).
+        """
+        if self._card_place() != "side" or getattr(self, "_repro", None) is not None:
+            return []
+        if not isinstance(self.reducer, PartitionedReducer) or not self._parallel_reducer() \
+                or not self.SHARE_CLEAN or self._kscan_active():
+            return []
+        try:
+            if max(self.reducer.card_shares_start() or [0.0]) <= 0:
+                return []
+        except ValueError:
+            return []
+        self._start_workers()                     # the pool knows which cards it has
+        cs = self.reducer.card_summary()
+        if not cs:
+            return []
+        # a card of share 0 among several (--gpu-share 0,8) is turned off
+        return [int(c.get("index", k)) for k, c in enumerate(cs.get("cards") or [])
+                if c.get("up", True) and float(c.get("share", 1.0) or 0.0) > 0]
+
+    def _lane_rng(self, ia: int, card: int) -> np.random.Generator:
+        """Return a card lane's own generator in an annulus, for its proposals, their projection and their draws.
+
+        The CPU workers' lane keeps the run's (:attr:`rng`), so it draws from the stream it draws from with no
+        card.  A card's starts from the run's seed, the annulus and the card, or where the checkpoint left it,
+        and goes on through the annulus' re-calibrations.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        card : int
+            The card, counted from 0.
+
+        Returns
+        -------
+        rng : numpy.random.Generator
+            The generator.
+        _lane_rngs : dict
+            It, kept by annulus and card, made at the first call.
+        """
+        rngs = self.__dict__.setdefault("_lane_rngs", {})
+        key = (int(ia), int(card))
+        g = rngs.get(key)
+        if g is None:
+            g = np.random.default_rng([int(self.cfg.seed or 0), int(ia), 0xCA2D, int(card)])
+            st = (getattr(self, "_lane_rng_states", None) or {}).get(key)
+            if st is not None:
+                g.bit_generator.state = st
+            rngs[key] = g
+        return g
+
+    def _lane_rngs_saved(self) -> Optional[List[Dict[str, Any]]]:
+        """Return the cards' lanes' generators in this annulus, as the checkpoint keeps them.
+
+        Returns
+        -------
+        states : list of dict or None
+            Each lane's ``annulus``, ``card`` and ``state``, None without lanes in this annulus.
+        """
+        out = [{"annulus": ia, "card": k, "state": g.bit_generator.state}
+               for (ia, k), g in sorted((getattr(self, "_lane_rngs", None) or {}).items()) if ia == self.ia]
+        return out or None
+
+    def _search_lanes(self, ia: int, n_iter: int, opt, cards: Sequence[int]) -> bool:
+        """Search an annulus with each card on a lane of its own, beside the CPU workers' (``--gpu-place side``).
+
+        A run with a card should never be slower than the CPU alone (a user's note of 2026-12-06).  Under a share
+        of the trials the search waited for its oldest trial, a card's among them, while the CPU workers idled
+        behind it, and the share was only as good as its estimates of the two sides' speeds.  Here the CPU
+        workers' lane is :meth:`_search_pipeline` as it runs with no card: ``batch`` trials in flight, or the
+        number ``--batch auto`` moves, the next asked as its oldest is scored, from the run's generator.  Each
+        card's lane keeps :meth:`_card_queue` trials queued on its card, and asks for the next, from a generator
+        of its own (:meth:`_lane_rng`), whenever it has fewer.  Each proposal is asked from the trials scored so
+        far on every lane, the pending ones counting as in :meth:`_ask_history`.  Each trial enters the history
+        as it is scored, its record giving its lane (``meta['trial_card']``, -1 for the CPU workers) and the
+        history's length it was asked at (``meta['asked_at']``).  The main thread takes whichever lane's oldest
+        trial is ready first, the CPU workers' first (:meth:`_lanes_wait`).
+
+        The budget counts every lane's trials in flight.  Once all of it is asked for, the search ends as the
+        CPU workers' lane scores its last trial.  A card's trials then done are taken, and those still running
+        are dropped (:meth:`_lanes_end`), so the history can end a few trials short of ``n_iter``.  A
+        re-calibration drops every lane's trials in flight, and puts each lane's generator back where it was
+        after the trial that triggered it or before its first trial dropped.  The checkpoint keeps every lane's
+        trials in flight and generator.  A resume sends each trial on its lane again, or on the CPU workers'
+        lane when its card is gone, before it asks for anything new.  The trajectory depends on the timing, as
+        under ``--batch auto``, and a reproduction takes the trials in the history's order, each where its
+        record says it went (:meth:`reproduce`).
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        n_iter : int
+            The annulus' number of evaluations.
+        opt : Optimizer
+            The optimizer.
+        cards : sequence of int
+            The cards that get a lane (:meth:`_card_lanes`).
+
+        Returns
+        -------
+        restarted : bool
+            True when a re-calibration restarted the annulus.
+        """
+        c = self.cfg
+        auto = bool(getattr(c, "batch_auto", False))
+        n = max(int(c.n_remeasure), 1)
+        per_trial = n + (1 if self._needs_clean() else 0)
+        b = self._batch_now()
+        window = max(b, int(c.batch_max)) if auto else b      # the CPU workers' lane's most trials in flight
+        kq = self._card_queue()
+        lanes: List[Dict[str, Any]] = [{"card": -1, "q": _ReductionQueue(max(window * per_trial, 2)),
+                                        "pend": collections.deque(), "rng": self.rng}]
+        lanes += [{"card": int(k), "q": _ReductionQueue(max(kq * per_trial, 2)), "pend": collections.deque(),
+                   "rng": self._lane_rng(ia, k)} for k in cards]
+        by_card = {L["card"]: L for L in lanes}
+        self._lanes = lanes
+        on_draw = (lambda j, nd, r, i_, c_: self._on_draw(ia, j, nd, r, i_, c_)) if n > 1 else None
+
+        def in_flight():
+            return sum(len(L["pend"]) for L in lanes)
+
+        def dispatch(L, item):
+            item["t0"], item["back"], item["ready"], item["lane"] = time.time(), [], [], L["card"]
+            if item.get("asked_at") is None:              # a trial in flight of a checkpoint saved without lanes
+                item["asked_at"] = len(self.history)
+            calls = self._timed(self._trial_calls(item["cfg"], item["draws"], item["tag"], lane=L["card"]),
+                                item["back"])
+            # each call notes when it is done, scored too: when the trial is ready for this thread
+            scored = self._timed(self._scored_calls(calls, item["draws"]), item["ready"])
+            item["calls"] = len(scored)
+            item["futs"] = [L["q"].submit(fn) for fn in scored]
+            L["pend"].append(item)
+
+        def ask(L, k_new):
+            rng = L["rng"]
+            before = rng.bit_generator.state
+            props = opt.ask(self._ask_history([it for M in lanes for it in M["pend"]]), rng, k_new)
+            for pr in props:
+                phase = pr.flags.get("phase", "tpe")
+                x = self._project(pr.x, is_random=phase in ("warmup", "explore", "random"), rng=rng)
+                cfg = self.space.decode(x)
+                draws = [self._draw_sources(cfg, self.contrast, rng=rng) for _ in range(n)]
+                item = {"phase": phase, "x": x, "cfg": cfg, "draws": draws,
+                        "tag": f"a{ia+1}_e{len(self.history) + in_flight() + 1}", "asked_at": len(self.history),
+                        "rng_before": before, "rng_after": rng.bit_generator.state}
+                before = item["rng_after"]
+                dispatch(L, item)
+
+        def refill():
+            # the CPU workers' lane first, back to the trials in flight asked for, as with no card
+            k = min(self._batch_now() - len(lanes[0]["pend"]), n_iter - len(self.history) - in_flight())
+            if k > 0:
+                ask(lanes[0], k)
+            if len(lanes) == 1 or n_iter - len(self.history) - in_flight() <= 0:
+                return
+            cs = self.reducer.card_summary() or {}
+            up = {int(cc.get("index", j)): bool(cc.get("up", True)) for j, cc in enumerate(cs.get("cards") or [])}
+            for L in lanes[1:]:
+                while up.get(L["card"], False) and len(L["pend"]) < kq and n_iter - len(self.history) - in_flight() > 0:
+                    ask(L, 1)
+
+        try:
+            for item in self._resume_items(lanes=True):
+                dispatch(by_card.get(int(item.get("lane", -1)), lanes[0]), item)   # a card gone: the CPU workers'
+            if not in_flight() and len(self.history) < n_iter:
+                cpu = (f"{b} trials in flight to start with, adjusted every {int(c.batch_adapt_every)} trials "
+                       f"between {int(c.batch_min)} and {int(c.batch_max)}" if auto else f"{b} trials in flight")
+                who = "the card" if len(cards) == 1 else f"each of the {len(cards)} cards"
+                self.log(f"[ann {ia+1}] lanes: the CPU workers keep {cpu} and {who} {kq} queued, each lane asking "
+                         f"for its next trial as it scores one, from every trial scored so far")
+            refill()
+            self._lane_mark(ia)
+            acc = self._main_acc if isinstance(self._main_acc, dict) else None
+            if acc is not None:
+                # the main thread's wait for the CPU workers' oldest trial, as with no card: the time from its last
+                # CPU workers' trial done until the next was in, a card's trial in between not counting as busy
+                acc.setdefault("wait_cpu", 0.0)
+            t_loop = cpu_free = time.time()
+            while True:
+                if lanes[0]["pend"]:
+                    L, waited = self._lanes_wait(lanes)
+                else:
+                    # the budget is all asked for and the CPU workers' lane is done: a card's trials already in
+                    # are taken, and the search waits for no other
+                    L = next((M for M in lanes[1:] if M["pend"]
+                              and all(f is None or f.done() for f in M["pend"][0]["futs"])), None)
+                    waited = 0.0
+                    if L is None:
+                        break
+                item = L["pend"][0]
+                self._hb_eval(ia, len(self.history) + 1, n_iter, item["phase"])
+                t_take, w0 = time.time(), L["q"].wait_s
+                rdy = item.get("ready") or []
+                wait = max(t_take - max(rdy), 0.0) if rdy and len(rdy) >= item.get("calls", 0) else 0.0
+                rec, inj, clean = self._trial_finish(item["x"], item["cfg"], item["phase"], item["tag"],
+                                                     item["draws"], L["q"], on_draw, item["t0"], combine=n > 1,
+                                                     back=item["back"])
+                t_scored = time.time()
+                L["pend"].popleft()
+                rec.meta["asked_at"] = int(item["asked_at"])
+                i = self._append(rec)
+                rc = self._recal_check(ia, i)
+                if rc is not None and rc[0] == "reset":
+                    self._lanes_drop(lanes, trigger=(L, item))
+                    self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop,
+                                           count_batch=L["card"] < 0)
+                    return self._recal_apply(ia, rc)
+                t_rec = time.time()
+                refill()                            # the workers and the cards keep working through what follows
+                t_ask = time.time()
+                self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop,
+                                       count_batch=L["card"] < 0)
+                self._lane_note(ia, L["card"], [M["card"] for M in lanes])
+                if acc is not None:
+                    waited_q = L["q"].wait_s - w0
+                    acc["n"] += 1
+                    acc["wait"] += waited + waited_q
+                    acc["trial_wait"] += wait
+                    acc["score"] += t_scored - t_take - waited_q
+                    acc["record"] += t_rec - t_scored
+                    acc["propose"] += t_ask - t_rec
+                    acc["rest"] += time.time() - t_ask
+                    for kk, v in (getattr(self, "_rest_split", None) or {}).items():
+                        acc["rest_" + kk] = acc.get("rest_" + kk, 0.0) + float(v)
+                    if L["card"] < 0:
+                        acc["wait_cpu"] += max(min(max(rdy) if rdy else t_take, t_take) - cpu_free, 0.0)
+                if L["card"] < 0:
+                    cpu_free = time.time()
+                if rc is not None:
+                    self._recal_apply(ia, rc)
+                t_loop = time.time()
+            self._lanes_end(ia, lanes)
+            return False
+        finally:
+            self._lanes = None
+            for L in lanes:
+                L["q"].close()
+
+    def _lanes_wait(self, lanes: Sequence[Dict[str, Any]]) -> Tuple[Dict[str, Any], float]:
+        """Wait until a lane's oldest trial is ready, its reductions back and scored, and return that lane.
+
+        The CPU workers' lane comes first when several are ready, so with the cards on the side its trials are
+        taken as they would be with no card.  Waiting services the live window, as :func:`klip_tpe.parallel.pump_wait`
+        does.
+
+        Parameters
+        ----------
+        lanes : sequence of dict
+            The lanes, the CPU workers' first, each with its trials in flight (``pend``), oldest first.
+
+        Returns
+        -------
+        lane : dict
+            The lane whose oldest trial is ready.
+        waited : float
+            Seconds the main thread waited for it, 0 when one was ready at once.
+        """
+        import concurrent.futures as _cf
+        from .parallel import run_idle_hooks
+        t0, waited = time.time(), False
+        while True:
+            for L in lanes:
+                if L["pend"] and all(f is None or f.done() for f in L["pend"][0].get("futs") or []):
+                    return L, (time.time() - t0 if waited else 0.0)
+            waited = True
+            futs = [f for L in lanes if L["pend"] for f in L["pend"][0].get("futs") or []
+                    if f is not None and not f.done()]
+            if futs:
+                _cf.wait(futs, timeout=0.1, return_when=_cf.FIRST_COMPLETED)
+            run_idle_hooks()
+
+    def _lanes_drop(self, lanes: Sequence[Dict[str, Any]], trigger=None) -> int:
+        """Drop every lane's trials in flight, the reductions not yet started with them.
+
+        For a re-calibration (``trigger``) each lane's generator goes back: the triggering trial's lane to
+        where it was after that trial, as :meth:`_search_pipeline` puts the run's, and each other lane to where
+        it was before its first trial dropped.
+
+        Parameters
+        ----------
+        lanes : sequence of dict
+            The lanes.
+        trigger : tuple of (dict, dict) or None, default None
+            The lane and the trial that triggered a re-calibration, None at the search's end.
+
+        Returns
+        -------
+        dropped : int
+            Number of trials dropped.
+        lanes : sequence of dict
+            Each one's ``pend`` emptied, its queue closed and, with ``trigger``, its generator put back.
+        _card_trial_card, _card_trial_shares : dict
+            The dropped trials' entries taken off.
+        """
+        n = 0
+        for L in lanes:
+            if trigger is not None:
+                if L is trigger[0] and trigger[1].get("rng_after") is not None:
+                    L["rng"].bit_generator.state = trigger[1]["rng_after"]
+                elif L["pend"] and L["pend"][0].get("rng_before") is not None:
+                    L["rng"].bit_generator.state = L["pend"][0]["rng_before"]
+            for it in L["pend"]:
+                self._card_trial_card.pop(it["tag"], None)
+                self._card_trial_shares.pop(it["tag"], None)
+            n += len(L["pend"])
+            L["pend"].clear()
+            L["q"].close()
+        return n
+
+    def _lanes_end(self, ia: int, lanes: Sequence[Dict[str, Any]]) -> None:
+        """End an annulus' search on the lanes, its budget all asked for and the CPU workers' lane done.
+
+        The cards' trials still running are dropped, with a line, since the search never waits for a card.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        lanes : sequence of dict
+            The lanes.
+
+        Returns
+        -------
+        _lane_tally : dict
+            The annulus' count of dropped trials grown.
+        """
+        tags = [it["tag"] for L in lanes[1:] for it in L["pend"]]
+        self._lanes_drop(lanes)
+        if not tags:
+            return
+        t = self.__dict__.setdefault("_lane_tally", {}).setdefault(ia, {"trials": collections.Counter(), "dropped": 0})
+        t["dropped"] += len(tags)
+        self.log(f"[ann {ia+1}] the CPU workers' lane has scored its last trial of the budget, so the "
+                 f"{len(tags)} trial{'s' * (len(tags) != 1)} still on the card{'s' * (len(lanes) > 2)} "
+                 f"({', '.join(tags)}) {'are' if len(tags) != 1 else 'is'} dropped: the search never waits for a card")
+
+    def _lane_mark(self, ia: int) -> None:
+        """Start the stretch of the lanes' next line (:meth:`_lane_note`), as a search on the lanes starts.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        _lane_win : dict
+            The stretch's start, its time, its trials by lane and the CPU workers' and the cards' counts.
+        _lane_tally : dict
+            The annulus' trials by lane and those dropped, made at its first search.
+        """
+        self.__dict__.setdefault("_lane_tally", {}).setdefault(ia, {"trials": collections.Counter(), "dropped": 0})
+        self._lane_win = {"t": time.time(), "n": collections.Counter(), "cpu": self._cpu_counts(),
+                          "card": self._card_counts()}
+
+    def _lane_note(self, ia: int, card: int, lanes: Sequence[int]) -> None:
+        """Count a trial of a lane in, and every :attr:`LANE_NOTE_EVERY` trials log each lane's pace.
+
+        The line gives each lane's trials over the stretch, their number an hour and how busy its workers were:
+        the CPU workers' time in jobs, or the card's.  Without a share the line is what is left of the
+        re-balances' monitoring (a user's note of 2026-12-06).  Each line goes into ``card_lanes.jsonl`` in the
+        run directory too.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        card : int
+            The trial's lane, its card or -1 for the CPU workers.
+        lanes : sequence of int
+            Every lane, -1 first.
+
+        Returns
+        -------
+        _lane_tally : dict
+            The annulus' trials by lane, this one counted.
+        _lane_win : dict
+            The next stretch's start, after a line.
+        card_lanes.jsonl : file
+            A line appended in the run directory for each stretch.
+        """
+        t = self.__dict__.setdefault("_lane_tally", {}).setdefault(ia, {"trials": collections.Counter(), "dropped": 0})
+        t["trials"][int(card)] += 1
+        w = getattr(self, "_lane_win", None)
+        if not isinstance(w, dict):
+            return
+        w["n"][int(card)] += 1
+        total = sum(w["n"].values())
+        if total < max(int(self.LANE_NOTE_EVERY), 1):
+            return
+        now = {"t": time.time(), "cpu": self._cpu_counts(), "card": self._card_counts()}
+        span = max(now["t"] - w["t"], 1e-9)
+        busy: Dict[int, Optional[float]] = {k: None for k in lanes}
+        if now["cpu"] is not None and w["cpu"] is not None:
+            dt = max(now["cpu"]["t"] - w["cpu"]["t"], 1e-9)
+            busy[-1] = min(max(now["cpu"]["busy_s"] - w["cpu"]["busy_s"], 0.0)
+                           / (max(int(now["cpu"]["workers"]), 1) * dt), 1.0)
+        if now["card"] is not None and w["card"] is not None and len(now["card"]["cards"]) == len(w["card"]["cards"]):
+            dt = max(now["card"]["t"] - w["card"]["t"], 1e-9)
+            for k, (c1, c0) in enumerate(zip(now["card"]["cards"], w["card"]["cards"])):
+                if k in busy:
+                    busy[k] = min(max(c1["busy_s"] - c0["busy_s"], 0.0) / (c1["workers"] * dt), 1.0)
+        names = {k: "the CPU workers" if k < 0 else ("the card" if len(lanes) == 2 else f"card {k}") for k in lanes}
+        parts = [f"{names[k]} {w['n'][k]} ({_per_hour(w['n'][k], span)}"
+                 + ("" if busy[k] is None else f", busy {100 * busy[k]:.0f} %") + ")" for k in lanes]
+        self.log(f"[ann {ia+1}] lanes over the last {total} trials ({_dur(span)}): " + ", ".join(parts))
+        entry = {"annulus": ia + 1, "after_trials": len(self.history), "span_s": round(span, 1),
+                 "lanes": [{"card": int(k), "trials": int(w["n"][k]), "per_hour": round(3600.0 * w["n"][k] / span, 2),
+                            "busy": None if busy[k] is None else round(busy[k], 4)} for k in lanes],
+                 "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        try:
+            with open(os.path.join(self.run_dir, "card_lanes.jsonl"), "a") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError as exc:                       # a record for the reader, never fatal
+            self.log(f"  card_lanes.jsonl: {exc!r}")
+        self._lane_win = {"t": now["t"], "n": collections.Counter(), "cpu": now["cpu"], "card": now["card"]}
 
     #: a stage is worth a log line once it has run this many times the recent median
     #: evaluation -- generous, because the honest spread of an evaluation on a shared
@@ -8600,18 +9196,23 @@ class Runner:
                         f"{self.cfg.bench_tag} {os.path.basename(os.path.abspath(self.run_dir))}\n")
             if card:
                 # read for the next run's --gpu-share; '#' keeps it out of the rows
-                said = (f"auto, {_shares_text(card['shares_end'])} at the end" if card.get("shares_end")
-                        else _shares_text(card.get("shares") or [card["share"]]))
-                f.write(f"# card: share {said}, {card['workers']} workers, {card['jobs']} jobs, "
+                said = ("lanes of their own (--gpu-place side)" if self._card_place() == "side" else
+                        "share " + (f"auto, {_shares_text(card['shares_end'])} at the end" if card.get("shares_end")
+                                    else _shares_text(card.get("shares") or [card["share"]])))
+                f.write(f"# card: {said}, {card['workers']} workers, {card['jobs']} jobs, "
                         f"busy {100 * card['busy_fraction']:.0f} % of the time since the pool started"
                         + ("" if card["up"] else f", left out: {card['why_down']}") + "\n")
                 for c in card["annuli"]:
                     each = c.get("cards_busy_fraction") or []
+                    ln = c.get("lanes") or {}
                     f.write(f"# card annulus {int(c['annulus']):d}: {int(c['jobs'])} jobs of {int(c['marked'])} "
                             f"marked, busy {100 * float(c['busy_fraction']):.0f} % of the search's "
                             f"{float(c['search_s']):.0f} s" + (" since the resume" if c.get("since_resume") else "")
                             + (" (" + ", ".join(f"card {k} {100 * float(b):.0f} %" for k, b in enumerate(each)) + ")"
                                if len(each) > 1 else "")
+                            + (f", trials on the lanes: CPU workers {int(ln.get('cpu', 0))}, "
+                               + " and ".join(f"card {k} {int(v)}" for k, v in enumerate(ln.get("cards") or []))
+                               + (f", {int(ln['dropped'])} dropped" if ln.get("dropped") else "") if ln else "")
                             + (f", share {_shares_text(c['shares_end'])} at its end" if c.get("shares_end") else "")
                             + "\n")
             for m in main:
@@ -9509,6 +10110,7 @@ class Runner:
                 # proposals asked and dispatched but not yet in the history (RunConfig.batch_mode
                 # "pipeline"): a resume reduces them again before it asks for anything new
                 "pending": self._pending_state(),
+                "lane_rngs": self._lane_rngs_saved(),       # the cards' lanes' generators (--gpu-place side)
                 "extends": int(getattr(self, "_extends", 0)),
                 "card_shares": shares, "card_shares_auto": auto,
                 "card_place": self._card_place(),
@@ -9526,7 +10128,7 @@ class Runner:
         -------
         text : str
             The checkpoint, ``card_shares`` and ``card_shares_auto`` among it with a card's share, ``card_place``,
-            and in a reproduction ``reproduce_of``.
+            ``lane_rngs`` with the cards on lanes of their own, and in a reproduction ``reproduce_of``.
         """
         h = snap["history"]
         st = {
@@ -9545,6 +10147,8 @@ class Runner:
             st["card_shares_auto"] = bool(snap.get("card_shares_auto", True))
         if snap.get("card_place") is not None:
             st["card_place"] = snap["card_place"]
+        if snap.get("lane_rngs"):
+            st["lane_rngs"] = snap["lane_rngs"]
         if snap.get("reproduce_of") is not None:
             st["reproduce_of"] = snap["reproduce_of"]
         t_s = time.time()
@@ -9720,6 +10324,10 @@ class Runner:
         self._card_shares_auto = st.get("card_shares_auto") is not False   # before 2026-12-06 the automatic one
         self._card_place_ckpt = st.get("card_place")    # None in a run saved before 2026-11-29
         self._card_place_saved = self._card_place_ckpt
+        # where the cards' lanes' generators were (--gpu-place side), for the annulus the checkpoint is in
+        self._lane_rngs = {}
+        self._lane_rng_states = {(int(e["annulus"]), int(e["card"])): e["state"]
+                                 for e in (st.get("lane_rngs") or []) if isinstance(e, dict) and "state" in e}
         self._reproduce_of = st.get("reproduce_of")      # the run this directory reproduces, if any
         self.wall_prev = float(st.get("wall_s", 0.0))
         # A crash can leave half a line at the end of the logs, past every line a checkpoint

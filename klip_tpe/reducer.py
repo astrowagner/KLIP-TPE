@@ -3508,16 +3508,21 @@ class PartitionedReducer(Reducer):
         Percent of the search's trials each card takes, under ``card_place="whole"``, or of their injected
         draws (:class:`klip_tpe.parallel.CardSpec`), one number for every card or one per card, set before
         the pool starts.  None or 0 uses no card.  Under the automatic share it is where the share starts.
+        Under ``card_place="side"`` it only turns each card on or off.
     card_workers : int
         Number of worker processes on each card, sharing the card's queue.
     card_rule : {"trial", "job"}
         How the shares pick the cards' jobs (:class:`klip_tpe.parallel.CardSpec`), the lowest-hash jobs
         of each trial up to the shares by default.
-    card_place : {"whole", "split"} or None
-        Where the shares send the search's trials (:data:`klip_tpe.parallel.CARD_PLACES`): each trial
-        wholly to a card or to the CPU workers, its clean reduction with it, or each trial's injected
-        draws shared out among them.  None takes the run's own, ``"whole"`` for a new run and the
-        checkpoint's on a resume (:meth:`klip_tpe.runner.Runner._card_place`).
+    card_place : {"side", "whole", "split"} or None
+        Where the search's trials go (:data:`klip_tpe.parallel.CARD_PLACES`): each card a lane of its own,
+        with its own proposals, beside the CPU workers' (:meth:`klip_tpe.runner.Runner._search_lanes`), each
+        trial wholly to a card or to the CPU workers by the shares, its clean reduction with it, or each
+        trial's injected draws shared out among them.  None takes the run's own, ``"side"`` for a new run and
+        the checkpoint's on a resume (:meth:`klip_tpe.runner.Runner._card_place`).
+    card_queue : int
+        Trials each card's lane keeps queued under ``card_place="side"``
+        (:data:`klip_tpe.parallel.CARD_QUEUE`).
     card_device : str or list of str or None
         The card the card workers use, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it.  None
         leaves the environment's, one card.
@@ -3587,9 +3592,12 @@ class PartitionedReducer(Reducer):
     #: how the share picks the card's jobs: ``"trial"``, the lowest-hash jobs of each trial up to
     #: the share, or ``"job"``, each job by its own slot, as runs did before 2026-11-15
     card_rule: str = "trial"
-    #: where the share sends the search's trials: ``"whole"``, each trial wholly to a card or to the
-    #: CPU workers, ``"split"``, its injected draws shared out among them, or None for the run's own
+    #: where the search's trials go: ``"side"``, each card a lane of its own beside the CPU workers',
+    #: ``"whole"``, each trial wholly to a card or to the CPU workers by the shares, ``"split"``, its
+    #: injected draws shared out among them, or None for the run's own
     card_place: Optional[str] = None
+    #: trials each card's lane keeps queued under ``card_place="side"`` (:data:`klip_tpe.parallel.CARD_QUEUE`)
+    card_queue: int = 2
     #: the run's own placement, which the runner sets for the lines on the cards when ``card_place`` is None
     card_place_run: Optional[str] = None
     #: the automatic share where a resumed run left it, one a card, which the runner sets for the pool's
@@ -4604,6 +4612,8 @@ class PartitionedReducer(Reducer):
                          "rule": str(self.card_rule)}
             if self.card_place is not None:
                 d["card"]["place"] = str(self.card_place)
+            if self.card_place == "side":
+                d["card"]["queue"] = int(self.card_queue)
             if any(v is not None for v in devs):
                 d["card"]["device"] = devs[0] if len(devs) == 1 else devs
             if int(self.card_adapt_every or 0) > 0:
