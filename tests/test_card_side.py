@@ -106,11 +106,12 @@ def _timed_runner(d, g=1.0, T=0.3, card=True, cache=True, logs=None, resume=Fals
     else:
         r = Runner(pr, space, obj, samp, cfg, d, log=say, callbacks=callbacks)
     st.seconds = g * T / (int(r.cfg.n_remeasure) + (1 if r._needs_clean() else 0))
-    orig, kept, lock = r._reduce, {}, threading.Lock()
+    orig, kept, lock, on_card = r._reduce, {}, threading.Lock(), []
 
     def reduce(cfg_, sources, k_scan=False, tag="", **kw):
         search = "_e" in tag and "val" not in tag
         if kw.get("card") and max(kw.get("card_shares") or [0.0]) > 0:
+            on_card.append(tag)
             st.run()
         elif search:
             time.sleep(T)
@@ -121,7 +122,7 @@ def _timed_runner(d, g=1.0, T=0.3, card=True, cache=True, logs=None, resume=Fals
                 kept[sources is None] = orig(cfg_, sources, k_scan=k_scan, tag=tag)
         return kept[sources is None]
     r._reduce = reduce
-    r._stand_in = st
+    r._stand_in, r._on_card = st, on_card
     return r
 
 
@@ -218,6 +219,20 @@ def test_the_lanes_records_lines_and_the_end_of_the_budget(tmp_path, monkeypatch
     assert st["card_place"] == "side" and "card_shares" not in st
     summ = open(os.path.join(d, "bench_summary.txt")).read()
     assert "# card: lanes of their own (--gpu-place side)" in summ and "trials on the lanes: CPU workers" in summ
+    # the card reduces the card lane's search trials and nothing else: not the seed, the calibration or the
+    # validation, which reduce on the CPU workers under every placement (a note from the GitHub agent, 2026-12-06)
+    assert r._on_card and all(re.fullmatch(r"a1_e\d+_(clean|inj)", t) for t in r._on_card), r._on_card
+    assert any(ln.startswith("  validation cand 1/") for ln in logs), "a validation ran"
+
+
+def test_a_sync_run_on_the_lanes_says_its_cpu_workers_lane_runs_as_the_pipeline(tmp_path):
+    """``batch_mode "sync"`` keeps no batches on the lanes, and the log says so once (a note from the GitHub agent,
+    2026-12-06)."""
+    logs = []
+    _run(_timed_runner(str(tmp_path / "run"), g=1.0, T=0.05, logs=logs, batch_mode="sync", batch=3, n_iter=[8]))
+    said = [ln for ln in logs if "the run's batch_mode is \"sync\"" in ln]
+    assert said == ['[ann 1] lanes: the run\'s batch_mode is "sync", but the CPU workers\' lane sends each next trial '
+                    'as its oldest is in, as the pipeline does, not its 3 trials a batch at a time'], said
 
 
 def test_a_lanes_trial_goes_wholly_to_its_lane(tmp_path):

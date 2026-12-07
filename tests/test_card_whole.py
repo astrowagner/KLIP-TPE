@@ -560,6 +560,28 @@ def test_auto_after_a_share_as_set_goes_on_from_that_share(tmp_path):
     assert "card_shares" not in none and "card_shares_auto" not in none, "no card, no share to go on from"
 
 
+def test_a_checkpoint_before_the_first_trial_keeps_the_share_the_trials_go_out_at(tmp_path):
+    """Under the automatic share, a checkpoint taken before a resumed process' first trial keeps the share the run
+    goes on from, a share as set within the automatic share's bounds, not the checkpoint's as it stood (a note from
+    the GitHub agent, 2026-12-06)."""
+    red, space, obj, samp, cfg = build_synthetic_run()
+    pr = PartitionedReducer(red.reducers)
+    pr.card_place = "whole"
+    d = str(tmp_path / "run")
+    pr.card_share, pr.card_adapt_every = 0.5, 0
+    r = _runner(pr, space, obj, samp, cfg, d)
+    r.ia, r.history = 0, None
+    low = json.loads(r._serialize_checkpoint(r._checkpoint_snapshot(False)))
+    assert low["card_shares"] == [0.5] and low["card_shares_auto"] is False
+    pr.card_share, pr.card_adapt_every = 50.0, 25
+    q = _runner(pr, space, obj, samp, cfg, d)
+    q._apply_checkpoint(low, same_frames=False)
+    assert q._card_shares_saved() == ([2.0], True), "before the first trial: the floor the trials go out at"
+    assert q._card_shares_now() == [2.0] and q._card_shares_saved() == ([2.0], True)
+    fresh = _runner(pr, space, obj, samp, cfg, str(tmp_path / "new"))
+    assert fresh._card_shares_saved() == (None, True), "a new run starts at the share as set"
+
+
 def test_turning_auto_on_in_a_run_at_a_number_gives_that_number(tmp_path, monkeypatch):
     """``card.json`` holds a run's share as set, so a command line that turns ``auto`` on passes it to the
     reducer (``card_shares_fixed_before``) for the automatic share to go on from, once."""

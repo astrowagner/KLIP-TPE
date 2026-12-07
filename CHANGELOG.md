@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — 2026-12-07 (after the review of the cards' lanes)
+
+- **Under the automatic share, a checkpoint taken before a resumed process' first trial keeps the share its trials
+  go out at** (`Runner._card_shares_saved`), a share as set within the automatic share's bounds.  It kept the
+  checkpoint's share as it stood, harmless but for a share below 2 % (a note from the GitHub agent, 2026-12-06).
+- **A run in `batch_mode "sync"` put on the lanes says that its CPU workers' lane runs as the pipeline does.**
+- Docs: RUNNING.md says that each annulus' seed runs on the CPU workers under side, as the calibration, the
+  validation and the stages after them do under every placement.  The docstrings of `Runner._draw_sources`,
+  `Runner._card_trial_where` and `cli._resolve_workers`.  Tests: `tests/test_card_side.py`, which checks that the
+  card reduces the card lane's search trials alone, and `tests/test_card_whole.py`.
+
 ## Unreleased — 2026-12-06 (the cards on lanes of their own)
 
 - **A new run gives each card a lane of its own beside the CPU workers'** (`--gpu-place side`, the default with a

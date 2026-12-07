@@ -2533,10 +2533,12 @@ class Runner:
     def _card_shares_saved(self) -> Tuple[Optional[List[float]], bool]:
         """Return the cards' share the checkpoint keeps, and whether it is the automatic share.
 
-        Under the automatic share it is the share where the re-balances left it.  Under a share as set it is
-        that share, from 2026-12-06, so a resume that turns the automatic share on goes on from the share the run
-        has been at (:meth:`_card_shares_resumed`).  The checkpoint kept the automatic share of the run's last
-        re-balance through a share as set before then (a user's note of 2026-12-05).
+        Under the automatic share it is the share where the re-balances left it, and before this process' first
+        trial the share the run goes on from (:meth:`_card_shares_kept`), a share as set within the automatic
+        share's bounds.  Under a share as set it is that share, from 2026-12-06, so a resume that turns the
+        automatic share on goes on from the share the run has been at (:meth:`_card_shares_resumed`).  The
+        checkpoint kept the automatic share of the run's last re-balance through a share as set before then (a
+        user's note of 2026-12-05).
 
         Returns
         -------
@@ -2546,6 +2548,9 @@ class Runner:
             Whether it is the automatic share.
         """
         if self._card_adaptive():
+            if not getattr(self, "_card_said", False):
+                # a checkpoint taken before the first trial goes out keeps the share the trials will go out at
+                return self._card_shares_kept(), True
             return (None if self._card_shares is None else [float(v) for v in self._card_shares]), True
         if self._card_place() == "side":
             return None, False
@@ -2679,7 +2684,9 @@ class Runner:
             The card, counted from 0, -1 for the CPU workers, None under ``"split"`` or without a card.
             A reproduction sends each trial where its record says it went
             (:meth:`klip_tpe.reproduce.RecordedRun.placement_for_tag`), whatever the run's last placement.
-            Under ``"side"`` a trial that no lane sends, such as an annulus' seed, goes to the CPU workers.
+            Under ``"side"`` a trial that no lane sends goes to the CPU workers, which with a card on the side is
+            only an annulus' seed.  The calibration, the validation and the stages after it reduce on the CPU
+            workers under every placement, without coming here.
         """
         if not isinstance(self.reducer, PartitionedReducer):
             return None
@@ -4410,14 +4417,28 @@ class Runner:
 
     # -- evaluation ------------------------------------------------------------
     def _draw_sources(self, cfg: Config, contrast: float, rng: Optional[np.random.Generator] = None) -> List[Source]:
-        """The sources one evaluation of ``cfg`` injects when the caller supplies none.
+        """Return the sources one evaluation of a configuration injects when the caller supplies none.
 
-        A fresh draw per evaluation, from the band this configuration defines (with
-        opt_width that band is the configuration's own mid-radius, which is why freezing is
-        meaningless there and stays off).  The non-default ``fixed_sources`` returns the
-        annulus' frozen set instead, which does not touch ``self.rng``.  ``rng`` is the
-        generator to draw from, None for the run's, a card lane's own under
-        ``--gpu-place side`` (:meth:`_search_lanes`).
+        Each evaluation draws afresh, from the band the configuration defines.  With ``opt_width`` that band is
+        the configuration's own mid-radius, which is why freezing is meaningless there and stays off.  The
+        non-default ``fixed_sources`` returns the annulus' frozen set instead, which draws nothing.
+
+        Parameters
+        ----------
+        cfg : Config
+            The configuration.
+        contrast : float
+            The sources' contrast.
+        rng : numpy.random.Generator or None, default None
+            The generator to draw from, None for the run's (:attr:`rng`), a card lane's own under
+            ``--gpu-place side`` (:meth:`_search_lanes`).
+
+        Returns
+        -------
+        sources : list of Source
+            The sources, ``n_sources`` of the annulus.
+        rng : numpy.random.Generator
+            The generator drawn from, moved on, unless the sources are the frozen set.
         """
         if self.cfg.fixed_sources and not self.cfg.opt_width:
             return self.search_sources(self.ia, contrast)
@@ -6239,7 +6260,9 @@ class Runner:
         trials in flight and generator.  A resume sends each trial on its lane again, or on the CPU workers'
         lane when its card is gone, before it asks for anything new.  The trajectory depends on the timing, as
         under ``--batch auto``, and a reproduction takes the trials in the history's order, each where its
-        record says it went (:meth:`reproduce`).
+        record says it went (:meth:`reproduce`).  A run in ``batch_mode "sync"``, as asked or as saved before
+        ``batch_mode`` existed, keeps no batches on the lanes.  Its CPU workers' lane runs as the pipeline does,
+        and the log says so.
 
         Parameters
         ----------
@@ -6324,6 +6347,10 @@ class Runner:
                 who = "the card" if len(cards) == 1 else f"each of the {len(cards)} cards"
                 self.log(f"[ann {ia+1}] lanes: the CPU workers keep {cpu} and {who} {kq} queued, each lane asking "
                          f"for its next trial as it scores one, from every trial scored so far")
+                if str(getattr(c, "batch_mode", "pipeline")).lower() == "sync" and b > 1 and not auto:
+                    self.log(f"[ann {ia+1}] lanes: the run's batch_mode is \"sync\", but the CPU workers' lane sends "
+                             f"each next trial as its oldest is in, as the pipeline does, not its {b} trials a batch "
+                             f"at a time")
             refill()
             self._lane_mark(ia)
             acc = self._main_acc if isinstance(self._main_acc, dict) else None

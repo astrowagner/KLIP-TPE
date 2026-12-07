@@ -811,7 +811,11 @@ it asks for anything new.  The trajectory depends on the timing, as under `--bat
 alone no longer gives the run.  `klip-tpe reproduce` replays it from its records, taking the trials in
 the history's order, each on the card or the CPU workers as its record says.  A run keeps its placement
 and its `--gpu-queue` across resumes (`card.json`), and a resume with `--gpu-place side` puts a run of
-whole or split trials on the lanes, its trials in flight going out again on the CPU workers' lane.
+whole or split trials on the lanes, its trials in flight going out again on the CPU workers' lane.  A run
+in `batch_mode "sync"`, as asked or as saved before `batch_mode` existed, evaluates its batches whole,
+and on the lanes its CPU workers' lane runs as the pipeline does instead, which the log says.  Each
+annulus' seed runs on the CPU workers, as the calibration, the validation and the stages after them do
+under every placement.
 
 `--gpu-place whole`, the default from 2026-11-29 to 2026-12-06, which the runs started then keep, sends
 each trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
@@ -834,8 +838,8 @@ sends it more than the share rounded up (`parallel.card_assign`).  Until 2026-11
 to the card when its own hash fell below the share, so the number of a trial's jobs on the card
 varied from trial to trial, and a trial that sent the card more jobs than it had workers waited
 on its second round.  A run started before then keeps that rule (`"rule": "job"` in
-`card.json`) until a resume names `--gpu-share`.  Under either placement the validation, the
-verify and the products stay on the CPU.  The card's images differ from the CPU's by about 1e-5
+`card.json`) until a resume names `--gpu-share`.  Under every placement the calibration, the validation,
+the verify and the products stay on the CPU.  The card's images differ from the CPU's by about 1e-5
 of the image noise, so a run with a card gives other scores than the same run without one, by far
 less than the draw scatter.  A run keeps its placement across resumes, in `card.json` (`place`)
 and in its checkpoint (`card_place`), and a resume with `--gpu-place` changes it, which starts

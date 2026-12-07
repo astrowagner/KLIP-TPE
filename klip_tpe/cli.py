@@ -123,8 +123,9 @@ def _resolve_workers(a, log=print) -> int:
 
     ``--workers auto`` is one thread per physical core (:func:`klip_tpe.parallel.resolve_workers`).  Under
     ``--gpu-place side`` with cards it leaves ``--threads-per-job`` threads, one CPU worker, for each card's lane,
-    whose host steps and scoring run beside the CPU workers (47 workers of 48 with one card, a user's note of
-    2026-12-06).  The CPU workers' lane then keeps its pace with no card.  A number, ``all`` or ``-k`` is taken as
+    whose host steps and scoring run beside the CPU workers (a user's note of 2026-12-06).  On patrick's 96 cores
+    at the default 2 threads a job, one card takes the budget from 96 threads, 48 workers, to 94 threads, 47
+    workers.  The CPU workers' lane then keeps its pace with no card.  A number, ``all`` or ``-k`` is taken as
     given.
 
     Parameters
