@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import time
 import types
 
 import numpy as np
@@ -721,7 +723,9 @@ def test_the_cards_lane_runs_its_trials_on_the_card(tmp_path):
         lane = "card" if where == 0 else "cpu"
         assert list(r["meta"]["job"]) == [lane] and list(r["meta"]["job_clean"]) == [lane], r["meta"]["job"]
     card = json.load(open(os.path.join(run_dir, "final_results.json")))["card"]
-    assert card["place"] == "side" and card["jobs"] == card["marked"] and card["refused"] == {}
+    # its lane's jobs, and those it took outside the search while it had a worker free (a user's note of 2026-12-08)
+    free = sum(int(c.get("free_won") or 0) for c in card["cards"])
+    assert card["place"] == "side" and card["jobs"] == card["marked"] + free and card["refused"] == {}
     assert any("2 workers on stand-in card (driver 0.0), a lane of the search's trials of its own, beside the CPU "
                "workers'" in ln for ln in logs), logs
     assert any(ln.startswith("[ann 1] lanes: the CPU workers keep 2 trials in flight and the card 2 queued")
@@ -768,3 +772,172 @@ def test_the_automatic_share_of_whole_trials_weighs_the_jobs_by_their_cost(tmp_p
         assert r["meta"]["trial_card"] == (0 if card_trial_pick(f"a1_e{r['index'] + 1}", shares) == 0 else -1)
         lane = "card" if r["meta"]["trial_card"] == 0 else "cpu"
         assert r["meta"]["job"][lane]["cost"] >= r["meta"]["job"][lane]["jobs"] * 1.0 > 0, r["meta"]["job"]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# a card with a worker free outside the search, the CPU workers backing up what it holds (a user's note of
+# 2026-12-08: the final grid's 446 min with the card idle)
+# ---------------------------------------------------------------------------------------------------------
+class _Timed:
+    """A partition reducer whose jobs take ``seconds`` more than its own, on whichever worker runs it."""
+
+    def __init__(self, r, seconds):
+        self.r, self.seconds = r, float(seconds)
+
+    def reduce(self, req):
+        import time as _t
+        _t.sleep(self.seconds)
+        return self.r.reduce(req)
+
+    def __getattr__(self, name):
+        return getattr(self.r, name)
+
+
+class _TimedCard(StandIn):
+    """A stand-in card whose jobs take ``seconds``, its images the CPU's."""
+
+    seconds = 0.0
+
+    def reduce(self, req):
+        time.sleep(self.seconds)
+        return super().reduce(req)
+
+
+def _free_pool(card_s, cpu_s=0.25, n=2, broken=False):
+    from klip_tpe.parallel import CardSpec, ProcessPool
+    from klip_tpe.synthetic import make_synthetic_partitions
+    reds = make_synthetic_partitions(["n1", "n2"], k_opts=[6, 12])
+    card_cls = type("Card", (_TimedCard,), {"seconds": float(card_s), "fail_every_job": bool(broken)})
+    spec = CardSpec({pid: card_cls(r) for pid, r in reds.items()}, 50.0, workers=1, place="side")
+    pool = ProcessPool({pid: _Timed(r, cpu_s) for pid, r in reds.items()}, n, card=spec)
+    deadline = time.time() + 30
+    while pool.card_summary()["ready"] < 1 and time.time() < deadline:
+        time.sleep(0.05)
+    return reds, pool
+
+
+def _free_jobs(k, free=True):
+    from klip_tpe.reducer import ReductionRequest
+    p = {"k_klip": 5, "bin": 12, "inrad": 8, "outrad": 30}
+    return [(pid, ReductionRequest(dict(p, k_klip=5 + j), None, False, f"t{j}_{pid}", card_free=free))
+            for j in range(k) for pid in ("n1", "n2")]
+
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("card_s,faster", [(0.05, True), (4.0, False)])
+def test_a_free_card_takes_waiting_jobs_and_a_slow_one_is_backed_up(card_s, faster):
+    """Jobs marked ``card_free`` wait for the CPU workers, and a card with a worker free takes one, so a fast card
+    shortens them.  Once nothing waits, a CPU worker takes a backup copy of the job a card holds, so a slow card
+    never makes them end later than the CPU workers alone, and each result says where it ran."""
+    reds, pool = _free_pool(card_s)
+    try:
+        jobs = _free_jobs(6)                         # 12 jobs of 0.25 s on 2 CPU workers: 1.5 s alone
+        t0 = time.time()
+        out = pool.map(jobs)
+        took = time.time() - t0
+        for (pid, req), res in zip(jobs, out):
+            assert np.array_equal(res.image, reds[pid].reduce(req).image, equal_nan=True), "the stand-in's bits"
+        where = [res.meta["job"]["on"] for res in out]
+        cs = pool.card_summary()
+        assert cs["cards"][0]["free_jobs"] >= 1, "the card took a job while it had a worker free"
+        if faster:
+            assert where.count("card") >= 2 and took < 1.4, (where, took)
+            assert cs["cards"][0]["free_won"] == where.count("card")
+        else:
+            assert took < 1.5 + 0.6, f"a card taking {card_s} s a job held the jobs {took:.2f} s"
+            assert where.count("card") == 0 and cs["free"]["backups"] >= 1 and cs["free"]["backups_won"] >= 1
+            assert any(res.meta["job"].get("backup") for res in out)
+            deadline = time.time() + 3 * card_s       # the card's own copies come back late, and are dropped
+            while pool._free_card and time.time() < deadline:
+                time.sleep(0.05)
+            cs = pool.card_summary()
+            assert not pool._free_card and not pool._free and cs["cards"][0]["free_won"] == 0
+            assert cs["cards"][0]["jobs"] == 0 and cs["cards"][0]["busy_s"] >= card_s, "its time counts, not its jobs"
+        plain = pool.map(_free_jobs(2, free=False))   # jobs not marked stay with the CPU workers
+        assert [res.meta["job"]["on"] for res in plain] == ["cpu"] * 4
+    finally:
+        pool.close()
+
+
+@pytest.mark.slow
+def test_a_free_job_the_card_fails_goes_to_the_cpu_workers():
+    """A ``card_free`` job a card fails is reduced on the CPU workers, and after three failures the card is out."""
+    reds, pool = _free_pool(0.0, cpu_s=0.1, broken=True)
+    try:
+        jobs = _free_jobs(6)
+        out = pool.map(jobs)
+        for (pid, req), res in zip(jobs, out):
+            assert np.array_equal(res.image, reds[pid].reduce(req).image, equal_nan=True)
+            assert res.meta["job"]["on"] == "cpu"
+        cs = pool.card_summary()
+        assert cs["cards"][0]["free_jobs"] >= 1 and cs["cards"][0]["free_won"] == 0
+        assert not cs["up"] and "3 jobs failed on it" in (cs["why_down"] or ""), cs["why_down"]
+        assert not pool._free and not pool._free_card and not pool._free_backup
+    finally:
+        pool.close()
+
+
+class _Off(StandIn):
+    """A stand-in card whose images differ from the CPU's by a little, as a real card's do: a fixed field of a
+    thousandth of the image's scatter, which moves an S/N, as a scale would not."""
+
+    def reduce(self, req):
+        res = self.r.reduce(req)
+        img = np.asarray(res.image, np.float32)
+        sd = float(np.nanstd(img)) if np.isfinite(img).any() else 0.0
+        res.image = img + np.float32(1e-3 * sd) * np.random.default_rng(12345).standard_normal(img.shape).astype(np.float32)
+        return res
+
+
+def _side_run(run_dir, factory, n_iter=10, repro_of=None, cpu_s=0.03):
+    """A run with the card on the side, its CPU jobs ``cpu_s`` longer than the card's, so jobs wait for the CPU
+    workers outside the search, or a reproduction of one."""
+    red, space, obj, samp, _ = build_synthetic_run()
+    pr = PartitionedReducer({pid: _Timed(r, cpu_s) for pid, r in red.reducers.items()}, max_workers=4,
+                            pool="processes")
+    pr.card_share, pr.card_workers, pr.card_place = SHARE, 2, "side"
+    pr.card_factory = lambda r: factory(r.r if isinstance(r, _Timed) else r)
+    from klip_tpe.final_grid import FinalGridConfig
+    cfg = RunConfig(ann_edges=[8, 30], n_iter=[n_iter], n_init=4, seed=11, defaults={"k_klip": 5}, n_remeasure=2,
+                    batch=2, validation=ValidationConfig(n_top=3, n_valid=3), candidates=False, verify=False,
+                    param_verify=False, final_grid=FinalGridConfig(mode="on"))
+    logs = []
+    try:
+        if repro_of is None:
+            Runner(pr, space, obj, samp, cfg, run_dir, log=logs.append).run()
+        else:
+            Runner.reproduce(repro_of, run_dir, pr, obj, samp, log=logs.append).run()
+    finally:
+        pr.close()
+    return logs
+
+
+@pytest.mark.slow
+def test_the_stages_after_the_search_use_a_free_card_and_reproduce(tmp_path):
+    """With the card on the side, the validation and the stages after it send a job to the card while it has a
+    worker free, the log and ``annulus_done.json`` say how many, and ``card_jobs.jsonl`` lists where each job ran.
+    A card's images differ from the CPU's, and a reproduction sends each job listed on the card to it again, so
+    every score and the winner come out as recorded.  The seed stays on the CPU workers."""
+    src = str(tmp_path / "src")
+    logs = _side_run(src, _Off.from_cpu)
+    path = os.path.join(src, "card_jobs.jsonl")
+    assert os.path.exists(path), [ln for ln in logs if "after its search" in ln or "final grid: the card" in ln]
+    listed = [json.loads(ln) for ln in open(path)]
+    # the search's trials go out on their lanes, and the seed on the CPU workers
+    assert listed and not [e for e in listed if re.match(r"a\d+_(e\d+|seed)_", e["tag"])], listed
+    assert all(re.fullmatch(r"[0-9a-f]{16}", e["key"]) and e["card"] in (0, -1) for e in listed), listed[:3]
+    on_card = [e for e in listed if e["card"] == 0]
+    assert on_card and len(on_card) < len(listed), "the jobs on the CPU workers are listed too, as card -1"
+    assert any(e["tag"].startswith("fg_") or "_val" in e["tag"] for e in on_card), "a stage after the search"
+    for what in ("annulus 1 after its search", "the final grid"):
+        line = [ln for ln in logs if ln.startswith(f"  {what}: the card reduced")]
+        assert len(line) == 1 and "of the jobs while it had a worker free, the CPU workers" in line[0], (what, line)
+    done = json.load(open(os.path.join(src, "annulus01", "annulus_done.json")))
+    assert set(done["card_after_search"]) >= {"cards", "taken", "backups", "backups_won", "cpu_jobs"}
+    seed = [json.loads(ln) for ln in open(os.path.join(src, "results.jsonl")) if '"seed"' in ln][0]
+    assert list(seed["meta"]["job"]) == ["cpu"] and list(seed["meta"]["job_clean"]) == ["cpu"]
+    rep = str(tmp_path / "rep")
+    _side_run(rep, _Off.from_cpu, repro_of=src)
+    report = json.load(open(os.path.join(rep, "reproduce_report.json")))
+    assert report["same"] and report["annuli"][0]["winner"]["same"], report

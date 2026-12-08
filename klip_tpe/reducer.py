@@ -81,6 +81,10 @@ class ReductionRequest:
     card_shares : tuple of float or None, default None
         Each card's share for this job's trial, in percent, which the automatic share sets trial by
         trial.  None takes the pool's.
+    card_free : bool, default False
+        Whether a card with a worker free may take the job, the CPU workers taking a backup copy of it once
+        they have nothing else (:class:`klip_tpe.parallel.ProcessPool`).  The runner marks every job outside
+        the search with the cards on lanes of their own (:meth:`klip_tpe.runner.Runner._card_free_on`).
     cost : float or None, default None
         The job's estimated single-thread seconds (:meth:`Reducer.cost_estimate`), which
         :class:`PartitionedReducer` sets when it plans the jobs' threads.  The pool sums it over the jobs
@@ -109,6 +113,8 @@ class ReductionRequest:
     card_group: Optional[Tuple[Tuple[str, Any], ...]] = None
     #: each card's share for this job's trial (the automatic share), None for the pool's
     card_shares: Optional[Tuple[float, ...]] = None
+    #: a card with a worker free may take the job, the CPU workers backing it up once they have nothing else
+    card_free: bool = False
     #: the job's estimated single-thread seconds, set where the jobs' threads are planned, None without one
     cost: Optional[float] = None
 
@@ -3522,7 +3528,10 @@ class PartitionedReducer(Reducer):
         the checkpoint's on a resume (:meth:`klip_tpe.runner.Runner._card_place`).
     card_queue : int
         Trials each card's lane keeps queued under ``card_place="side"``
-        (:data:`klip_tpe.parallel.CARD_QUEUE`).
+        (:data:`klip_tpe.parallel.CARD_QUEUE`), or where it starts under ``card_queue_auto``.
+    card_queue_auto : bool
+        Whether each card's lane adjusts its queue as the card runs dry or has trials to spare, between
+        ``card_queue`` and :data:`klip_tpe.runner.CARD_QUEUE_MAX` (:func:`klip_tpe.runner.card_queue_step`).
     card_device : str or list of str or None
         The card the card workers use, or one per card, as ``CUDA_VISIBLE_DEVICES`` takes it.  None
         leaves the environment's, one card.
@@ -3596,8 +3605,12 @@ class PartitionedReducer(Reducer):
     #: ``"whole"``, each trial wholly to a card or to the CPU workers by the shares, ``"split"``, its
     #: injected draws shared out among them, or None for the run's own
     card_place: Optional[str] = None
-    #: trials each card's lane keeps queued under ``card_place="side"`` (:data:`klip_tpe.parallel.CARD_QUEUE`)
+    #: trials each card's lane keeps queued under ``card_place="side"`` (:data:`klip_tpe.parallel.CARD_QUEUE`),
+    #: or where it starts under ``card_queue_auto``
     card_queue: int = 2
+    #: whether each card's lane adjusts its queue as the card runs dry or has trials to spare (``--gpu-queue
+    #: auto``, :func:`klip_tpe.runner.card_queue_step`)
+    card_queue_auto: bool = False
     #: the run's own placement, which the runner sets for the lines on the cards when ``card_place`` is None
     card_place_run: Optional[str] = None
     #: the automatic share where a resumed run left it, one a card, which the runner sets for the pool's
@@ -4412,7 +4425,8 @@ class PartitionedReducer(Reducer):
                       k_scan: bool = False, tag: str = "", selected: Optional[Sequence[Any]] = None,
                       fm_sources: Optional[Sequence[Source]] = None, extras: bool = False,
                       card: bool = False, card_group: Optional[Sequence[str]] = None,
-                      card_shares: Optional[Sequence[float]] = None) -> EvalImages:
+                      card_shares: Optional[Sequence[float]] = None, card_free: bool = False,
+                      card_force: Optional[Dict[Any, int]] = None) -> EvalImages:
         """Reduce every selected partition with its own parameters and combine the images.
 
         Each partition injects the sources at its own point of their spectrum (:meth:`scaled_sources`).
@@ -4443,6 +4457,11 @@ class PartitionedReducer(Reducer):
             partition.  None picks each job by its own slot.
         card_shares : sequence of float or None, default None
             Each card's share for the trial, which every partition job carries.  None takes the pool's.
+        card_free : bool, default False
+            Whether a card with a worker free may take the partition jobs (``ReductionRequest.card_free``).
+        card_force : dict or None, default None
+            Partitions whose jobs go to a given card, counted from 0, as a reproduction sends them where the
+            run's went (:meth:`klip_tpe.runner.Runner._reduce`).  None sends none so.
 
         Returns
         -------
@@ -4459,13 +4478,21 @@ class PartitionedReducer(Reducer):
         group = (tuple((f"{t}_{pid}", pid) for t in card_group for pid in sel)
                  if card and card_group else None)
         # each partition injects the sources at its own point of their spectrum, when they have one
+        n_cards = len(self.card_shares_start() or [0.0]) if card_force else 0
+        force = {pid: int(k) for pid, k in (card_force or {}).items() if pid in sel and 0 <= int(k) < n_cards}
+
+        def to(pid):
+            # a job forced to a card carries all of that card's share, and no trial's group
+            if pid in force:
+                return {"card": True, "card_group": None,
+                        "card_shares": tuple(100.0 if j == force[pid] else 0.0 for j in range(n_cards))}
+            return {"card": bool(card), "card_group": group,
+                    "card_shares": tuple(float(v) for v in card_shares) if card and card_shares else None,
+                    "card_free": bool(card_free) and not card}
         jobs = [(self.reducers[pid], ReductionRequest(config.params_for(pid), self.scaled_sources(injections, pid),
                                                       k_scan, f"{tag}_{pid}",
                                                       fm_sources=self.scaled_sources(fm_sources, pid), extras=extras,
-                                                      threads=per, siblings=siblings, card=bool(card),
-                                                      card_group=group,
-                                                      card_shares=tuple(float(v) for v in card_shares)
-                                                      if card and card_shares else None))
+                                                      threads=per, siblings=siblings, **to(pid)))
                 for pid in sel]
         keys = None
         plan = self._plan(jobs, per) if kind == "processes" else None
@@ -4613,7 +4640,7 @@ class PartitionedReducer(Reducer):
             if self.card_place is not None:
                 d["card"]["place"] = str(self.card_place)
             if self.card_place == "side":
-                d["card"]["queue"] = int(self.card_queue)
+                d["card"]["queue"] = "auto" if self.card_queue_auto else int(self.card_queue)
             if any(v is not None for v in devs):
                 d["card"]["device"] = devs[0] if len(devs) == 1 else devs
             if int(self.card_adapt_every or 0) > 0:

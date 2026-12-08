@@ -136,3 +136,75 @@ def test_one_trial_at_a_time_gets_no_line(tmp_path, monkeypatch):
     assert _numbers(r, 0) is None
     with open(os.path.join(r.run_dir, "final_results.json")) as f:
         assert "main" not in json.load(f)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# what held a NOMIC search's main thread (a user's note of 2026-12-08): the running stitch every 10 trials with
+# the best unchanged, a noise map of the whole frame for each panel the display then skipped, and two gzipped
+# FITS files a trial at level 9
+# ---------------------------------------------------------------------------------------------------------
+def test_the_running_stitch_is_made_only_when_the_best_changed(tmp_path):
+    """At its turn the running stitch is made when the finished annuli or the running best changed since the
+    last one, and otherwise left as it was, with both counted for the annulus' lines."""
+    logs = []
+    r = _runner(tmp_path, logs)
+    made = []
+    r._running_stitch = lambda ia, at_end=False: made.append((ia, r._best_images.get("record")))
+    r._main_acc = {"n": 0}
+    rec1, rec2 = object(), object()
+    img1, img2 = [1.0], [2.0]
+    r._best_images = {"record": rec1, "clean": img1, "inj": img1}
+    r._running_stitch_due(0)
+    r._running_stitch_due(0)
+    assert made == [(0, rec1)] and r._main_acc["stitch_made"] == 1 and r._main_acc["stitch_kept"] == 1
+    r._best_images = {"record": rec2, "clean": img2, "inj": img2}       # a new best
+    r._running_stitch_due(0)
+    r._running_stitch_due(1)                                            # the next annulus
+    r.results.append(None)                                              # an annulus finished
+    r._running_stitch_due(1)
+    assert len(made) == 4 and r._main_acc["stitch_made"] == 4 and r._main_acc["stitch_kept"] == 1
+    r._best_images = {"record": rec2, "clean": [2.0], "inj": img2}      # equal, but another image
+    r._running_stitch_due(1)
+    assert len(made) == 5, "the images themselves, not their values, say whether it changed"
+
+
+def test_the_main_process_lines_count_the_running_stitches(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
+    logs = []
+    r = _runner(tmp_path, logs, n_iter=(12,), ann_edges=[8, 30], save_fits=True, stitch_every=2)
+    r.run()
+    split = [s for s in logs if "went to the checkpoint" in s]
+    assert len(split) == 1, split
+    m = re.search(r", the running stitch made (\d+) times? and left as it was (\d+) times?, the best unchanged$",
+                  split[0])
+    assert m, split[0]
+    n_made, n_kept = int(m.group(1)), int(m.group(2))
+    assert n_made >= 1 and n_made + n_kept >= 4
+    assert _numbers(r, 0)["stitch"] == {"made": n_made, "kept": n_kept}
+
+
+def test_the_eval_images_are_written_by_a_thread_of_their_own(tmp_path, monkeypatch):
+    """Each trial's two crops go to a writer thread at gzip level 1, and are all on disk when the search ends."""
+    import gzip
+    import threading
+    from astropy.io import fits
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
+    logs = []
+    r = _runner(tmp_path, logs, n_iter=(6,), ann_edges=[8, 30], save_eval_images=True)
+    where, orig = [], gzip.compress
+
+    def compress(data, **kw):
+        where.append((threading.current_thread().name, kw.get("compresslevel")))
+        return orig(data, **kw)
+    monkeypatch.setattr(gzip, "compress", compress)
+    r.run()
+    d = os.path.join(r.run_dir, "annulus01", "evals")
+    files = sorted(os.listdir(d))
+    recs = [json.loads(ln) for ln in open(os.path.join(r.run_dir, "results.jsonl")) if ln.strip()]
+    want = {f"eval{x['index'] + 1:04d}_{t}.fits.gz" for x in recs if x["annulus"] == 0 for t in ("inj", "clean")}
+    assert want and want <= set(files) and not [f for f in files if f.endswith(".part")], files
+    assert where and all(n.startswith("klip-evimg") and lvl == r.EVAL_IMAGES_GZIP == 1 for n, lvl in where), where
+    with fits.open(os.path.join(d, "eval0002_inj.fits.gz")) as h:
+        hd = h[0].header
+        assert hd["EVAL"] == 2 and hd["ANNULUS"] == 1 and hd["IMGTYPE"] == "eval inj image crop"
+        assert h[0].data.dtype.kind == "f" and h[0].data.ndim == 2 and hd["FULLNX"] >= h[0].data.shape[1]

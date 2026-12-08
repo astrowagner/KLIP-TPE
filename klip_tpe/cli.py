@@ -1181,6 +1181,35 @@ def _batch_config(v) -> Dict[str, Any]:
     return {"batch": BATCH_AUTO_START, "batch_auto": True} if b == "auto" else {"batch": int(b), "batch_auto": False}
 
 
+def _card_queue_value(v):
+    """Parse ``--gpu-queue`` as ``auto`` or a number of trials.
+
+    Parameters
+    ----------
+    v : str or int
+        The option's value, or a value from ``card.json``.
+
+    Returns
+    -------
+    queue : str or int
+        ``"auto"``, or the number, at least 1.
+
+    Raises
+    ------
+    SystemExit
+        If the value is neither ``auto`` nor a whole number from 1.
+    """
+    if str(v).strip().lower() == "auto":
+        return "auto"
+    try:
+        k = int(str(v).strip())
+    except (TypeError, ValueError):
+        raise SystemExit(f"--gpu-queue {v!r}: a whole number of trials from 1, or auto") from None
+    if k < 1:
+        raise SystemExit(f"--gpu-queue {v!r}: a whole number of trials from 1, or auto")
+    return k
+
+
 def _card_share_value(v):
     """Parse ``--gpu-share`` as ``auto``, a percentage, or a percentage per card.
 
@@ -1289,9 +1318,10 @@ def _card_for_run(a, record: bool = True) -> None:
     Each of ``--gpu-share``, ``--gpu-adapt-every``, ``--gpu-workers``, ``--gpu-place``, ``--gpu-queue`` and
     ``--gpu-device`` is what this command line says, else what the run has been using (``<run>/card.json``),
     else ``auto``, 25 trials, 1 worker (:data:`klip_tpe.parallel.CARD_WORKERS`, 3 for a record without the
-    number), ``side``, 2 trials (:data:`klip_tpe.parallel.CARD_QUEUE`) and the card ``CUDA_VISIBLE_DEVICES``
-    names, if any.  Under ``side`` each card has a lane of its own beside the CPU workers', which keeps
-    ``--gpu-queue`` trials queued, and the share only turns it on or off.  Otherwise ``auto`` starts each card
+    number), ``side``, ``auto`` trials queued and the card ``CUDA_VISIBLE_DEVICES`` names, if any.  Under
+    ``side`` each card has a lane of its own beside the CPU workers', which keeps ``--gpu-queue`` trials queued,
+    from :data:`klip_tpe.parallel.CARD_QUEUE` up to :data:`klip_tpe.runner.CARD_QUEUE_MAX` as the card runs dry
+    or has trials to spare under ``auto``, and the share only turns it on or off.  Otherwise ``auto`` starts each card
     at :data:`AUTO_TRIAL_SHARE` of the trials (``whole``) or :data:`AUTO_CARD_SHARE` of the injected draws
     (``split``) and re-balances every ``--gpu-adapt-every`` trials, and a number, or one per card, stays as
     set.  The shares, their rule and the placement decide which reductions the cards make, and a card's
@@ -1383,11 +1413,12 @@ def _card_for_run(a, record: bool = True) -> None:
         place = str(rec["place"]) if rec.get("place") in ("whole", "side") else "split"
     else:
         place = "side"
-    from .parallel import CARD_QUEUE
     if "gpu_queue" in given and getattr(a, "gpu_queue", None) is not None:
-        queue = max(int(a.gpu_queue), 1)
+        queue = _card_queue_value(a.gpu_queue)
+    elif (rec or {}).get("queue") is not None:
+        queue = _card_queue_value(rec["queue"])       # a run keeps its own, a number before 2026-12-08
     else:
-        queue = int((rec or {}).get("queue") or CARD_QUEUE)
+        queue = "auto"
     if auto:
         share = _auto_card_share(place)
     else:
@@ -1422,7 +1453,7 @@ def _card_for_run(a, record: bool = True) -> None:
                    if d.get("gpu_share") == "auto" and d.get("adapt_every") and not side else "")
                 + f" --gpu-workers {d['gpu_workers']}"
                 + f" --gpu-place {d.get('place') or 'split'}"
-                + (f" --gpu-queue {d.get('queue') or CARD_QUEUE}" if side else "")
+                + (f" --gpu-queue {d.get('queue') or 'auto'}" if side else "")
                 + (f" --gpu-device {_card_text(d['gpu_device'])}" if d.get("gpu_device") else ""))
     job = ", each job picked by its own slot as before 2026-11-15" if rule == "job" and place == "split" else ""
     on = share if not isinstance(share, list) else max(share)
@@ -1546,8 +1577,9 @@ def _set_card(red, a) -> None:
     Returns
     -------
     red : Reducer
-        Its ``card_share``, ``card_workers``, ``card_rule``, ``card_place``, ``card_queue``, ``card_adapt_every``,
-        ``card_device``, ``card_shares_fixed_before`` and ``card_on_ready`` set, when it takes cards.
+        Its ``card_share``, ``card_workers``, ``card_rule``, ``card_place``, ``card_queue``, ``card_queue_auto``,
+        ``card_adapt_every``, ``card_device``, ``card_shares_fixed_before`` and ``card_on_ready`` set, when it
+        takes cards.
     """
     if not hasattr(red, "card_share"):
         return
@@ -1561,7 +1593,9 @@ def _set_card(red, a) -> None:
     red.card_workers = max(int(getattr(a, "gpu_workers", None) or 1), 1)
     red.card_rule = str(getattr(a, "gpu_rule", None) or "trial")
     red.card_place = getattr(a, "gpu_place", None) if settled else None
-    red.card_queue = max(int(getattr(a, "gpu_queue", None) or CARD_QUEUE), 1)
+    q = getattr(a, "gpu_queue", None)
+    red.card_queue_auto = str(q).strip().lower() == "auto"
+    red.card_queue = CARD_QUEUE if q is None or red.card_queue_auto else max(int(q), 1)
     red.card_adapt_every = int(getattr(a, "gpu_adapt", 0) or 0) if settled else 0
     dev = getattr(a, "gpu_device", None)
     red.card_device = None if dev is None or not settled else ([str(v) for v in dev] if isinstance(dev, (list, tuple))
@@ -2010,17 +2044,23 @@ def _add_near_args(p):
                         "a lane of its own beside the CPU workers', keeping --gpu-queue trials queued and asking "
                         "for its next as it scores one, from every trial scored so far, so the CPU workers' "
                         "trials go out and come in as they would with no card, and a run with a card is never "
-                        "slower than the CPU alone. "
+                        "slower than the CPU alone. Outside the search the card takes a job waiting for the CPU "
+                        "workers whenever it has a worker free, the validation's and the final grid's among them, "
+                        "and the CPU workers back up what it still holds once they run out of work (since "
+                        "2026-12-08, card_jobs.jsonl). "
                         "'whole' (the default from 2026-11-29 to 2026-12-06): each trial, clean reduction and all, "
                         "to one card or to the CPU workers, by the share and the hash of the trial's tag. 'split': "
                         "each trial sends a card its share of its injected draws, lowest hash of the evaluation, "
                         "the draw and the night first, and its clean reduction stays on the CPU, as runs started "
                         "before 2026-11-29 do. A run keeps its placement across resumes (card.json, the "
                         "checkpoint), and a change starts the automatic share again")
-    p.add_argument("--gpu-queue", type=int, default=None,
-                   help="trials each card's lane keeps queued under --gpu-place side (default 2, one on the card "
-                        "and one waiting, so the card does not idle while the host prepares the next). A run keeps "
-                        "its number (card.json)")
+    p.add_argument("--gpu-queue", default=None,
+                   help="trials each card's lane keeps queued under --gpu-place side. 'auto' (the default for a "
+                        "new run): start at 2, one on the card and one waiting, and every 25 trials queue one more "
+                        "when the card sat idle with nothing of its own to do 10 %% of the time or more, up to 8, "
+                        "and one fewer when it was idle 2 %% or less with a trial and a half's jobs to spare. A "
+                        "number stays "
+                        "as set (2 before 2026-12-08). A run keeps its setting (card.json)")
     p.add_argument("--gpu-adapt-every", type=int, default=None,
                    help="trials between two re-balances of --gpu-share auto under --gpu-place whole or split "
                         "(default 25)")

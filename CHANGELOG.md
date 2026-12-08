@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — 2026-12-08 (the main thread's bookkeeping, the card's queue and the card outside the search)
+
+- **The running stitch is made only when the running best or the finished annuli changed since the last one**
+  (`Runner._running_stitch_due`).  At `--stitch-every 10` it was two S/N maps of the whole frame and five FITS files
+  every 10 trials on the main thread, the same images while the best stood.  The main process' third line counts the
+  stitches made and left as they were (`stitch` under `main`).  NOMIC's Procyon 8 search, on 660 px frames, held its
+  main process 0.26 to 0.88 s a trial and capped its quick annuli at about 13,000 trials an hour (a user's note of
+  2026-12-08).
+- **The display makes its noise map of the whole frame only for a panel that goes to the panel process**, not for
+  each trial drawn at `--display-every 1`, most of whose panels a quick search skips.
+- **Each trial's two image crops for `klip-tpe render` are written by a thread of their own at gzip level 1**
+  (`Runner._save_eval_images`), not on the main thread at astropy's 9.  The end of each search and of the run wait for
+  what is left.  On a 660 px synthetic search the three steps took 0.36, 0.13 and 0.24 s a trial on the main thread.
+- **`--gpu-queue auto`, the default for a new run, moves each card's queue between 2 and 8** (`card_queue_step`).
+  With 2 queued the card ran dry on short trials, 55 to 74 % busy in Procyon 8's outer annuli while the CPU workers
+  were full, as it reduced its trials faster than they were scored and taken.  Every 25 trials the queue goes up by
+  one when the card sat idle with nothing of its own to do 10 % of the time or more, and down by one when it was idle
+  2 % or less with a trial and a half's jobs to spare.  The pool counts each card's idle time with nothing queued and its jobs'
+  waits (`idle_dry_s`, `queued_job_s`), `card_lanes.jsonl` gives each card's queue, and the checkpoint keeps the
+  queues (`lane_queue`).  A number stays as set, and a run saved with 2 keeps it.
+- **Outside the search, a card on the side takes a job waiting for the CPU workers whenever it has a worker free**
+  (`ReductionRequest.card_free`, `ProcessPool._dispatch_free`): the calibration's, the validation's, the final grid's,
+  the products' and the hooks'.  Once nothing waits, a CPU worker that comes free takes a backup copy of the oldest
+  job a card still holds, and the copy that comes back first settles it, so a slow card never makes a stage end later
+  than the CPU workers alone.  On the joint Procyon 7 + 8 run the final grid took 446 min with the card idle.  The
+  seed and a reseed stay on the CPU workers.  A line after each annulus' search and after the final grid says how
+  many jobs the card reduced (`card_after_search` in `annulus_done.json`), each job's result says where it ran, with
+  `backup` for a backup copy's, and `card_jobs.jsonl` lists where each job outside the search ran, under its
+  reduction's tag and a key of its request, so `klip-tpe reproduce` sends each job a card reduced to that card
+  again.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_main_process.py`, `tests/test_display_lag.py`,
+  `tests/test_card_side.py` and `tests/test_card_worker.py`, with a stand-in card whose images differ from the CPU's
+  and whose reproduction matches only with the jobs sent where the run's went.
+
 ## Unreleased — 2026-12-07 (after the review of the cards' lanes)
 
 - **Under the automatic share, a checkpoint taken before a resumed process' first trial keeps the share its trials

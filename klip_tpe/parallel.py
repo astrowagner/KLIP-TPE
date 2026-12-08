@@ -1181,7 +1181,7 @@ def _card_worker_main(reducers, inq, out, ppid: Optional[int] = None, index: int
 
 
 def _note_job(res, on: str, seconds: float, cost: Optional[float] = None, work_s: Optional[float] = None,
-              card: Optional[int] = None) -> None:
+              card: Optional[int] = None, backup: bool = False) -> None:
     """Note in a job's result where it ran and its seconds, for its trial's record (``meta.job``).
 
     A card's cost model can then be fitted trial by trial, from each trial's seconds and estimated cost on each
@@ -1202,11 +1202,13 @@ def _note_job(res, on: str, seconds: float, cost: Optional[float] = None, work_s
         The seconds a CPU worker timed reducing it.
     card : int or None, default None
         The card, counted from 0, for a card's job.
+    backup : bool, default False
+        Whether the result is a backup copy's, of a ``card_free`` job a card held (:meth:`ProcessPool._dispatch_free`).
 
     Returns
     -------
     res : object
-        Its ``meta`` given ``job``, ``{"on", "s"}`` with ``cost``, ``work_s`` and ``card`` where given.
+        Its ``meta`` given ``job``, ``{"on", "s"}`` with ``cost``, ``work_s``, ``card`` and ``backup`` where given.
     """
     meta = getattr(res, "meta", None)
     if not isinstance(meta, dict):
@@ -1218,6 +1220,8 @@ def _note_job(res, on: str, seconds: float, cost: Optional[float] = None, work_s
         job["work_s"] = round(float(work_s), 4)
     if card is not None:
         job["card"] = int(card)
+    if backup:
+        job["backup"] = True
     meta["job"] = job
 
 
@@ -1255,6 +1259,13 @@ class _Card:
         What its first worker reported at ``warm()``.
     busy : float
         Seconds its workers spent in jobs.
+    idle_dry : float
+        Worker-seconds its warmed-up workers sat idle with no job of its own waiting, while it was up.
+    queued : float
+        Job-seconds its jobs waited in its queue for a worker, while it was up.
+    free_jobs, free_won : int
+        The ``card_free`` jobs it took while it had a worker free, and those whose result was taken, a backup copy
+        on the CPU workers not coming back first.
     jobs : int
         Number of jobs it returned.
     marked : int
@@ -1284,6 +1295,10 @@ class _Card:
         self.errors = 0
         self.info: Optional[dict] = None
         self.busy = 0.0
+        self.idle_dry = 0.0
+        self.queued = 0.0
+        self.free_jobs = 0
+        self.free_won = 0
         self.jobs = 0
         self.marked = 0
         self.refused: Dict[str, int] = {}
@@ -1308,16 +1323,19 @@ class _Card:
         -------
         summary : dict
             ``index``, ``device``, ``share``, ``workers``, ``up``, ``ready``, ``why_down``, ``info``, ``jobs``,
-            ``busy_s``, ``busy_fraction``, ``marked``, ``refused``, ``memory``, ``cost``, ``cost_busy_s``,
-            ``cost_jobs``, ``marked_cost`` and ``lost_cost``.
+            ``busy_s``, ``idle_dry_s``, ``queued_job_s``, ``busy_fraction``, ``marked``, ``refused``, ``memory``,
+            ``cost``, ``cost_busy_s``, ``cost_jobs``, ``marked_cost``, ``lost_cost``, ``free_jobs`` and
+            ``free_won``.
         """
         return {"index": self.index, "device": self.device, "share": self.share, "workers": self.workers,
                 "up": bool(self.ok), "ready": self.ready, "why_down": self.why, "info": self.info,
-                "jobs": self.jobs, "busy_s": round(self.busy, 3),
+                "jobs": self.jobs, "busy_s": round(self.busy, 3), "idle_dry_s": round(self.idle_dry, 3),
+                "queued_job_s": round(self.queued, 3),
                 "busy_fraction": round(self.busy / (max(wall, 1e-9) * self.workers), 4),
                 "marked": self.marked, "refused": dict(self.refused), "memory": self.memory,
                 "cost": round(self.cost, 6), "cost_busy_s": round(self.cost_busy, 3), "cost_jobs": self.cost_jobs,
-                "marked_cost": round(self.marked_cost, 6), "lost_cost": round(self.lost_cost, 6)}
+                "marked_cost": round(self.marked_cost, 6), "lost_cost": round(self.lost_cost, 6),
+                "free_jobs": self.free_jobs, "free_won": self.free_won}
 
 
 class ProcessPool:
@@ -1332,6 +1350,12 @@ class ProcessPool:
     cannot start, a worker of it dies, or :data:`CARD_MAX_ERRORS` jobs fail on it, the jobs it holds go
     back to the CPU workers and the pool goes on without it.  The pool times the CPU workers' jobs as well
     as the cards', for the automatic share (:func:`card_balance`).
+
+    A job marked ``card_free`` waits for the CPU workers as any other, and a card with a worker free takes it
+    from there when the card reducer ``supports`` it (:meth:`_dispatch_free`).  Once nothing waits, a CPU
+    worker that comes free takes a backup copy of the oldest such job a card still holds, and whichever copy
+    comes back first settles it, so a slow card never makes the jobs end later than the CPU workers alone.
+    Where such a job runs depends on timing, and its result says where (``meta['job']``).
 
     Parameters
     ----------
@@ -1361,6 +1385,8 @@ class ProcessPool:
         Of those with a cost estimate (``request.cost``), their estimated cost, their seconds and their number.
     card_eligible : int
         Jobs a card could have taken, marked ``card`` on a partition the cards reduce.
+    free_backups, free_backups_won : int
+        Backup copies of the cards' ``card_free`` jobs sent to the CPU workers, and those whose result was taken.
 
     Raises
     ------
@@ -1438,6 +1464,13 @@ class ProcessPool:
         self._futures: dict = {}           # job id -> Future, settled by the collector
         self._waiting: list = []           # heap of (key, job id, pid, request) not yet sent
         self._busy = 0                     # jobs sent to the workers and not back yet
+        # the card_free jobs a card may take while it has a worker free (_dispatch_free)
+        self._free: dict = {}              # job id -> (pid, request), until its result is taken
+        self._free_card: dict = {}         # of those, the ones a card holds, job id -> the card
+        self._free_backup: set = set()     # of those, the ones with a backup copy on the CPU workers
+        self._free_nobackup: set = set()   # ... and the ones whose backup failed while the card held them
+        self.free_backups = 0              # backup copies sent
+        self.free_backups_won = 0          # of those, the ones whose result was taken
         self._closed = False
         # One thread reads every result and settles the job's future.  Several callers map
         # at once (the runner keeps a trial's reductions in flight together).  When each
@@ -1640,18 +1673,23 @@ class ProcessPool:
             Its ``ok`` False, its ``why`` set and its ``out`` emptied, and a stop sent on its queue for each of its
             workers.
         _waiting : list
-            Its jobs still outstanding pushed back, ahead of the rest.
+            Its jobs still outstanding pushed back, ahead of the rest, but for a ``card_free`` job with a backup
+            copy on the CPU workers, which settles it.
+        _free_card : dict
+            Its ``card_free`` jobs taken off.
         _notes : list of str
             The line for the log.
         """
         if not c.ok:
             return
+        self._tick()
         c.ok = False
         c.why = why
         back = list(c.out.items())
         c.out.clear()
         for jid, (pid, req) in back:
-            if jid in self._futures:
+            self._free_card.pop(jid, None)
+            if jid in self._futures and jid not in self._free_backup:   # a backup copy settles one backed up
                 heapq.heappush(self._waiting, (float("-inf"), jid, pid, req))
         self._notes.append(f"  {c.name}: {why}, so the run goes on without it"
                            + (f" ({len(back)} of its jobs go to the CPU workers)" if back else ""))
@@ -1718,8 +1756,9 @@ class ProcessPool:
             out), ``info`` (the first card's), ``jobs``, ``busy_s``, ``busy_fraction`` (of the time since the
             pool started), ``marked``, ``refused`` and ``memory``, with ``cards`` (each card's part,
             :meth:`_Card.summary`), ``cpu`` (``jobs``, ``busy_s``, ``workers``, ``cost``, ``cost_busy_s``,
-            ``cost_jobs`` and ``idle_dry_s``, worker-seconds idle with no job waiting), ``eligible`` and ``t``
-            (the time of the summary, for a stretch of the run), None without a card.
+            ``cost_jobs`` and ``idle_dry_s``, worker-seconds idle with no job waiting), ``eligible``, ``free``
+            (the backup copies of the cards' ``card_free`` jobs, ``backups`` and ``backups_won``) and ``t`` (the
+            time of the summary, for a stretch of the run), None without a card.
         """
         if self.card is None:
             return None
@@ -1732,6 +1771,7 @@ class ProcessPool:
                    "cost": round(self.cpu_cost, 6), "cost_busy_s": round(self.cpu_cost_busy, 3),
                    "cost_jobs": self.cpu_cost_jobs, "idle_dry_s": round(self.cpu_idle_dry, 3)}
             eligible = self.card_eligible
+            free = {"backups": self.free_backups, "backups_won": self.free_backups_won}
         refused: Dict[str, int] = {}
         for c in cards:
             for k, v in c["refused"].items():
@@ -1749,14 +1789,16 @@ class ProcessPool:
                 "busy_fraction": round(busy / (wall * max(workers, 1)), 4),
                 "marked": sum(c["marked"] for c in cards), "refused": refused,
                 "memory": sum(c["memory"] for c in cards), "cards": cards, "cpu": cpu, "eligible": eligible,
-                "t": now}
+                "free": free, "t": now}
 
     def _card_result(self, item) -> None:
         """Take a card worker's message, in the collector's thread.
 
         A ready or failed worker is counted, and its card goes down when none of its workers could start.
         A result settles its job's future, while a job that ran out of the worker's memory, or failed, goes
-        back to the CPU workers, :data:`CARD_MAX_ERRORS` failures taking its card down.
+        back to the CPU workers, :data:`CARD_MAX_ERRORS` failures taking its card down.  A ``card_free`` job
+        whose backup copy is on the CPU workers waits for it instead, and one the backup settled first is
+        dropped, its card's worker taking the next.
 
         Parameters
         ----------
@@ -1778,11 +1820,15 @@ class ProcessPool:
             The lines for the log, with the card's coming up, a job sent back or the card going down.
         _futures : dict
             The job's future taken off, once its result is in.
+        _free, _free_card, _free_backup, _free_nobackup : dict, dict, set, set
+            A ``card_free`` job taken off the card's, and off the others once its result is taken or it failed on
+            the card, with its ``free_won`` counted.
         """
         kind = item[0]
         with self._lock:
             if kind in ("card-ready", "card-failed"):
                 c, j = self._card_worker.get(item[1], (self._cards[0], item[1]))
+                self._tick()                   # its idle time counts from its workers warmed up
                 if kind == "card-ready":
                     c.ready += 1
                     if c.info is None:
@@ -1811,16 +1857,22 @@ class ProcessPool:
             c = self._card_worker[item[4]][0] if len(item) > 4 and item[4] in self._card_worker else None
             if c is None:
                 c = next((x for x in self._cards if jid in x.out), self._cards[0])
+            self._tick()                       # the card's idle time up to now, before its job leaves
             c.busy += float(dt)
             sent = c.out.pop(jid, None)
+            free = self._free_card.pop(jid, None) is not None
+            backed = free and jid in self._free_backup      # a backup copy on the CPU workers settles it
             f = self._futures.get(jid)
+            if free and isinstance(res, BaseException) and not backed:
+                self._free.pop(jid, None)       # the CPU workers' from now on
             if isinstance(res, CardMemoryError) and sent is not None and f is not None:
                 # more than the worker's share of the card: a property of the job, so it goes
                 # to the CPU and the card stays in the run
                 c.memory += 1
                 if getattr(sent[1], "cost", None) is not None:
                     c.lost_cost += float(sent[1].cost)
-                heapq.heappush(self._waiting, (float("-inf"), jid, sent[0], sent[1]))
+                if not backed:
+                    heapq.heappush(self._waiting, (float("-inf"), jid, sent[0], sent[1]))
                 if c.memory <= 5:
                     self._notes.append(f"  {c.name}: {res.tag} needed more than its worker's share of the card's "
                                        f"memory ({res.message}); reduced on the CPU instead"
@@ -1830,7 +1882,8 @@ class ProcessPool:
             if isinstance(res, BaseException) and sent is not None and f is not None:
                 # a job the card failed is reduced on the CPU instead
                 c.errors += 1
-                heapq.heappush(self._waiting, (float("-inf"), jid, sent[0], sent[1]))
+                if not backed:
+                    heapq.heappush(self._waiting, (float("-inf"), jid, sent[0], sent[1]))
                 if c.errors >= CARD_MAX_ERRORS:
                     self._card_down(c, f"{c.errors} jobs failed on it, the last with {res!r}")
                 else:
@@ -1838,9 +1891,17 @@ class ProcessPool:
                 self._dispatch()
                 return
             if sent is None or f is None:
+                if free:                       # its backup came back first, and the card's worker takes the next
+                    self._dispatch()
                 return                         # already reduced on the CPU
             self._futures.pop(jid, None)
             c.jobs += 1
+            if free:
+                c.free_won += 1
+                self._free.pop(jid, None)
+                self._free_backup.discard(jid)
+                self._free_nobackup.discard(jid)
+                self._dispatch()               # its worker takes the next card_free job waiting
             if getattr(sent[1], "cost", None) is not None:
                 c.cost += float(sent[1].cost)
                 c.cost_busy += float(dt)
@@ -1897,6 +1958,9 @@ class ProcessPool:
             The CPU workers' jobs, until they are sent (:meth:`_dispatch`).
         _cards : list of _Card
             Each job a card takes (:meth:`_to_card`) in its ``out``, and sent on its queue.
+        _free : dict
+            Each ``card_free`` job a card's reducer supports, which a card takes while it has a worker free
+            (:meth:`_dispatch_free`).
 
         Raises
         ------
@@ -1923,6 +1987,8 @@ class ProcessPool:
                     continue
                 key = 0.0 if keys is None else float(keys[k])
                 heapq.heappush(self._waiting, (key, jid, pid, req))
+                if self.card is not None and getattr(req, "card_free", False) and self._free_supported(pid, req):
+                    self._free[jid] = (pid, req)
             self._dispatch()
         return pump_wait(futs)
 
@@ -1939,6 +2005,10 @@ class ProcessPool:
         cpu_idle_queued, cpu_idle_dry : float
             The idle workers' seconds since the last call, added to the first while jobs wait and to the second
             while none does.
+        _cards : list of _Card
+            Each card up given its ``idle_dry``, its warmed-up workers' seconds with no job of its own since the
+            last call, and its ``queued``, its jobs' seconds waiting for one of them.  A card's jobs wait in its
+            own queue, so a card worker idles only when that queue is empty.
         """
         now = time.perf_counter()
         dt, self._tick_t = now - getattr(self, "_tick_t", now), now
@@ -1948,6 +2018,14 @@ class ProcessPool:
                 self.cpu_idle_queued += idle * dt
             else:
                 self.cpu_idle_dry += idle * dt
+        if dt > 0:
+            for c in getattr(self, "_cards", None) or ():
+                if c.ok:
+                    free = min(int(c.ready), int(c.workers) - len(c.gone)) - len(c.out)
+                    if free > 0:
+                        c.idle_dry += free * dt
+                    elif free < 0:
+                        c.queued += -free * dt
 
     def _dispatch(self) -> None:
         """Send waiting jobs, smallest key first, until every worker has one, with the lock held.
@@ -1955,6 +2033,9 @@ class ProcessPool:
         Only as many jobs as workers are ever in the queue, so the order is decided here, when a worker
         comes free, not when a job was submitted, and so is a job's share of the thread budget
         (:meth:`_fit`).
+
+        Then the cards take the ``card_free`` jobs still waiting, and the CPU workers back up those the cards
+        hold (:meth:`_dispatch_free`).
 
         Returns
         -------
@@ -1967,12 +2048,108 @@ class ProcessPool:
         """
         while self._waiting and self._busy < self.n:
             _, jid, pid, req = heapq.heappop(self._waiting)
-            self._sent[jid] = time.perf_counter()
-            cost = getattr(req, "cost", None)
-            if cost is not None:
-                self._cost_out[jid] = float(cost)
-            self.inq.put((jid, pid, self._fit(jid, req)))
-            self._busy += 1
+            self._send_cpu(jid, pid, req)
+        if self._free:
+            self._dispatch_free()
+
+    def _send_cpu(self, jid: int, pid, req) -> None:
+        """Send a job to the CPU workers, with the lock held.
+
+        Parameters
+        ----------
+        jid : int
+            The job's id.
+        pid : object
+            Its partition.
+        req : ReductionRequest
+            Its request.
+
+        Returns
+        -------
+        inq : multiprocessing.Queue
+            The CPU workers' queue, with the job sent.
+        _sent, _cost_out : dict
+            When it went, and its estimated cost where its request has one.
+        _busy : int
+            One more.
+        """
+        self._sent[jid] = time.perf_counter()
+        cost = getattr(req, "cost", None)
+        if cost is not None:
+            self._cost_out[jid] = float(cost)
+        self.inq.put((jid, pid, self._fit(jid, req)))
+        self._busy += 1
+
+    def _free_supported(self, pid, req) -> bool:
+        """Return whether the cards' reducer takes a ``card_free`` job, with the lock held.
+
+        Parameters
+        ----------
+        pid : object
+            The job's partition.
+        req : ReductionRequest
+            Its request.
+
+        Returns
+        -------
+        supported : bool
+            True when the cards reduce the partition and their reducer would not turn the job away, as a
+            KLIP-FM pass, a k-scan or the reference images would be.
+        """
+        red = (self.card.reducers or {}).get(pid) if self.card is not None else None
+        if red is None:
+            return False
+        try:
+            return (red.refusal(req) if hasattr(red, "refusal") else (None if red.supports(req) else "no")) is None
+        except Exception:                        # noqa: BLE001 - the CPU workers take it
+            return False
+
+    def _dispatch_free(self) -> None:
+        """Let the cards take the ``card_free`` jobs waiting, then the CPU workers back up what the cards hold.
+
+        A card with a worker free takes the waiting job the CPU workers would take next among those it
+        supports.  Then, with nothing waiting and a CPU worker free, the CPU workers take a backup copy of each
+        such job a card holds, the oldest first, so they never sit idle while a card holds one.  The copy that
+        comes back first settles the job.  It runs with the lock held, after :meth:`_dispatch`.
+
+        Returns
+        -------
+        _waiting : list
+            The jobs the cards took, out of it.
+        _cards : list of _Card
+            Each job a card took in its ``out``, sent on its queue and counted in its ``free_jobs``.
+        _free_card, _free_backup : dict and set
+            The jobs the cards took, and those backed up.
+        free_backups : int
+            One more for each backup copy sent.
+        """
+        for c in self._cards:
+            if not c.ok:
+                continue
+            room = min(int(c.ready), int(c.workers) - len(c.gone)) - len(c.out)
+            while room > 0 and self._waiting:
+                e = next((e for e in sorted(self._waiting, key=lambda e: (e[0], e[1])) if e[1] in self._free), None)
+                if e is None:
+                    break
+                self._waiting.remove(e)
+                heapq.heapify(self._waiting)
+                jid, pid, req = e[1], e[2], e[3]
+                c.out[jid] = (pid, req)
+                c.inq.put((jid, pid, req))
+                self._free_card[jid] = c
+                c.free_jobs += 1
+                room -= 1
+        if self._waiting or self._busy >= self.n:
+            return
+        for jid in sorted(self._free_card):
+            if self._busy >= self.n:
+                break
+            if jid in self._free_backup or jid in self._free_nobackup or jid not in self._futures:
+                continue
+            pid, req = self._free[jid]
+            self._free_backup.add(jid)
+            self.free_backups += 1
+            self._send_cpu(jid, pid, req)
 
     def _fit(self, jid: int, req):
         """Return a request with its ``threads`` cut to the budget's room, with the lock held.
@@ -2142,6 +2319,11 @@ class ProcessPool:
             The job taken off each.
         _busy, _threads_running : int
             One fewer, and less the job's threads.
+        _free, _free_backup, _free_nobackup : dict, set, set
+            A ``card_free`` job taken off, unless it was a backup copy that failed while a card holds the job,
+            whose copy then settles it, and which takes no other backup.
+        free_backups_won : int
+            One more for a backup copy whose result is taken.
         """
         if isinstance(item, tuple) and item and isinstance(item[0], str):
             try:
@@ -2156,6 +2338,19 @@ class ProcessPool:
                 if len(item) > 2 and item[2] is not None:
                     self.cpu_work += float(item[2])
                 f = self._futures.pop(jid, None)
+                backup = jid in self._free_backup
+                self._free_backup.discard(jid)
+                if jid in self._free:
+                    if isinstance(res, BaseException) and backup and jid in self._free_card and f is not None:
+                        # the backup copy failed while a card holds the job, so the card's copy settles it
+                        self._futures[jid] = f
+                        self._free_nobackup.add(jid)
+                        f = None
+                    else:
+                        self._free.pop(jid, None)
+                        self._free_nobackup.discard(jid)
+                        if backup and f is not None and not isinstance(res, BaseException):
+                            self.free_backups_won += 1
                 self._busy = max(self._busy - 1, 0)
                 self._threads_running -= self._threads.pop(jid, 0)
                 t_sent = self._sent.pop(jid, None)
@@ -2175,7 +2370,7 @@ class ProcessPool:
                     f.set_exception(res)
                 else:
                     if dt is not None:
-                        _note_job(res, "cpu", dt, cost, work_s=item[2] if len(item) > 2 else None)
+                        _note_job(res, "cpu", dt, cost, work_s=item[2] if len(item) > 2 else None, backup=backup)
                     f.set_result(res)
         except Exception:
             pass
@@ -2194,6 +2389,8 @@ class ProcessPool:
             Emptied, every outstanding job's future given the exception.
         _waiting, _sent, _cost_out : list, dict, dict
             Emptied, as is each card's ``out``.
+        _free, _free_card, _free_backup, _free_nobackup : dict, dict, set, set
+            Emptied.
         _threads, _threads_running : dict and int
             Emptied, and 0.
         """
@@ -2203,6 +2400,7 @@ class ProcessPool:
             self._threads, self._threads_running = {}, 0
             self._sent = {}
             self._cost_out = {}
+            self._free, self._free_card, self._free_backup, self._free_nobackup = {}, {}, set(), set()
             for c in self._cards:
                 c.out = {}
         for f in futs.values():

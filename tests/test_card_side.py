@@ -51,14 +51,29 @@ class _Card:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.busy, self.jobs, self.t0, self.n = 0.0, 0, time.time(), int(n)
+        self.out, self.dry, self.queued, self.t_tick = 0, 0.0, 0.0, time.time()
+
+    def _tick(self):
+        """Its idle time with nothing of its own and its jobs' waits since the last change, the lock held."""
+        now = time.time()
+        dt, self.t_tick = now - self.t_tick, now
+        if self.out == 0:
+            self.dry += dt
+        elif self.out > 1:
+            self.queued += (self.out - 1) * dt
 
     def run(self):
         def job():
             t = time.time()
             self.stop.wait(self.seconds)
             with self.lock:
+                self._tick()
                 self.busy += time.time() - t
                 self.jobs += 1
+                self.out -= 1
+        with self.lock:
+            self._tick()
+            self.out += 1
         self.ex.submit(job).result()
 
     def close(self):
@@ -67,8 +82,11 @@ class _Card:
 
     def summary(self):
         wall = max(time.time() - self.t0, 1e-9)
+        with self.lock:
+            self._tick()
         one = {"device": None, "share": 50.0, "workers": 1, "up": True, "ready": 1, "why_down": None,
                "info": {"name": "stand-in card"}, "jobs": self.jobs, "busy_s": self.busy,
+               "idle_dry_s": self.dry, "queued_job_s": self.queued,
                "busy_fraction": self.busy / wall, "marked": self.jobs, "refused": {}, "memory": 0, "cost": 0.0,
                "cost_busy_s": 0.0, "cost_jobs": 0, "marked_cost": 0.0, "lost_cost": 0.0}
         cards = [dict(one, index=k) for k in range(self.n)]
@@ -219,8 +237,9 @@ def test_the_lanes_records_lines_and_the_end_of_the_budget(tmp_path, monkeypatch
     assert st["card_place"] == "side" and "card_shares" not in st
     summ = open(os.path.join(d, "bench_summary.txt")).read()
     assert "# card: lanes of their own (--gpu-place side)" in summ and "trials on the lanes: CPU workers" in summ
-    # the card reduces the card lane's search trials and nothing else: not the seed, the calibration or the
-    # validation, which reduce on the CPU workers under every placement (a note from the GitHub agent, 2026-12-06)
+    # the card lane's search trials go to the card, and no other reduction is sent there whole.  The seed stays on the
+    # CPU workers, and the jobs of the calibration, the validation and the stages after them go to a card that has a
+    # worker free through the pool, which tests/test_card_worker.py tests (a user's note of 2026-12-08)
     assert r._on_card and all(re.fullmatch(r"a1_e\d+_(clean|inj)", t) for t in r._on_card), r._on_card
     assert any(ln.startswith("  validation cand 1/") for ln in logs), "a validation ran"
 
@@ -457,8 +476,9 @@ def test_the_cards_line_names_their_lanes():
 
 
 def test_the_command_line_puts_a_new_run_on_the_side_and_keeps_its_queue(tmp_path, monkeypatch):
-    """``--gpu-place side`` and ``--gpu-queue 2`` for a new run, in ``card.json``.  A run of whole trials stays
-    whole, a record without a placement stays split, and ``--gpu-queue`` is kept once given."""
+    """``--gpu-place side`` and ``--gpu-queue auto`` for a new run, in ``card.json``.  A run of whole trials stays
+    whole, a record without a placement stays split, and ``--gpu-queue`` is kept once given, a number as much as
+    ``auto``, so a run saved with 2 keeps 2."""
     monkeypatch.setattr(cli, "_auto_card_share", lambda place="split": 50.0 if place in ("whole", "side") else 12.0)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
@@ -472,23 +492,25 @@ def test_the_command_line_puts_a_new_run_on_the_side_and_keeps_its_queue(tmp_pat
     new = tmp_path / "new"
     new.mkdir()
     a = settle(new)
-    assert (a.gpu_place, a.gpu_share, a.gpu_queue) == ("side", 50.0, 2)
+    assert (a.gpu_place, a.gpu_share, a.gpu_queue) == ("side", 50.0, "auto")
     d = json.loads((new / "card.json").read_text())
-    assert d["place"] == "side" and d["queue"] == 2
-    a = settle(new, ["--gpu-queue", "3"])
-    assert a.gpu_queue == 3 and json.loads((new / "card.json").read_text())["queue"] == 3
-    assert settle(new).gpu_queue == 3, "kept"
+    assert d["place"] == "side" and d["queue"] == "auto"
     red, *_ = build_synthetic_run()
     pr = PartitionedReducer(red.reducers)
     cli._set_card(pr, a)
-    assert pr.card_place == "side" and pr.card_queue == 3 and pr.card_share == 50.0
+    assert pr.card_queue_auto and pr.card_queue == CARD_QUEUE and pr.describe()["card"]["queue"] == "auto"
+    a = settle(new, ["--gpu-queue", "3"])
+    assert a.gpu_queue == 3 and json.loads((new / "card.json").read_text())["queue"] == 3
+    assert settle(new).gpu_queue == 3, "kept"
+    cli._set_card(pr, a)
+    assert pr.card_place == "side" and pr.card_queue == 3 and pr.card_share == 50.0 and not pr.card_queue_auto
     assert pr.describe()["card"]["place"] == "side" and pr.describe()["card"]["queue"] == 3
     whole = tmp_path / "whole"
     whole.mkdir()
     (whole / "card.json").write_text(json.dumps({"gpu_share": "auto", "gpu_workers": 1, "rule": "trial",
                                                  "adapt_every": 25, "place": "whole", "history": []}))
     a = settle(whole)
-    assert (a.gpu_place, a.gpu_queue) == ("whole", 2)
+    assert (a.gpu_place, a.gpu_queue) == ("whole", "auto")
     assert "queue" not in json.loads((whole / "card.json").read_text()), "nothing changed, nothing written"
     old = tmp_path / "old"
     old.mkdir()
@@ -498,6 +520,16 @@ def test_the_command_line_puts_a_new_run_on_the_side_and_keeps_its_queue(tmp_pat
     a = settle(old, ["--gpu-place", "side"])
     assert a.gpu_place == "side" and json.loads((old / "card.json").read_text())["history"][-1]["previous"]["place"] \
         == "split"
+    saved = tmp_path / "saved"                        # on the side with 2 queued, as runs were before 2026-12-08
+    saved.mkdir()
+    (saved / "card.json").write_text(json.dumps({"gpu_share": "auto", "gpu_workers": 1, "rule": "trial",
+                                                 "adapt_every": 25, "place": "side", "queue": 2, "history": []}))
+    assert settle(saved).gpu_queue == 2
+    assert settle(saved, ["--gpu-queue", "auto"]).gpu_queue == "auto"
+    assert json.loads((saved / "card.json").read_text())["queue"] == "auto"
+    for bad in ("0", "two"):
+        with pytest.raises(SystemExit, match="a whole number of trials from 1, or auto"):
+            settle(saved, ["--gpu-queue", bad])
 
 
 def test_workers_auto_leaves_each_cards_lane_a_worker(monkeypatch):
@@ -548,3 +580,84 @@ def test_the_trials_in_flight_leave_the_cards_lanes_out(tmp_path, monkeypatch):
         r._batch_adapt(0)
     assert got and all(c is None for c in got), got
     pr.close()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# the card's queue under --gpu-queue auto (a user's note of 2026-12-08: the card 55 to 74 % busy on short
+# trials with 2 queued)
+# ---------------------------------------------------------------------------------------------------------
+def test_the_queue_steps_with_the_cards_idle_time():
+    from klip_tpe.runner import CARD_QUEUE_MAX, card_queue_step
+    assert CARD_QUEUE_MAX == 8
+    assert card_queue_step(2, 2, 8, 0.32) == (3, "more"), "idle a third of the time with nothing of its own"
+    assert card_queue_step(8, 2, 8, 0.5) == (8, "same"), "no more than the most"
+    assert card_queue_step(4, 2, 8, 0.01, 1.6) == (3, "fewer"), "never short, a trial and a half's jobs to spare"
+    assert card_queue_step(4, 2, 8, 0.01, 1.4) == (4, "same"), "never short, but too little to spare"
+    assert card_queue_step(2, 2, 8, 0.0, 3.0) == (2, "same"), "no fewer than the fewest"
+    assert card_queue_step(3, 2, 8, 0.05, 2.0) == (3, "same") and card_queue_step(3, 2, 8, None) == (3, "same")
+
+
+def test_the_pool_counts_a_cards_idle_time_with_nothing_queued(monkeypatch):
+    """A card worker idles only when its card's queue is empty, which the pool counts, and a job beyond the
+    workers waits, which it counts too."""
+    from klip_tpe import parallel as P
+    pool = object.__new__(P.ProcessPool)
+    pool.n, pool._busy, pool._waiting, pool.cpu_idle_queued, pool.cpu_idle_dry = 4, 4, [], 0.0, 0.0
+    c = P._Card(0, None, 50.0, 2, "card")
+    c.ready = 2
+    pool._cards = [c]
+    t = [100.0]
+    monkeypatch.setattr(P.time, "perf_counter", lambda: t[0])
+    pool._tick()                                      # the clock starts
+    t[0] += 3.0
+    pool._tick()                                      # 3 s with both workers idle and nothing queued
+    assert c.idle_dry == pytest.approx(6.0) and c.queued == 0.0
+    c.out = {1: None}
+    t[0] += 2.0
+    pool._tick()                                      # one worker busy, the other idle
+    assert c.idle_dry == pytest.approx(8.0)
+    c.out = {1: None, 2: None, 3: None, 4: None, 5: None}
+    t[0] += 1.0
+    pool._tick()                                      # both busy, three jobs waiting
+    assert c.idle_dry == pytest.approx(8.0) and c.queued == pytest.approx(3.0)
+    c.ok = False
+    t[0] += 5.0
+    pool._tick()
+    assert c.idle_dry == pytest.approx(8.0), "a card out of the run counts no idle time"
+    s = c.summary(10.0)
+    assert s["idle_dry_s"] == pytest.approx(8.0) and s["queued_job_s"] == pytest.approx(3.0)
+
+
+def test_a_card_that_runs_dry_gets_more_queued(tmp_path, monkeypatch):
+    """A card that reduces its trials faster than they are scored runs dry on 2 queued, as on Procyon 8's outer
+    annuli, so under ``--gpu-queue auto`` its queue goes up, with a line, each stretch's entry in
+    ``card_lanes.jsonl`` gives it, and the checkpoint keeps it for a resume."""
+    monkeypatch.setattr(Runner, "LANE_NOTE_EVERY", 5)
+    logs = []
+    d = str(tmp_path / "run")
+    r = _timed_runner(d, g=0.1, T=0.3, logs=logs, n_iter=[40])
+    r.reducer.card_queue_auto = True
+    score = r._score_images
+
+    def slow_score(*a, **kw):                 # the draws scored on the reduction threads, slower than the card
+        time.sleep(0.12)
+        return score(*a, **kw)
+    r._score_images = slow_score
+    _run(r)
+    assert any(ln.startswith("[ann 1] lanes: the CPU workers keep 4 trials in flight and the card 2 queued to start "
+                             "with, adjusted between 2 and 8 as it runs dry or has trials to spare") for ln in logs), logs
+    ups = [ln for ln in logs if re.match(r"\[ann 1\] the card's queue (\d) -> (\d): over the last 5 trials it sat idle "
+                                         r"with nothing of its own to do \d+ % of the time", ln)]
+    assert ups, [ln for ln in logs if "queue" in ln]
+    every = [json.loads(ln) for ln in open(os.path.join(d, "card_lanes.jsonl"))]
+    card = [x["lanes"][1] for x in every]
+    assert all(e["card"] == 0 and e["queue"] >= 2 and e["idle_dry"] is not None for e in card)
+    assert max(e["queue"] for e in card) >= 3 and "queue" not in every[0]["lanes"][0]
+    st = json.load(open(os.path.join(d, "checkpoint.json")))
+    assert st["lane_queue"] == [{"card": 0, "queue": r._lane_queue[0]}] and r._lane_queue[0] >= 3
+    r2 = _timed_runner(d, g=0.1, T=0.3, resume=True)
+    r2.reducer.card_queue_auto = True
+    assert r2._lane_queue == {0: r._lane_queue[0]}
+    assert r2._lane_queue_start(0, [0]) == {0: r._lane_queue[0]}, "a resume goes on from where the queue was"
+    r2.reducer.card_queue_auto = False
+    assert r2._lane_queue_start(0, [0]) == {0: CARD_QUEUE}, "a number as set starts there"

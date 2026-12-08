@@ -182,6 +182,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -194,9 +199,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -1028,6 +1038,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -1040,9 +1055,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -1830,6 +1850,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -1842,9 +1867,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -2255,6 +2285,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -2267,9 +2302,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -2676,6 +2716,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -2688,9 +2733,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -3109,6 +3159,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -3121,9 +3176,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -3555,6 +3615,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -3567,9 +3632,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -4047,6 +4117,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -4059,9 +4134,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -4551,6 +4631,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -4563,9 +4648,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -5051,6 +5141,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -5063,9 +5158,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -5539,6 +5639,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -5551,9 +5656,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -5971,6 +6081,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -5983,9 +6098,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)
@@ -6396,6 +6516,11 @@ options:
                         every trial scored so far, so the CPU workers' trials
                         go out and come in as they would with no card, and a
                         run with a card is never slower than the CPU alone.
+                        Outside the search the card takes a job waiting for
+                        the CPU workers whenever it has a worker free, the
+                        validation's and the final grid's among them, and the
+                        CPU workers back up what it still holds once they run
+                        out of work (since 2026-12-08, card_jobs.jsonl).
                         'whole' (the default from 2026-11-29 to 2026-12-06):
                         each trial, clean reduction and all, to one card or to
                         the CPU workers, by the share and the hash of the
@@ -6408,9 +6533,14 @@ options:
                         starts the automatic share again
   --gpu-queue GPU_QUEUE
                         trials each card's lane keeps queued under --gpu-place
-                        side (default 2, one on the card and one waiting, so
-                        the card does not idle while the host prepares the
-                        next). A run keeps its number (card.json)
+                        side. 'auto' (the default for a new run): start at 2,
+                        one on the card and one waiting, and every 25 trials
+                        queue one more when the card sat idle with nothing of
+                        its own to do 10 % of the time or more, up to 8, and
+                        one fewer when it was idle 2 % or less with a trial
+                        and a half's jobs to spare. A number stays as set (2
+                        before 2026-12-08). A run keeps its setting
+                        (card.json)
   --gpu-adapt-every GPU_ADAPT_EVERY
                         trials between two re-balances of --gpu-share auto
                         under --gpu-place whole or split (default 25)

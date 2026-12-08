@@ -665,3 +665,34 @@ def test_no_point_is_drawn_in_flat_grey_any_more():
             opaque = arr[arr[:, 3] > 0.1] if arr.ndim == 2 and arr.shape[1] == 4 else arr
             if opaque.size:
                 assert not np.allclose(opaque, np.array(grey)), "a flat gray cloud is still drawn"
+
+
+def test_a_skipped_panel_makes_no_noise_map(tmp_path):
+    """At ``--display-every 1`` every evaluation is drawn, but a quick search skips most panels.  The noise map of
+    the whole frame was made for each of them on the run's main thread all the same (a user's note of
+    2026-12-08): it is made only for a panel that goes to the panel process."""
+    d = _display(tmp_path)
+    made, sent = [], []
+
+    def noise():
+        made.append(1)
+        return np.zeros((4, 4), np.float32)
+    pp = types.SimpleNamespace(send=lambda msg, reply=False: sent.append(msg) or len(sent))
+    for name, fn in (("_remote_sync", lambda pp_, runner_, model=True: None),
+                     ("_best_images", lambda runner_: {}), ("_eta_counts", lambda runner_: None),
+                     ("_eta_estimate", lambda runner_, counts, per: (None, None)),
+                     ("_note_trial", lambda rec: None), ("_timing", lambda runner_, per: {}),
+                     ("_curve_tail", lambda runner_, ia: None), ("_window_box", lambda png: None),
+                     ("_show_latest", lambda: None)):
+        setattr(d, name, fn)
+    d._eval_times = [time.time() - 1.0, time.time()]
+    runner = types.SimpleNamespace(ia=0, cfg=None, results=[], wall0=time.time(), wall_prev=0.0)
+    rec = types.SimpleNamespace(index=3, meta={}, reduce_s=1.0)
+    img = np.ones((4, 4), np.float32)
+    d._render_room = lambda grace=None: False
+    d._on_eval_remote(pp, runner, rec, None, 3, img, img, False, False, False, False, True, False, cur_noise=noise)
+    assert made == [] and sent == [], "a skipped panel made the noise map"
+    d._render_room = lambda grace=None: True
+    d._on_eval_remote(pp, runner, rec, None, 4, img, img, False, False, False, False, True, False, cur_noise=noise)
+    assert made == [1] and len(sent) == 1 and sent[0]["op"] == "panel"
+    assert sent[0]["cur"]["cur_noise"] is not None and sent[0]["cur"]["cur_noise"].shape == (4, 4)

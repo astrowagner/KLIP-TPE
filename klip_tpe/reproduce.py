@@ -11,7 +11,9 @@ do.  :class:`RecordedRun` reads them from a run directory and hands a new runner
   ``results.jsonl``, in the history's order, and the re-calibrations where the run made them,
 * the generator's state as each annulus' search ended, from ``rng_states.jsonl`` or, in a run made
   before that file, from the first validation candidate's ``annulusNN/val_cand01.pkl``, so the
-  validation, the election and every stage after them draw what the run drew.
+  validation, the election and every stage after them draw what the run drew,
+* each job a free card reduced outside the search under ``--gpu-place side``, from ``card_jobs.jsonl``,
+  which goes to that card again.
 
 Each score is checked against the record, and each annulus' winner against ``winner.json``, and
 ``reproduce_report.json`` in the new run directory keeps the comparison.  A run that was interrupted is
@@ -31,6 +33,9 @@ RNG_STATES = "rng_states.jsonl"
 
 #: relative difference of two scores below which a reproduced score counts as the record's
 SCORE_TOL = 1e-6
+
+#: the file a run lists the jobs a free card reduced outside its search in (:meth:`RecordedRun.card_jobs_for`)
+CARD_JOBS = "card_jobs.jsonl"
 
 
 class RecordsEnd(Exception):
@@ -217,6 +222,18 @@ class RecordedRun:
                     except ValueError:
                         continue
                     self.rng_states.setdefault((int(e["annulus"]) - 1, str(e["stage"])), e["state"])
+        # the jobs a free card reduced outside the search (--gpu-place side, since 2026-12-08), by tag, key and
+        # partition
+        self.card_jobs: Dict[Tuple[str, str, str], int] = {}
+        p = os.path.join(self.run_dir, CARD_JOBS)
+        if os.path.exists(p):
+            with open(p) as f:
+                for ln in f:
+                    try:
+                        e = json.loads(ln)
+                        self.card_jobs[(str(e["tag"]), str(e["key"]), str(e["partition"]))] = int(e["card"])
+                    except (ValueError, KeyError, TypeError):
+                        continue                  # half a line left by a crash
         self.ia: Optional[int] = None
         self.seg = 0
         self.pos = 0
@@ -375,6 +392,35 @@ class RecordedRun:
             cs = (seg[index].get("meta") or {}).get("card_shares")
             return [float(v) for v in cs] if isinstance(cs, list) and cs else None
         return None
+
+    def card_jobs_for(self, tag: str, key: str, partitions: Sequence[Any]) -> Optional[Dict[Any, int]]:
+        """Return the partitions of a reduction whose jobs a free card reduced in the run, with the card.
+
+        Outside the search a card with a worker free took jobs waiting for the CPU workers, and which it took
+        depended on timing (:meth:`klip_tpe.runner.Runner._card_free_on`).  The run listed them in
+        ``card_jobs.jsonl``, by their reduction's tag and key, and the reproduction sends each to its card again,
+        so its images are the run's to the bit on the same card.  The file lists the jobs on the CPU workers too,
+        as card -1, and a reduction made again after a resume lists where it ran the last time, which counts.
+
+        Parameters
+        ----------
+        tag : str
+            The reduction's tag.
+        key : str
+            Its key (:func:`klip_tpe.runner._reduction_key`).
+        partitions : sequence
+            Its partitions.
+
+        Returns
+        -------
+        force : dict or None
+            The card, counted from 0, by partition, None when the run's CPU workers reduced every one.
+        """
+        if not self.card_jobs:
+            return None
+        out = {pid: self.card_jobs[(str(tag), str(key), str(pid))] for pid in partitions
+               if self.card_jobs.get((str(tag), str(key), str(pid)), -1) >= 0}
+        return out or None
 
     def shares_for_tag(self, tag: str) -> Optional[List[float]]:
         """Return the cards' shares a trial of this history went out with, from its tag.

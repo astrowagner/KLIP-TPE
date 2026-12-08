@@ -318,10 +318,29 @@ reductions take almost no time, so moving the jobs and results outweighs reducin
 Since 2026-12-02 the third line gives a new best's images and KLIP-FM preview (`_set_best_images`)
 apart from the trial's files, as `... s to the running stitch, 0.012 s to a new best's images and
 KLIP-FM preview and 0.008 s to the trial's files and log line`.  On a pipelined search on worker
-processes the draws are scored in the reduction threads, beside the main thread, so its own
-scoring is near 0 there.  The second line then ends with their share,
-`..., and its reduction threads 0.054 s scoring the trial's draws` (`thread_score_s` under `main`),
-after a user's note of that date.
+processes the draws are scored in the reduction threads, beside the main thread, so its own scoring is
+near 0 there.  The second line then ends with their share, `..., and its reduction threads 0.054 s
+scoring the trial's draws` (`thread_score_s` under `main`), after a user's note of that date.  Since
+2026-12-08 the third line ends with the running stitches, as `..., the running stitch made 14 times
+and left as it was 986 times, the best unchanged` (`stitch` under `main`).
+
+Three steps of the main thread were cut on 2026-12-08, after a user's note on NOMIC's Procyon 8,
+whose 660 px frames held the main process 0.26 to 0.88 s a trial and capped its quick annuli at about
+13,000 trials an hour:
+
+* the running stitch (`--stitch-every`, 10 trials) is made only when the running best or the
+  finished annuli changed since the last one.  It is two S/N maps of the whole frame and five FITS
+  files, and with the best unchanged it came out as before, all but `NEVAL` in its header.
+* the display's noise map of the whole frame is made only for a panel that goes to the panel
+  process.  At `--display-every 1` every trial is drawn, but a quick search skips most panels, and
+  the map was made for each.
+* each trial's two image crops (`annulusNN/evals/`, for `klip-tpe render`) are written by a thread of
+  their own at gzip level 1, about 3 times faster than astropy's 9 and the files as large within 1 %.
+  Past 8 trials waiting the main thread waits for it, and the end of each search and of the run wait
+  for what is left.
+
+On a 660 px synthetic search on two cores the three took 0.36, 0.13 and 0.24 s a trial before, and
+over 60 trials whose best changed 6 times 0.23, 0.02 and 0.01 s after.
 
 The checkpoint holds the annulus' whole history, so its writes grow with it.  A routine one is
 written at most every 10 s (`Runner.CHECKPOINT_EVERY_S`), and less often once a write takes more
@@ -814,8 +833,35 @@ and its `--gpu-queue` across resumes (`card.json`), and a resume with `--gpu-pla
 whole or split trials on the lanes, its trials in flight going out again on the CPU workers' lane.  A run
 in `batch_mode "sync"`, as asked or as saved before `batch_mode` existed, evaluates its batches whole,
 and on the lanes its CPU workers' lane runs as the pipeline does instead, which the log says.  Each
-annulus' seed runs on the CPU workers, as the calibration, the validation and the stages after them do
-under every placement.
+annulus' seed runs on the CPU workers, and so does a reseed.
+
+A card's lane asks for its next trial as the main thread takes one of its trials, so a card that reduces
+its queue before the main thread has scored and taken the oldest sits idle.  On Procyon 8's outer
+annuli, with 2 queued, the card was 55 to 74 % busy while the CPU workers were full, its trials reduced
+in 1.3 to 3.4 s but scored in 3.7 to 5.1 s (a user's note of 2026-12-08).  Under `--gpu-queue auto`, the
+default for a new run since then, each card's queue starts at 2 and moves every 25 trials, after the
+search's first stretch, which holds its start.  It goes up by one when the card sat idle with nothing of
+its own to do 10 % of the time or more, up to 8, and down by one when it was idle 2 % or less with at
+least a trial and a half's jobs waiting on average (`runner.card_queue_step`).  Each change has a line, such as
+`the card's queue 2 -> 3: over the last 25 trials it sat idle with nothing of its own to do 32 % of the
+time`, each stretch's entry in `card_lanes.jsonl` gives each card's `queue`, `idle_dry` and `waiting`,
+and the checkpoint keeps the queues.  A number stays as set, and a run saved with one, 2 before
+2026-12-08, keeps it until a resume names `--gpu-queue auto`.
+
+Outside the search, a card on the side takes a job waiting for the CPU workers whenever it has a worker
+free: the calibration's, the validation's, the final grid's, the products' and the hooks'.  Once
+nothing waits, a CPU worker that comes free takes a backup copy of the oldest job a card still holds,
+and whichever copy comes back first settles it, so a slow card never makes a stage end later than the
+CPU workers alone (`ProcessPool._dispatch_free`).  On the joint Procyon 7 + 8 run the final grid took
+446 min with the card idle (a user's note of 2026-12-08).  The reductions kept in flight count the
+cards' workers among the slots, a KLIP-FM pass, a k-scan or the reference images stay on the CPU, and
+each job's result says where it ran (`meta.job`, with `backup` for a backup copy's).  After each
+annulus' search and after the final grid a line says how many jobs the card reduced, such as `annulus 1
+after its search: the card reduced 166 of the jobs while it had a worker free, the CPU workers 192`,
+and `annulus_done.json` keeps the annulus' numbers (`card_after_search`).  Which jobs a card took
+depends on timing, so the run lists where each job outside the search ran in `card_jobs.jsonl`, under its
+reduction's tag and a key of its request, and `klip-tpe reproduce` sends each job a card reduced to that
+card again, so a reproduction on the same card matches to the bit.
 
 `--gpu-place whole`, the default from 2026-11-29 to 2026-12-06, which the runs started then keep, sends
 each trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
@@ -838,7 +884,7 @@ sends it more than the share rounded up (`parallel.card_assign`).  Until 2026-11
 to the card when its own hash fell below the share, so the number of a trial's jobs on the card
 varied from trial to trial, and a trial that sent the card more jobs than it had workers waited
 on its second round.  A run started before then keeps that rule (`"rule": "job"` in
-`card.json`) until a resume names `--gpu-share`.  Under every placement the calibration, the validation,
+`card.json`) until a resume names `--gpu-share`.  Under whole and split the calibration, the validation,
 the verify and the products stay on the CPU.  The card's images differ from the CPU's by about 1e-5
 of the image noise, so a run with a card gives other scores than the same run without one, by far
 less than the draw scatter.  A run keeps its placement across resumes, in `card.json` (`place`)

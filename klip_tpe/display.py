@@ -5920,7 +5920,7 @@ class LiveDisplay(RunCallback):
 
     def _on_eval_remote(self, pp, runner, record, inj, i: int, cur_inj, cur_clean, is_best: bool, last: bool,
                         pdf_want: bool, movie_due: bool, drawn: bool, calib: bool,
-                        cur_noise: Optional[np.ndarray] = None, forced: bool = False) -> None:
+                        cur_noise: Any = None, forced: bool = False) -> None:
         """Hand a drawn evaluation's panel to the panel process.
 
         The process gets the records it lacks, the best images when they changed, this evaluation's images
@@ -5958,8 +5958,11 @@ class LiveDisplay(RunCallback):
             Whether it gets a panel.
         calib : bool
             Whether the calibration panel waits for it.
-        cur_noise : ndarray or None, default None
-            Its clean image's expected noise, for its S/N maps.
+        cur_noise : ndarray or callable or None, default None
+            Its clean image's expected noise, for its S/N maps, or a function of no arguments returning it,
+            called only when the panel goes out.  At ``--display-every 1`` every evaluation is drawn but most
+            panels of a quick search are skipped, and the map of the whole frame was made for each of them on
+            the run's main thread (a user's note of 2026-12-08).
         forced : bool, default False
             Whether its PDF is drawn even while another panel is (:meth:`_forced_pending`).
         """
@@ -5985,6 +5988,8 @@ class LiveDisplay(RunCallback):
                 self._submit_progress_movie(runner.ia)
             return
         self._remote_sync(pp, runner)
+        if callable(cur_noise):
+            cur_noise = cur_noise()
         bimg = self._best_images(runner)
         brec = bimg.get("record")
         bi = int(brec.index) if brec is not None and getattr(brec, "annulus", runner.ia) == runner.ia else None
@@ -6653,8 +6658,10 @@ class LiveDisplay(RunCallback):
             return
         pp = self._panel_proc()
         if pp is not None:
+            # the noise map only for a panel that goes out (a user's note of 2026-12-08)
             self._on_eval_remote(pp, runner, record, inj, i, cur_inj, cur_clean, is_best, last, pdf_want, movie_due,
-                                 drawn, calib, cur_noise=self._noise(runner, clean) if drawn else None, forced=forced)
+                                 drawn, calib, cur_noise=(lambda: self._noise(runner, clean)) if drawn else None,
+                                 forced=forced)
             return
         ad = self._data(runner)
         if calib:

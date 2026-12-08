@@ -38,7 +38,9 @@ from __future__ import annotations
 import collections
 import contextlib
 import glob
+import gzip
 import hashlib
+import io
 import json
 import os
 import pickle
@@ -1064,6 +1066,124 @@ def batch_step(b: int, lo: int, hi: int, wait: float, dry: Optional[float] = Non
     return new, ("more" if new > b else "fewer" if new < b else "same")
 
 
+def _key_value(v: Any) -> Any:
+    """Return a value of a request in a form that compares and prints the same in every run.
+
+    Parameters
+    ----------
+    v : object
+        The value.
+
+    Returns
+    -------
+    value : object
+        Numbers as floats of 12 digits, booleans as such, sequences and mappings as sorted tuples, the rest as
+        text.
+    """
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, float, np.integer, np.floating)):
+        return float(f"{float(v):.12g}")
+    if isinstance(v, dict):
+        return tuple(sorted((str(k), _key_value(x)) for k, x in v.items()))
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return tuple(_key_value(x) for x in v)
+    if hasattr(v, "as_tuple"):
+        return _key_value(v.as_tuple())
+    return str(v)
+
+
+def _reduction_key(cfg: Config, sources, k_scan: bool, fm_sources, extras: bool) -> str:
+    """Return a short key of a reduction's request, the same in every run that asks for it.
+
+    A run lists the jobs a free card reduced under their tag and this key (:meth:`Runner._card_free_record`), so a
+    reproduction tells apart the reductions a stage tags alike (:meth:`klip_tpe.reproduce.RecordedRun.card_jobs_for`).
+
+    Parameters
+    ----------
+    cfg : Config
+        The configuration as reduced, its zone and the run's rules in its parameters.
+    sources : sequence of Source or None
+        The sources injected.
+    k_scan : bool
+        Whether it scans the KL modes.
+    fm_sources : sequence of Source or None
+        The KLIP-FM sources.
+    extras : bool
+        Whether it makes the reference images.
+
+    Returns
+    -------
+    key : str
+        16 hexadecimal digits.
+    """
+    what = (_key_value(cfg.params), _key_value({str(p): d for p, d in (cfg.per_partition or {}).items()}),
+            tuple(str(p) for p in (cfg.selected or [])), _key_value(list(sources or [])), bool(k_scan),
+            _key_value(list(fm_sources or [])), bool(extras))
+    return hashlib.sha1(repr(what).encode()).hexdigest()[:16]
+
+
+#: the most trials a card's lane keeps queued under ``--gpu-queue auto`` (:func:`card_queue_step`), the fewest
+#: being :data:`klip_tpe.parallel.CARD_QUEUE`
+CARD_QUEUE_MAX = 8
+#: a card idle with no job of its own at least this fraction of its workers' time over a stretch gets one more
+#: trial queued on its lane (:func:`card_queue_step`)
+CARD_QUEUE_DRY_MORE = 0.1
+#: ... at most this fraction, with at least :data:`CARD_QUEUE_SPARE` trials' jobs waiting in its queue on average,
+#: one fewer
+CARD_QUEUE_DRY_LESS = 0.02
+#: the trials' jobs a card kept waiting on average, beside hardly running dry, for one fewer queued.  Above 1, so a
+#: card that needs between k and k + 1 trials queued settles at k + 1 rather than swing between the two
+CARD_QUEUE_SPARE = 1.5
+
+
+def card_queue_step(k: int, lo: int, hi: int, dry: Optional[float],
+                    waiting: Optional[float] = None) -> Tuple[int, str]:
+    """Return the trials a card's lane keeps queued for the next stretch, and which way it moved.
+
+    A card's lane asks for its next trial as the main thread takes one of its trials, so a card that finishes
+    its queue before the main thread has scored and taken the oldest trial sits idle.  Short trials run dry
+    that way.  On Procyon 8 the card was 55 to 74 % busy in the outer annuli with 2 queued, its trials reduced in
+    1.3 to 3.4 s but scored in 3.7 to 5.1 s (a user's note of 2026-12-08).  One more is queued when the card sat
+    idle with nothing of its own to do at least :data:`CARD_QUEUE_DRY_MORE` of its workers' time.  One fewer
+    when it hardly did (:data:`CARD_QUEUE_DRY_LESS`) and kept at least :data:`CARD_QUEUE_SPARE` trials' jobs
+    waiting on average, since a trial less in flight then costs the card nothing and makes the lane's proposals
+    fresher and its trials dropped at the search's end fewer.
+
+    Parameters
+    ----------
+    k : int
+        The trials queued now.
+    lo : int
+        The fewest.
+    hi : int
+        The most.
+    dry : float or None
+        Fraction of the card's workers' time over the stretch they sat idle with no job of the card's waiting,
+        None when not measured.
+    waiting : float or None, default None
+        The card's jobs waiting in its queue on average over the stretch, in trials, None when not measured.
+
+    Returns
+    -------
+    k : int
+        The trials queued from now on.
+    moved : {"more", "fewer", "same"}
+        Which way the number moved.
+    """
+    k, lo, hi = int(k), max(int(lo), 1), max(int(hi), 1)
+    if dry is None:
+        new = k
+    elif dry >= CARD_QUEUE_DRY_MORE:
+        new = k + 1
+    elif dry <= CARD_QUEUE_DRY_LESS and waiting is not None and waiting >= CARD_QUEUE_SPARE:
+        new = k - 1
+    else:
+        new = k
+    new = min(max(new, lo), max(hi, lo))
+    return new, ("more" if new > k else "fewer" if new < k else "same")
+
+
 def _batch_text(auto: bool, b: int) -> str:
     """Return the trials in flight for the log, such as "16" or "auto, at 16".
 
@@ -1764,6 +1884,7 @@ class Runner:
         self._lane_rng_states: Dict[Tuple[int, int], Dict[str, Any]] = {}  # the same, as the checkpoint left them
         self._lane_tally: Dict[int, Dict[str, Any]] = {}    # annulus -> its trials by lane, and those dropped
         self._lane_win: Optional[Dict[str, Any]] = None     # the start of the lanes' line's stretch
+        self._lane_queue: Dict[int, int] = {}               # card -> the trials its lane keeps queued
         self._card_place_ckpt: Optional[str] = None         # the placement the checkpoint recorded
         self._card_place_saved: Optional[str] = None        # the same, kept after the change is seen
         self._card_trials: List[Tuple[int, float]] = []     # whole trials since the last re-balance: card, time
@@ -2142,13 +2263,13 @@ class Runner:
         counts : dict or None
             ``marked``, ``jobs`` (reduced), ``refused`` (by reason), ``memory`` (out of memory), ``busy_s``,
             ``workers`` and ``share``, the cards together, ``cards`` (each card's ``jobs``, ``busy_s``,
-            ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted, and the
+            ``workers``, ``up``, ``marked``, ``refused`` and ``memory``, the last two counted, the
             estimated cost of its jobs, ``cost``, ``cost_busy_s``, ``cost_jobs``, ``marked_cost`` and
-            ``lost_cost``), ``cpu`` (the CPU workers' ``jobs``, ``busy_s``, ``workers``, ``cost``,
-            ``cost_busy_s``, ``cost_jobs`` and ``idle_dry_s``, where the pool counts it), ``eligible`` (the jobs a
-            card could have taken) and ``t``,
-            when they were read, None without card workers
-            (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
+            ``lost_cost``, and where the pool counts them ``idle_dry_s``, its workers' seconds idle with no job
+            of its own, and ``queued_job_s``, its jobs' seconds waiting for a worker), ``cpu`` (the CPU workers'
+            ``jobs``, ``busy_s``, ``workers``, ``cost``, ``cost_busy_s``, ``cost_jobs`` and ``idle_dry_s``, where
+            the pool counts it), ``eligible`` (the jobs a card could have taken) and ``t``, when they were read,
+            None without card workers (:meth:`klip_tpe.parallel.ProcessPool.card_summary`).
         """
         cs = getattr(self.reducer, "card_summary", lambda: None)()
         if not cs:
@@ -2161,7 +2282,8 @@ class Runner:
                   "workers": max(int(c.get("workers") or 1), 1), "up": bool(c.get("up", True)),
                   "marked": int(c.get("marked") or 0), "refused": int(sum((c.get("refused") or {}).values())),
                   "memory": int(c.get("memory") or 0), "marked_cost": float(c.get("marked_cost") or 0.0),
-                  "lost_cost": float(c.get("lost_cost") or 0.0), **cost(c)}
+                  "lost_cost": float(c.get("lost_cost") or 0.0), **cost(c),
+                  **{k: float(c[k]) for k in ("idle_dry_s", "queued_job_s") if c.get(k) is not None}}
                  for c in (cs.get("cards") or [])]
         cpu = cs.get("cpu") or {}
         return {"marked": int(cs.get("marked") or 0), "jobs": int(cs.get("jobs") or 0),
@@ -2305,7 +2427,9 @@ class Runner:
         proposing and sending out the next one, and the trial's files, checkpoint, display and log line, with
         the time the reduction threads spent scoring its draws beside the main thread (:meth:`_scored_calls`).
         The third splits the main thread's last step, a new best's images and KLIP-FM preview
-        (:meth:`_set_best_images`) apart from the trial's files since 2026-12-02 (a user's note of that date).
+        (:meth:`_set_best_images`) apart from the trial's files since 2026-12-02 (a user's note of that date), and
+        counts the running stitches made and those left as they were with the best unchanged
+        (:meth:`_running_stitch_due`).
         The numbers go into :attr:`_main_annuli`, from which the annulus' ``annulus_done.json`` and the run's
         summary take them (NEAR2 note, 2026-11-16).  A search without trials in flight gets no line.
 
@@ -2344,17 +2468,21 @@ class Runner:
         w_s = float(c1.get("write_s", 0.0)) - float(c0.get("write_s", 0.0))
         ck = {"writes": writes, "write_s": round(w_s / writes, 4) if writes else None,
               "mb": round(float(c1.get("mb", 0.0)), 2)}
+        made, kept = int(acc.get("stitch_made", 0)), int(acc.get("stitch_kept", 0))
         self.log(f"  annulus {ia+1}: of that, {rest['checkpoint']:.3f} s went to the checkpoint ({writes} write"
                  f"{'s' * (writes != 1)}" + (f" of {ck['write_s']:.2f} s each, the last {ck['mb']:.1f} MB" if writes else "")
                  + f"), {rest['display']:.3f} s to the display, {rest['stitch']:.3f} s to the running stitch, "
                  f"{rest['best']:.3f} s to a new best's images and KLIP-FM preview and {rest['files']:.3f} s to the "
-                 f"trial's files and log line")
+                 f"trial's files and log line"
+                 + (f", the running stitch made {made} time{'s' * (made != 1)} and left as it was {kept} time"
+                    f"{'s' * (kept != 1)}, the best unchanged" if made or kept else ""))
         self._main_annuli[ia] = {"annulus": ia + 1, "trials": n, "search_s": round(span, 1),
                                  "busy_fraction": round(busy, 4),
                                  "trial_wait_s": round(float(acc["trial_wait"]) / n, 4),
                                  "step_s": {k: round(v, 5) for k, v in steps.items()},
                                  "thread_score_s": round(threads, 5),
                                  "rest_s": {k: round(v, 5) for k, v in rest.items()}, "checkpoint": ck,
+                                 "stitch": {"made": made, "kept": kept},
                                  "since_resume": bool(acc.get("resumed"))}
 
     def _main_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
@@ -2685,8 +2813,9 @@ class Runner:
             A reproduction sends each trial where its record says it went
             (:meth:`klip_tpe.reproduce.RecordedRun.placement_for_tag`), whatever the run's last placement.
             Under ``"side"`` a trial that no lane sends goes to the CPU workers, which with a card on the side is
-            only an annulus' seed.  The calibration, the validation and the stages after it reduce on the CPU
-            workers under every placement, without coming here.
+            only an annulus' seed or a reseed.  The calibration, the validation and the stages after it do not
+            come here.  Under ``"side"`` their jobs go to a card while it has a worker free, with backup copies on
+            the CPU workers (:meth:`_card_free_on`), and under ``"whole"`` and ``"split"`` to the CPU workers.
         """
         if not isinstance(self.reducer, PartitionedReducer):
             return None
@@ -3759,8 +3888,22 @@ class Runner:
                 more["card_group"] = list(card_group)
             if card and card_shares:
                 more["card_shares"] = [float(v) for v in card_shares]
-            return self.reducer.reduce_config(cfg2, sources, k_scan, tag, fm_sources=fm_sources, extras=extras,
-                                              **more)
+            free = not card and self._card_free_on()
+            key = None
+            if free:
+                more["card_free"] = True
+                key = _reduction_key(cfg2, sources, k_scan, fm_sources, extras)
+            elif not card and getattr(getattr(self, "_repro", None), "card_jobs", None):
+                # a reproduction sends each job the run's free card reduced to that card again
+                force = self._repro.card_jobs_for(tag, _reduction_key(cfg2, sources, k_scan, fm_sources, extras),
+                                                  cfg2.selected)
+                if force:
+                    more["card_force"] = force
+            ev = self.reducer.reduce_config(cfg2, sources, k_scan, tag, fm_sources=fm_sources, extras=extras,
+                                            **more)
+            if free:
+                self._card_free_record(tag, key, ev)
+            return ev
         res = self.reducer.reduce(ReductionRequest(cfg2.params, sources, k_scan, tag, fm_sources=fm_sources,
                                                    extras=extras))
         return EvalImages(res.image, None, None, None, res.meta, fm_image=getattr(res, "fm_image", None),
@@ -4485,11 +4628,19 @@ class Runner:
 
     def _reduction_window(self, n_sel: Optional[int] = None) -> int:
         """How many independent reductions to keep in flight: enough partition jobs to fill
-        the reducer's worker slots, plus one so the next is queued while a result is being
+        the reducer's worker slots, the free cards' workers among them outside the search
+        (:meth:`_card_free_on`), plus one so the next is queued while a result is being
         scored.  1 on a serial reducer."""
         if not self._parallel_reducer():
             return 1
         slots = int(getattr(self.reducer, "job_slots", lambda: 2)() or 2)
+        if self._card_free_on():
+            # a card with a worker free takes a job waiting for the CPU workers, so their slots count too
+            try:
+                per = max(int(getattr(self.reducer, "card_workers", 1) or 1), 1)
+                slots += per * len(self.reducer.card_shares_start())
+            except (TypeError, ValueError):
+                pass
         n = max(int(n_sel or len(getattr(self.reducer, "reducers", {}) or {}) or 1), 1)
         return max(2, -(-slots // n) + 1)
 
@@ -5590,18 +5741,65 @@ class Runner:
                 self.log(f"  KLIP-FM preview failed: {exc!r}")
 
     def _search_annulus(self, ia: int) -> None:
-        """Run annulus ``ia``'s evaluations from the history's length to ``n_iter``."""
+        """Run annulus ``ia``'s evaluations from the history's length to ``n_iter``.
+
+        While it runs, :attr:`_in_search` is set, so no reduction of the search goes to a card that has a worker
+        free (:meth:`_card_free_on`), since the cards' lanes have theirs.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        _in_search : bool
+            True while it runs, and as it was again after.
+        """
+        with self._search_trials():
+            self._search_annulus_on(ia)
+
+    @contextlib.contextmanager
+    def _search_trials(self):
+        """Mark the trials of a search's history while they reduce, the seed and a reseed among them.
+
+        Their jobs then never go to a card with a worker free (:meth:`_card_free_on`), since each trial is placed
+        by its lane, and the seed and a reseed go to the CPU workers as they did.
+
+        Yields
+        ------
+        None
+            While the trials reduce.
+        _in_search : bool
+            True meanwhile, and as it was again after.
+        """
+        was = getattr(self, "_in_search", False)
+        self._in_search = True
+        try:
+            yield
+        finally:
+            self._in_search = was
+
+    def _search_annulus_on(self, ia: int) -> None:
+        """Run annulus ``ia``'s evaluations from the history's length to ``n_iter``, :meth:`_search_annulus` holding
+        :attr:`_in_search`.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        """
         c = self.cfg
         n_iter = c.per_annulus(c.n_iter, ia)
         opt = self._make_optimizer(ia)
         cards = self._card_lanes()
         if cards:
             if self._search_lanes(ia, n_iter, opt, cards):
-                return self._search_annulus(ia)
+                return self._search_annulus_on(ia)
             return
         if self._pipelined():
             if self._search_pipeline(ia, n_iter, opt):
-                return self._search_annulus(ia)
+                return self._search_annulus_on(ia)
             return
         if self._batch_now() > 1:
             why = " (each trial picks its k as it runs, so batches go whole)" \
@@ -5615,7 +5813,7 @@ class Runner:
                 break
             if nb > 1 and self._batch_concurrent():
                 if self._search_batch(ia, n_iter, props, t_loop):
-                    return self._search_annulus(ia)
+                    return self._search_annulus_on(ia)
                 continue
             for b, pr in enumerate(props):
                 phase = pr.flags.get("phase", "tpe")
@@ -5627,7 +5825,7 @@ class Runner:
                     x, phase, tag=f"a{ia+1}_e{len(self.history)+1}",
                     on_draw=lambda j, nd, r, i_, c_: self._on_draw(ia, j, nd, r, i_, c_))
                 if self._after_eval(ia, n_iter, phase, rec, inj, clean, t_loop, checkpoint=b == len(props) - 1):
-                    return self._search_annulus(ia)
+                    return self._search_annulus_on(ia)
                 t_loop = time.time()
 
     def _batch_concurrent(self) -> bool:
@@ -5751,7 +5949,7 @@ class Runner:
             self.checkpoint(routine=True)
         t2 = time.time()
         if c.stitch_every and c.stitch_every > 0 and (i + 1) % int(c.stitch_every) == 0:
-            self._guard("running stitch", self._running_stitch, ia)
+            self._running_stitch_due(ia)
         t3 = time.time()
         self._emit("on_eval", rec, inj, clean, i == bi)
         t4 = time.time()
@@ -6165,6 +6363,40 @@ class Runner:
         except (TypeError, ValueError):
             return CARD_QUEUE
 
+    def _card_queue_auto(self) -> bool:
+        """Return whether each card's lane adjusts its queue (``PartitionedReducer.card_queue_auto``).
+
+        ``--gpu-queue auto`` sets it, the default for a new run.
+
+        Returns
+        -------
+        auto : bool
+            True when the reducer says so, never in a reproduction, whose trials go out in the history's order.
+        """
+        return bool(getattr(self.reducer, "card_queue_auto", False)) and getattr(self, "_repro", None) is None
+
+    def _lane_queue_start(self, ia: int, cards: Sequence[int]) -> Dict[int, int]:
+        """Return the trials each card's lane keeps queued as an annulus' search on the lanes starts.
+
+        Under ``--gpu-queue auto`` it is where the lane was, in this process or as the checkpoint kept it, else
+        :meth:`_card_queue`.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        cards : sequence of int
+            The cards with a lane.
+
+        Returns
+        -------
+        queues : dict of int to int
+            Each card's number.
+        """
+        kq = self._card_queue()
+        was = dict(getattr(self, "_lane_queue", None) or {}) if self._card_queue_auto() else {}
+        return {int(k): min(max(int(was.get(int(k), kq)), kq), max(CARD_QUEUE_MAX, kq)) for k in cards}
+
     def _card_lanes(self) -> List[int]:
         """Return the cards that get a lane of their own in this annulus' search, under ``--gpu-place side``.
 
@@ -6192,6 +6424,130 @@ class Runner:
         # a card of share 0 among several (--gpu-share 0,8) is turned off
         return [int(c.get("index", k)) for k, c in enumerate(cs.get("cards") or [])
                 if c.get("up", True) and float(c.get("share", 1.0) or 0.0) > 0]
+
+    # -- the cards outside the search, while they have a worker free (--gpu-place side) ------------
+    #: the file of the jobs a free card reduced outside the search, which a reproduction sends to it again
+    #: (:data:`klip_tpe.reproduce.CARD_JOBS`)
+    CARD_JOBS = "card_jobs.jsonl"
+
+    def _card_free_on(self) -> bool:
+        """Return whether a reduction's jobs may go to a card that has a worker free.
+
+        With the cards on lanes of their own (``--gpu-place side``) the stages outside the search reduce on
+        the CPU workers and on any card with a worker free, the CPU workers taking a backup copy of a job a
+        card still holds once they have nothing else (:meth:`klip_tpe.parallel.ProcessPool._dispatch_free`).
+        That keeps a run with a card from ever being slower than the CPU alone (a user's note of 2026-12-06),
+        and gives the card a part of the stages where it sat idle: the validation, the final grid's 446 min on
+        the joint Procyon run (a user's note of 2026-12-08), the calibration and the products.  The search's
+        reductions stay off, since the cards' lanes have theirs (:attr:`_in_search`), and so does a
+        reproduction's, which sends each job where the run's went (:meth:`_reduce`).  So do the commands that
+        read a run without running it, such as ``rescore`` and ``rereduce``, outside :meth:`_live`.
+
+        Returns
+        -------
+        on : bool
+            True under ``--gpu-place side`` with a card's share above 0, while the run runs (:meth:`run`,
+            :meth:`extend`), outside the search and a reproduction.
+        """
+        if not getattr(self, "_in_live", False):
+            return False
+        if getattr(self, "_in_search", False) or getattr(self, "_repro", None) is not None:
+            return False
+        if self._card_place() != "side" or not isinstance(self.reducer, PartitionedReducer):
+            return False
+        try:
+            return max(self.reducer.card_shares_start() or [0.0]) > 0
+        except ValueError:
+            return False
+
+    def _card_free_record(self, tag: str, key: str, ev: EvalImages) -> None:
+        """Append where the jobs of a reduction outside the search ran to :attr:`CARD_JOBS`, for a reproduction.
+
+        Every job is listed, on the CPU workers as much as on a card, so a reduction made again after a resume
+        lists where it ran the last time, which the reproduction reads.
+
+        Parameters
+        ----------
+        tag : str
+            The reduction's tag.
+        key : str
+            The reduction's key (:func:`_reduction_key`), since a stage can give several reductions one tag, as
+            the calibration and the final grid's curve do.
+        ev : EvalImages
+            Its images, each partition's notes saying where its job ran (``meta[pid]['job']``).
+
+        Returns
+        -------
+        card_jobs.jsonl : file
+            A line ``{"tag", "key", "partition", "card"}`` for each job, ``card`` the card whose result settled it,
+            counted from 0, or -1 for the CPU workers.
+        """
+        lines = []
+        for pid, m in (getattr(ev, "meta", None) or {}).items():
+            job = (m or {}).get("job") if isinstance(m, dict) else None
+            if isinstance(job, dict) and job.get("on") in ("card", "cpu"):
+                card = int(job["card"]) if job.get("on") == "card" and job.get("card") is not None else -1
+                lines.append(json.dumps({"tag": str(tag), "key": str(key), "partition": str(pid), "card": card}))
+        if not lines:
+            return
+        lock = self.__dict__.setdefault("_card_jobs_lock", threading.Lock())
+        try:
+            with lock, open(os.path.join(self.run_dir, self.CARD_JOBS), "a") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as exc:                       # a record for a reproduction, never fatal
+            self.log(f"  {self.CARD_JOBS}: {exc!r}")
+
+    def _card_free_mark(self) -> Optional[Dict[str, Any]]:
+        """Return the pool's counts of the jobs free cards took, for a stretch's line (:meth:`_card_free_note`).
+
+        Returns
+        -------
+        counts : dict or None
+            Each card's ``free_jobs`` and ``free_won``, the backup copies sent and taken, and the CPU workers'
+            jobs, None without cards.
+        """
+        cs = getattr(self.reducer, "card_summary", lambda: None)()
+        if not cs:
+            return None
+        cards = cs.get("cards") or []
+        return {"jobs": [int(c.get("free_jobs") or 0) for c in cards], "won": [int(c.get("free_won") or 0) for c in cards],
+                "backups": int((cs.get("free") or {}).get("backups") or 0),
+                "backups_won": int((cs.get("free") or {}).get("backups_won") or 0),
+                "cpu": int((cs.get("cpu") or {}).get("jobs") or 0), "t": time.time()}
+
+    def _card_free_note(self, what: str, mark: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Log what the free cards reduced over a stretch outside the search, from its mark (:meth:`_card_free_mark`).
+
+        Parameters
+        ----------
+        what : str
+            The stretch, for the line, such as "annulus 2 after its search".
+        mark : dict or None
+            The counts at its start.
+
+        Returns
+        -------
+        numbers : dict or None
+            ``cards`` (the jobs each card's result settled), ``taken`` (the jobs each took), ``backups``,
+            ``backups_won``, ``cpu_jobs`` and ``seconds``, None without cards, outside ``--gpu-place side`` or with
+            nothing reduced.
+        """
+        now = self._card_free_mark()
+        if mark is None or now is None or len(now["jobs"]) != len(mark["jobs"]) or self._card_place() != "side":
+            return None
+        taken = [a - b for a, b in zip(now["jobs"], mark["jobs"])]
+        won = [a - b for a, b in zip(now["won"], mark["won"])]
+        backups, backups_won = now["backups"] - mark["backups"], now["backups_won"] - mark["backups_won"]
+        cpu = now["cpu"] - mark["cpu"] - backups + backups_won        # the jobs the CPU workers' results settled
+        if not sum(taken) and cpu <= 0:
+            return None
+        who = (f"the card reduced {won[0]}" if len(won) == 1 else
+               " and ".join(f"card {k} reduced {v}" for k, v in enumerate(won)))
+        self.log(f"  {what}: {who} of the jobs while it had a worker free, the CPU workers {max(cpu, 0)}"
+                 + (f", and the CPU workers took {backups} backup cop{'ies' if backups != 1 else 'y'} of jobs a card "
+                    f"still held as they ran out of work, {backups_won} coming in first" if backups else ""))
+        return {"cards": won, "taken": taken, "backups": backups, "backups_won": backups_won,
+                "cpu_jobs": max(cpu, 0), "seconds": round(now["t"] - mark["t"], 1)}
 
     def _lane_rng(self, ia: int, card: int) -> np.random.Generator:
         """Return a card lane's own generator in an annulus, for its proposals, their projection and their draws.
@@ -6245,8 +6601,10 @@ class Runner:
         behind it, and the share was only as good as its estimates of the two sides' speeds.  Here the CPU
         workers' lane is :meth:`_search_pipeline` as it runs with no card: ``batch`` trials in flight, or the
         number ``--batch auto`` moves, the next asked as its oldest is scored, from the run's generator.  Each
-        card's lane keeps :meth:`_card_queue` trials queued on its card, and asks for the next, from a generator
-        of its own (:meth:`_lane_rng`), whenever it has fewer.  Each proposal is asked from the trials scored so
+        card's lane keeps :meth:`_card_queue` trials queued on its card, or under ``--gpu-queue auto`` a number of
+        its own that each stretch of :meth:`_lane_note` moves between that and :data:`CARD_QUEUE_MAX`
+        (:attr:`_lane_queue`), and asks for the next, from a generator of its own (:meth:`_lane_rng`), whenever
+        it has fewer.  Each proposal is asked from the trials scored so
         far on every lane, the pending ones counting as in :meth:`_ask_history`.  Each trial enters the history
         as it is scored, its record giving its lane (``meta['trial_card']``, -1 for the CPU workers) and the
         history's length it was asked at (``meta['asked_at']``).  The main thread takes whichever lane's oldest
@@ -6287,9 +6645,12 @@ class Runner:
         b = self._batch_now()
         window = max(b, int(c.batch_max)) if auto else b      # the CPU workers' lane's most trials in flight
         kq = self._card_queue()
+        auto_q = self._card_queue_auto()
+        self._lane_queue = self._lane_queue_start(ia, cards)
+        top = max(CARD_QUEUE_MAX, kq) if auto_q else kq       # the most a card's lane can keep queued
         lanes: List[Dict[str, Any]] = [{"card": -1, "q": _ReductionQueue(max(window * per_trial, 2)),
                                         "pend": collections.deque(), "rng": self.rng}]
-        lanes += [{"card": int(k), "q": _ReductionQueue(max(kq * per_trial, 2)), "pend": collections.deque(),
+        lanes += [{"card": int(k), "q": _ReductionQueue(max(top * per_trial, 2)), "pend": collections.deque(),
                    "rng": self._lane_rng(ia, k)} for k in cards]
         by_card = {L["card"]: L for L in lanes}
         self._lanes = lanes
@@ -6335,7 +6696,8 @@ class Runner:
             cs = self.reducer.card_summary() or {}
             up = {int(cc.get("index", j)): bool(cc.get("up", True)) for j, cc in enumerate(cs.get("cards") or [])}
             for L in lanes[1:]:
-                while up.get(L["card"], False) and len(L["pend"]) < kq and n_iter - len(self.history) - in_flight() > 0:
+                kL = self._lane_queue.get(L["card"], kq)
+                while up.get(L["card"], False) and len(L["pend"]) < kL and n_iter - len(self.history) - in_flight() > 0:
                     ask(L, 1)
 
         try:
@@ -6345,7 +6707,11 @@ class Runner:
                 cpu = (f"{b} trials in flight to start with, adjusted every {int(c.batch_adapt_every)} trials "
                        f"between {int(c.batch_min)} and {int(c.batch_max)}" if auto else f"{b} trials in flight")
                 who = "the card" if len(cards) == 1 else f"each of the {len(cards)} cards"
-                self.log(f"[ann {ia+1}] lanes: the CPU workers keep {cpu} and {who} {kq} queued, each lane asking "
+                ks = sorted(set(self._lane_queue.values()))
+                queued = (f"{ks[0] if len(ks) == 1 else '/'.join(str(self._lane_queue[k]) for k in cards)} queued"
+                          + (f" to start with, adjusted between {kq} and {top} as it runs dry or has trials to spare"
+                             if auto_q else ""))
+                self.log(f"[ann {ia+1}] lanes: the CPU workers keep {cpu} and {who} {queued}, each lane asking "
                          f"for its next trial as it scores one, from every trial scored so far")
                 if str(getattr(c, "batch_mode", "pipeline")).lower() == "sync" and b > 1 and not auto:
                     self.log(f"[ann {ia+1}] lanes: the run's batch_mode is \"sync\", but the CPU workers' lane sends "
@@ -6393,7 +6759,8 @@ class Runner:
                 t_ask = time.time()
                 self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop,
                                        count_batch=L["card"] < 0)
-                self._lane_note(ia, L["card"], [M["card"] for M in lanes])
+                self._lane_note(ia, L["card"], [M["card"] for M in lanes],
+                                room=n_iter - len(self.history) - in_flight())
                 if acc is not None:
                     waited_q = L["q"].wait_s - w0
                     acc["n"] += 1
@@ -6534,15 +6901,17 @@ class Runner:
         """
         self.__dict__.setdefault("_lane_tally", {}).setdefault(ia, {"trials": collections.Counter(), "dropped": 0})
         self._lane_win = {"t": time.time(), "n": collections.Counter(), "cpu": self._cpu_counts(),
-                          "card": self._card_counts()}
+                          "card": self._card_counts(), "first": True}
 
-    def _lane_note(self, ia: int, card: int, lanes: Sequence[int]) -> None:
+    def _lane_note(self, ia: int, card: int, lanes: Sequence[int], room: Optional[int] = None) -> None:
         """Count a trial of a lane in, and every :attr:`LANE_NOTE_EVERY` trials log each lane's pace.
 
         The line gives each lane's trials over the stretch, their number an hour and how busy its workers were:
         the CPU workers' time in jobs, or the card's.  Without a share the line is what is left of the
         re-balances' monitoring (a user's note of 2026-12-06).  Each line goes into ``card_lanes.jsonl`` in the
-        run directory too.
+        run directory too, each card's entry with its queue, the part of its workers' time they sat idle with
+        nothing of its own to do (``idle_dry``) and its jobs waiting on average, in trials (``waiting``).  Under
+        ``--gpu-queue auto`` each card's queue then moves by :func:`card_queue_step` (:meth:`_lane_queue_step`).
 
         Parameters
         ----------
@@ -6552,6 +6921,10 @@ class Runner:
             The trial's lane, its card or -1 for the CPU workers.
         lanes : sequence of int
             Every lane, -1 first.
+        room : int or None, default None
+            Trials of the budget not yet asked for, None when not known.  With none the cards' queues stay,
+            since a card then runs dry for want of budget, and so they do after a search's first stretch,
+            which holds its start.
 
         Returns
         -------
@@ -6578,18 +6951,33 @@ class Runner:
             dt = max(now["cpu"]["t"] - w["cpu"]["t"], 1e-9)
             busy[-1] = min(max(now["cpu"]["busy_s"] - w["cpu"]["busy_s"], 0.0)
                            / (max(int(now["cpu"]["workers"]), 1) * dt), 1.0)
+        dry: Dict[int, Optional[float]] = {k: None for k in lanes if k >= 0}
+        waiting: Dict[int, Optional[float]] = {k: None for k in lanes if k >= 0}
         if now["card"] is not None and w["card"] is not None and len(now["card"]["cards"]) == len(w["card"]["cards"]):
             dt = max(now["card"]["t"] - w["card"]["t"], 1e-9)
             for k, (c1, c0) in enumerate(zip(now["card"]["cards"], w["card"]["cards"])):
                 if k in busy:
                     busy[k] = min(max(c1["busy_s"] - c0["busy_s"], 0.0) / (c1["workers"] * dt), 1.0)
+                if k in dry and "idle_dry_s" in c1 and "idle_dry_s" in c0:
+                    dry[k] = min(max(c1["idle_dry_s"] - c0["idle_dry_s"], 0.0) / (c1["workers"] * dt), 1.0)
+                jobs = int(c1["jobs"]) - int(c0["jobs"])
+                if k in waiting and "queued_job_s" in c1 and "queued_job_s" in c0 and jobs > 0 and w["n"][k] > 0:
+                    # the jobs waiting on average, over a trial's jobs
+                    waiting[k] = max(c1["queued_job_s"] - c0["queued_job_s"], 0.0) / dt / (jobs / float(w["n"][k]))
         names = {k: "the CPU workers" if k < 0 else ("the card" if len(lanes) == 2 else f"card {k}") for k in lanes}
         parts = [f"{names[k]} {w['n'][k]} ({_per_hour(w['n'][k], span)}"
                  + ("" if busy[k] is None else f", busy {100 * busy[k]:.0f} %") + ")" for k in lanes]
         self.log(f"[ann {ia+1}] lanes over the last {total} trials ({_dur(span)}): " + ", ".join(parts))
+        queues = dict(getattr(self, "_lane_queue", None) or {})
+
+        def more(k):
+            if k < 0:
+                return {}
+            return {"queue": queues.get(k), "idle_dry": None if dry.get(k) is None else round(dry[k], 4),
+                    "waiting": None if waiting.get(k) is None else round(waiting[k], 3)}
         entry = {"annulus": ia + 1, "after_trials": len(self.history), "span_s": round(span, 1),
                  "lanes": [{"card": int(k), "trials": int(w["n"][k]), "per_hour": round(3600.0 * w["n"][k] / span, 2),
-                            "busy": None if busy[k] is None else round(busy[k], 4)} for k in lanes],
+                            "busy": None if busy[k] is None else round(busy[k], 4), **more(k)} for k in lanes],
                  "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
             with open(os.path.join(self.run_dir, "card_lanes.jsonl"), "a") as f:
@@ -6597,6 +6985,48 @@ class Runner:
         except OSError as exc:                       # a record for the reader, never fatal
             self.log(f"  card_lanes.jsonl: {exc!r}")
         self._lane_win = {"t": now["t"], "n": collections.Counter(), "cpu": now["cpu"], "card": now["card"]}
+        # the first stretch of a search holds its start, before the cards had their first trials
+        if self._card_queue_auto() and (room is None or room > 0) and not w.get("first"):
+            for k in lanes:
+                if k >= 0:
+                    self._lane_queue_step(ia, k, dry.get(k), waiting.get(k), total, len(lanes) == 2)
+
+    def _lane_queue_step(self, ia: int, card: int, dry: Optional[float], waiting: Optional[float], n_trials: int,
+                         one: bool) -> None:
+        """Move a card's queue by :func:`card_queue_step` after a stretch of the lanes, under ``--gpu-queue auto``.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+        card : int
+            The card, counted from 0.
+        dry : float or None
+            Fraction of the card's workers' time over the stretch they sat idle with nothing of its own to do.
+        waiting : float or None
+            Its jobs waiting on average over the stretch, in trials.
+        n_trials : int
+            The stretch's trials, every lane's.
+        one : bool
+            Whether the run has one card, for the log's wording.
+
+        Returns
+        -------
+        _lane_queue : dict
+            The card's number moved, which the next stretch's entry in ``card_lanes.jsonl`` gives.
+        """
+        q = self.__dict__.setdefault("_lane_queue", {})
+        kq = self._card_queue()
+        k = int(q.get(card, kq))
+        new, moved = card_queue_step(k, kq, max(CARD_QUEUE_MAX, kq), dry, waiting)
+        if new == k:
+            return
+        q[card] = new
+        who = "the card's" if one else f"card {card}'s"
+        why = (f"it sat idle with nothing of its own to do {100 * dry:.0f} % of the time" if moved == "more" else
+               f"it was short of work {100 * dry:.0f} % of the time, with {waiting:.1f} trials' jobs waiting on "
+               f"average")
+        self.log(f"[ann {ia+1}] {who} queue {k} -> {new}: over the last {n_trials} trials {why}")
 
     #: a stage is worth a log line once it has run this many times the recent median
     #: evaluation -- generous, because the honest spread of an evaluation on a shared
@@ -6823,9 +7253,10 @@ class Runner:
         self.history = History(self.space.ndim)
         if self.cfg.seed_default:
             x0 = self._project(self._default_vector(self._k_default), is_random=False)
-            rec, inj, clean = self.evaluate_mean(
-                x0, "seed", tag=f"a{ia+1}_seed",
-                on_draw=lambda j, nd, r, i_, c_: self._on_draw(ia, j, nd, r, i_, c_))
+            with self._search_trials():
+                rec, inj, clean = self.evaluate_mean(
+                    x0, "seed", tag=f"a{ia+1}_seed",
+                    on_draw=lambda j, nd, r, i_, c_: self._on_draw(ia, j, nd, r, i_, c_))
             self._append(rec)
             self._tally_draws(ia, rec)
             self._set_best_images(rec, inj, clean)
@@ -7412,17 +7843,48 @@ class Runner:
         return out
 
     # ------------------------------------------------------------- annulus loop
+    #: eval images waiting for the writer thread at most, past which the main thread waits for it
+    EVAL_IMAGES_PENDING = 8
+    #: gzip level of the eval images: 1, about 3 times faster than the 9 astropy takes, the files as large within
+    #: 1 % on an image's noise
+    EVAL_IMAGES_GZIP = 1
+
     def _save_eval_images(self, rec: "EvalRecord", inj: Optional[EvalImages], clean: Optional[EvalImages]) -> None:
-        """IDL ``evalNNNN_score_inj.fits.gz``: compressed float32 crops of this eval's
-        injected and clean images (box = outer radius + 1.5 FWHM) so the step display
-        can be rebuilt with the real per-eval images (``display.render_steps``)."""
+        """Write the crops of a trial's images for ``klip-tpe render``, on a thread of their own.
+
+        These are IDL's ``evalNNNN_score_inj.fits.gz``, compressed float32 crops of the trial's injected and clean
+        images, the box the outer radius and 1.5 FWHM, from which the step display can be drawn again with each
+        trial's own images (``display.render_steps``).  The crops are cut here and written by one writer thread,
+        at gzip level :attr:`EVAL_IMAGES_GZIP`.  Two files a trial on the main thread, at astropy's level 9, took
+        0.24 s a trial on a test search of 660 px frames (a user's note of 2026-12-08).  Past
+        :attr:`EVAL_IMAGES_PENDING` trials waiting, the main thread waits for the writer.  The search's end and
+        the run's end wait for what is left (:meth:`_flush_eval_images`), and a failed write is logged from the
+        main thread at the next trial.
+
+        Parameters
+        ----------
+        rec : EvalRecord
+            The trial's record.
+        inj : EvalImages or None
+            Its injected images.
+        clean : EvalImages or None
+            Its clean images.
+
+        Returns
+        -------
+        evalNNNN_inj.fits.gz, evalNNNN_clean.fits.gz : files
+            In ``annulusNN/evals/``, written by the writer thread.
+        _evimg : dict
+            The writer, its slots and the failures it has not logged yet.
+        """
+        self._eval_images_said()
         if not self.cfg.save_eval_images or rec.meta.get("failed"):
             return
         try:
-            from astropy.io import fits
             d = os.path.join(self._ann_dir(rec.annulus), "evals")
             os.makedirs(d, exist_ok=True)
             _, outrad = self._zone(rec.annulus, self._config_from_dict(rec.config))
+            crops = []
             for tag, ev in (("inj", inj), ("clean", clean)):
                 img = None if ev is None else ev.image
                 if img is None or np.ndim(img) != 2:
@@ -7432,13 +7894,125 @@ class Runner:
                 h = int(np.ceil(outrad + 1.5 * self.fwhm)) + 1
                 x0, x1 = max(int(np.floor(cx)) - h, 0), min(int(np.ceil(cx)) + h + 1, nx)
                 y0, y1 = max(int(np.floor(cy)) - h, 0), min(int(np.ceil(cy)) + h + 1, ny)
-                hdr = fits.Header()
-                hdr["CROPX0"], hdr["CROPY0"], hdr["FULLNX"], hdr["FULLNY"] = x0, y0, nx, ny
-                hdr["EVAL"], hdr["ANNULUS"], hdr["IMGTYPE"] = rec.index + 1, rec.annulus + 1, f"eval {tag} image crop"
-                fits.PrimaryHDU(np.asarray(img[y0:y1, x0:x1], np.float32), header=hdr).writeto(
-                    os.path.join(d, f"eval{rec.index + 1:04d}_{tag}.fits.gz"), overwrite=True)
+                head = {"CROPX0": x0, "CROPY0": y0, "FULLNX": nx, "FULLNY": ny, "EVAL": rec.index + 1,
+                        "ANNULUS": rec.annulus + 1, "IMGTYPE": f"eval {tag} image crop"}
+                crops.append((os.path.join(d, f"eval{rec.index + 1:04d}_{tag}.fits.gz"),
+                              np.array(img[y0:y1, x0:x1], np.float32), head))
         except Exception as exc:  # never fail a run over a display product
             self.log(f"[warn] eval image save failed: {exc!r}")
+            return
+        if crops:
+            self._eval_images_writer(crops)
+
+    def _eval_images_writer(self, crops: List[Tuple[str, np.ndarray, Dict[str, Any]]]) -> None:
+        """Hand a trial's crops to the writer thread, waiting for a slot when :attr:`EVAL_IMAGES_PENDING` wait.
+
+        Parameters
+        ----------
+        crops : list of tuple
+            Each file's path, image and header cards.
+
+        Returns
+        -------
+        _evimg : dict
+            ``ex``, the writer thread, made at the first call, ``slots``, ``errors`` and ``pending``.
+        """
+        import concurrent.futures as _cf
+        w = self.__dict__.get("_evimg")
+        if w is None:
+            w = self._evimg = {"ex": _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="klip-evimg"),
+                               "slots": threading.BoundedSemaphore(max(int(self.EVAL_IMAGES_PENDING), 1)),
+                               "errors": [], "pending": set(), "lock": threading.Lock()}
+        level = int(self.EVAL_IMAGES_GZIP)
+
+        def write():
+            try:
+                from astropy.io import fits
+                for path, img, head in crops:
+                    hdr = fits.Header()
+                    for k, v in head.items():
+                        hdr[k] = v
+                    buf = io.BytesIO()
+                    fits.PrimaryHDU(img, header=hdr).writeto(buf)
+                    tmp = path + ".part"
+                    with open(tmp, "wb") as f:
+                        f.write(gzip.compress(buf.getvalue(), compresslevel=level, mtime=0))
+                    os.replace(tmp, path)
+            except Exception as exc:  # noqa: BLE001 - logged by the main thread
+                with w["lock"]:
+                    w["errors"].append(exc)
+            finally:
+                w["slots"].release()
+
+        w["slots"].acquire()
+        try:
+            fut = w["ex"].submit(write)
+        except RuntimeError:                        # past the interpreter's shutdown, so written here
+            write()
+            return
+        with w["lock"]:
+            w["pending"].add(fut)
+        fut.add_done_callback(lambda f: self._eval_images_done(w, f))
+
+    @staticmethod
+    def _eval_images_done(w: Dict[str, Any], fut) -> None:
+        """Take a finished write off the writer's list.
+
+        Parameters
+        ----------
+        w : dict
+            The writer.
+        fut : concurrent.futures.Future
+            The write.
+
+        Returns
+        -------
+        w : dict
+            Its ``pending`` without ``fut``.
+        """
+        with w["lock"]:
+            w["pending"].discard(fut)
+
+    def _eval_images_said(self) -> None:
+        """Log the writer thread's failures since the last call, from the main thread.
+
+        Returns
+        -------
+        _evimg : dict
+            Its ``errors`` emptied.
+        """
+        w = self.__dict__.get("_evimg")
+        if not w or not w["errors"]:
+            return
+        with w["lock"]:
+            errs, w["errors"] = list(w["errors"]), []
+        for exc in errs[:3]:
+            self.log(f"[warn] eval image save failed: {exc!r}")
+        if len(errs) > 3:
+            self.log(f"[warn] ... and {len(errs) - 3} more eval image saves failed")
+
+    def _flush_eval_images(self, timeout: float = 120.0) -> None:
+        """Wait for the writer thread to write the eval images handed to it, and log its failures.
+
+        Parameters
+        ----------
+        timeout : float, default 120.0
+            Seconds to wait at most.
+
+        Returns
+        -------
+        evalNNNN_inj.fits.gz, evalNNNN_clean.fits.gz : files
+            Every crop handed to the writer, written.
+        """
+        w = self.__dict__.get("_evimg")
+        if not w:
+            return
+        import concurrent.futures as _cf
+        with w["lock"]:
+            pend = list(w["pending"])
+        if pend:
+            _cf.wait(pend, timeout=float(timeout))
+        self._eval_images_said()
 
     def _ann_dir(self, ia: int) -> str:
         d = os.path.join(self.run_dir, f"annulus{ia+1:02d}")
@@ -7488,7 +8062,8 @@ class Runner:
                          f"(contrast frozen at {self.contrast:.3e}; prior best re-scored first)")
                 bi, _ = self.history.best()
                 if bi >= 0:
-                    rec, inj, clean = self.evaluate(self.history.X[bi].copy(), "reseed", tag=f"a{ia+1}_reseed")
+                    with self._search_trials():
+                        rec, inj, clean = self.evaluate(self.history.X[bi].copy(), "reseed", tag=f"a{ia+1}_reseed")
                     self._append(rec)
                     if inj.image is not None and inj.image.ndim == 2:
                         self._set_best_images(rec, inj, clean)
@@ -7654,6 +8229,8 @@ class Runner:
         self._cpu_note(ia)
         self._main_note(ia)
         self._memory_note()
+        self._flush_eval_images()               # the search's eval images all on disk before the validation
+        free_mark = self._card_free_mark() if self._card_free_on() else None
         if self._repro is not None:            # the reproduced run's draws from here on
             st = self._repro.validation_rng(ia)
             if st is not None:
@@ -7716,6 +8293,8 @@ class Runner:
         # the annulus' draws the sampler could not keep evenly spaced or clear of its rules, its
         # search, calibration, validation and hooks
         self._sampler_note(ia)
+        # what a free card reduced after the search: the validation, the products and the hooks
+        card_after = self._card_free_note(f"annulus {ia + 1} after its search", free_mark)
         # The display's books and panels for the annulus are drawn here, on this thread.  They
         # get a stage of their own, since under the last hook's name minutes of them read as a
         # candidate search in heartbeat.json and in the stall note.
@@ -7731,6 +8310,8 @@ class Runner:
                 done["main"] = self._main_annuli[ia]
             if getattr(self, "_cpu_annuli", {}).get(ia):
                 done["cpu"] = self._cpu_annuli[ia]
+            if card_after:
+                done["card_after_search"] = card_after
             _atomic_write(os.path.join(self._ann_dir(ia), "annulus_done.json"), json.dumps(done, indent=1))
         except OSError as exc:                       # a record for the display, never fatal
             self.log(f"  annulus_done.json: {exc!r}")
@@ -8673,6 +9254,63 @@ class Runner:
         out["files"] = files
         return out
 
+    def _running_stitch_inputs(self, ia: int) -> Tuple[Any, ...]:
+        """Return what the running stitch of an annulus' search is made of now.
+
+        It is the annulus, the finished annuli and the running best's record and images.  The objects themselves
+        are kept, not their ids, so none can be freed and its address given to a new one while the tuple holds it.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        inputs : tuple
+            ``(ia, number of finished annuli, best record, best clean image, best injected image)``.
+        """
+        b = self._best_images or {}
+        return (int(ia), len(self.results), b.get("record"), b.get("clean"), b.get("inj"))
+
+    def _running_stitch_due(self, ia: int) -> None:
+        """Make the running stitch at its turn in a search, unless it would be the last one again.
+
+        The running stitch is the finished annuli' winners and the running best (:meth:`_running_stitch`), so
+        while the best stands it comes out as it did, and only the header's ``NEVAL`` would change.  It was made
+        every ``stitch_every`` trials all the same, on the main thread, two S/N maps of the whole frame and five
+        FITS files.  On a test search of 660 px frames it took 0.36 s of the 0.84 s the main thread spent on a
+        trial, and NOMIC's Procyon 8 search spent 0.26 to 0.88 s (a user's note of 2026-12-08).  Now it is made
+        when its inputs (:meth:`_running_stitch_inputs`) changed since the last one, and the annulus'
+        main-process lines count both (:meth:`_main_note`).
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        _stitch_made : tuple
+            The inputs of the last running stitch made.
+        _main_acc : dict
+            Its ``stitch_made`` or ``stitch_kept`` counted, during a pipelined search.
+        """
+        now = self._running_stitch_inputs(ia)
+        last = getattr(self, "_stitch_made", None)
+        same = last is not None and len(last) == len(now) and all(
+            (a == b) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else (a is b)
+            for a, b in zip(last, now))
+        acc = self._main_acc if isinstance(self._main_acc, dict) else None
+        if same:
+            if acc is not None:
+                acc["stitch_kept"] = int(acc.get("stitch_kept", 0)) + 1
+            return
+        self._stitch_made = now
+        self._guard("running stitch", self._running_stitch, ia)
+        if acc is not None:
+            acc["stitch_made"] = int(acc.get("stitch_made", 0)) + 1
+
     # ---------------------------------------------------------- verification hooks
     def _eval_injection_rows(self, annuli: Sequence[int]) -> List[Dict[str, Any]]:
         """Per-eval injected-source S/N samples (raw metric) of the given annuli from
@@ -9009,8 +9647,10 @@ class Runner:
 
         :meth:`run` and :meth:`extend` hold it, with the run's lock taken.  It registers the run, starts the
         workers and then the heartbeat's thread, since a fork copies one thread, and the profiler when the
-        environment asks for one.  On the way out it saves the last finished evaluation and stamps the
-        heartbeat a last time, ``finished``, or the stage the run stopped in after an exception or a Ctrl-C.
+        environment asks for one.  Meanwhile a card on the side takes the jobs outside the search while it has a
+        worker free (:attr:`_in_live`, :meth:`_card_free_on`).  On the way out it waits for the eval images still
+        being written (:meth:`_flush_eval_images`), saves the last finished evaluation and stamps the heartbeat a
+        last time, ``finished``, or the stage the run stopped in after an exception or a Ctrl-C.
 
         Yields
         ------
@@ -9022,6 +9662,8 @@ class Runner:
             Stamped every few seconds from the heartbeat's thread (:class:`klip_tpe.heartbeat.Heartbeat`).
         checkpoint.json : file
             Saved on the way out (:meth:`flush_checkpoint`).
+        _in_live : bool
+            True meanwhile, and False after.
         """
         self._register()
         self._start_workers()          # before the heartbeat thread: the fork copies one thread
@@ -9029,14 +9671,19 @@ class Runner:
         from .profiling import sampler_from_env
         prof = sampler_from_env(self.run_dir, log=self.log, status=lambda: (
             f"annulus {self.ia + 1}, evaluation {0 if self.history is None else len(self.history)}"))
+        self._in_live = True           # a free card takes the jobs outside the search (_card_free_on)
         try:
             yield
         except BaseException:
+            self._in_live = False
+            self._flush_eval_images(timeout=20.0)
             self.flush_checkpoint()    # the last FINISHED evaluation, not the interrupted one
             self.hb.stop()             # keep the stage it died in: that is the diagnosis
             if prof is not None:
                 prof.stop()
             raise
+        self._in_live = False
+        self._flush_eval_images()
         self.flush_checkpoint()
         self.hb.stop("finished")
         if prof is not None:
@@ -9297,8 +9944,10 @@ class Runner:
                 self._ann_images.pop(r.annulus, None)      # the validation's winner's images again
             r.final_grid = None
         out_dir = os.path.join(self.run_dir, "final_grid")
+        free_mark = self._card_free_mark() if self._card_free_on() else None
         rec = run_final_grid(self, out_dir, in_run=True, log=self.log,
                              stage=lambda s_: self.hb.stage(f"final grid: {s_}", write=False))
+        self._card_free_note("the final grid", free_mark)
         recs: Dict[int, Dict[str, Any]] = {}
         for r in results:
             a = rec["annuli"].get(str(r.annulus + 1))
@@ -10138,6 +10787,9 @@ class Runner:
                 # "pipeline"): a resume reduces them again before it asks for anything new
                 "pending": self._pending_state(),
                 "lane_rngs": self._lane_rngs_saved(),       # the cards' lanes' generators (--gpu-place side)
+                # and where their queues were under --gpu-queue auto
+                "lane_queue": ([{"card": int(k), "queue": int(v)} for k, v in sorted(self._lane_queue.items())]
+                               if self._card_queue_auto() and getattr(self, "_lane_queue", None) else None),
                 "extends": int(getattr(self, "_extends", 0)),
                 "card_shares": shares, "card_shares_auto": auto,
                 "card_place": self._card_place(),
@@ -10155,7 +10807,8 @@ class Runner:
         -------
         text : str
             The checkpoint, ``card_shares`` and ``card_shares_auto`` among it with a card's share, ``card_place``,
-            ``lane_rngs`` with the cards on lanes of their own, and in a reproduction ``reproduce_of``.
+            ``lane_rngs`` with the cards on lanes of their own, ``lane_queue`` under ``--gpu-queue auto``, and in a
+            reproduction ``reproduce_of``.
         """
         h = snap["history"]
         st = {
@@ -10176,6 +10829,8 @@ class Runner:
             st["card_place"] = snap["card_place"]
         if snap.get("lane_rngs"):
             st["lane_rngs"] = snap["lane_rngs"]
+        if snap.get("lane_queue"):
+            st["lane_queue"] = snap["lane_queue"]
         if snap.get("reproduce_of") is not None:
             st["reproduce_of"] = snap["reproduce_of"]
         t_s = time.time()
@@ -10355,6 +11010,9 @@ class Runner:
         self._lane_rngs = {}
         self._lane_rng_states = {(int(e["annulus"]), int(e["card"])): e["state"]
                                  for e in (st.get("lane_rngs") or []) if isinstance(e, dict) and "state" in e}
+        # and their queues under --gpu-queue auto (since 2026-12-08)
+        self._lane_queue = {int(e["card"]): int(e["queue"]) for e in (st.get("lane_queue") or [])
+                            if isinstance(e, dict) and "card" in e and "queue" in e}
         self._reproduce_of = st.get("reproduce_of")      # the run this directory reproduces, if any
         self.wall_prev = float(st.get("wall_s", 0.0))
         # A crash can leave half a line at the end of the logs, past every line a checkpoint
