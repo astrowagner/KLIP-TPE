@@ -11,7 +11,10 @@
   longer stands is dropped.  The end of each search waits for the last best's, so the annulus' products and its last
   panel have it.  Where the trials keep no clean image and nothing validates, the preview's clean image is still the
   annulus' `best_clean.fits` (a note from the GitHub agent of that date).  The display's KLIP-FM panel says `(being
-  made for the new best)` meanwhile.  A serial reducer makes the preview on the main thread, as before.
+  made for the new best)` meanwhile.  A serial reducer makes the preview on the main thread, as before.  Each
+  annulus' end logs the previews made and shown, the time from a new best to its preview and the end's wait for the
+  last (`Runner._fm_preview_note`, `fm_preview` in `annulus_done.json`), which the next NOMIC runs, each with half the
+  CPU workers, will measure (a user's note of that date).
 - **`klip-tpe resume --no-fm-preview` turns the preview off from there, and `--fm-preview` on**
   (`Runner.set_fm_preview`).  The log says so, and the checkpoint keeps it.  A run's setting came from its
   checkpoint alone.

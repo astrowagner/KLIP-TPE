@@ -26,8 +26,23 @@ from klip_tpe.runner import Runner
 from klip_tpe.synthetic import make_synthetic_partitions
 
 
-def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, slow=0.5, **over):
-    """A pipelined search on threads whose reducer makes KLIP-FM images, its preview taking ``slow`` seconds more."""
+class _Slow:
+    """A partition reducer whose jobs take ``seconds`` more, so a search lasts long enough to watch."""
+
+    def __init__(self, r, seconds):
+        self.r, self.seconds = r, float(seconds)
+
+    def reduce(self, req):
+        time.sleep(self.seconds)
+        return self.r.reduce(req)
+
+    def __getattr__(self, name):
+        return getattr(self.r, name)
+
+
+def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, slow=0.5, trial_s=0.0, **over):
+    """A pipelined search on threads whose reducer makes KLIP-FM images, its preview taking ``slow`` seconds more
+    and each job ``trial_s``."""
     kw = dict(ann_edges=[8, 30], n_iter=list(n_iter), n_init=3, seed=5, save_fits=True, candidates=False,
               verify=False, param_verify=False, batch=3, batch_mode="pipeline", fm_preview=True, fm_curve=False,
               stitch_every=0, validation=ValidationConfig(n_top=1, n_valid=1) if validate else
@@ -35,6 +50,8 @@ def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, 
     kw.update(over)
     _, space, _, samp, cfg = build_synthetic_run(**kw)
     reds = make_synthetic_partitions(PARTS, k_opts=[6, 12], fm=True)
+    if trial_s:
+        reds = {pid: _Slow(r, trial_s) for pid, r in reds.items()}
     pr = PartitionedReducer(reds, max_workers=workers, pool="threads")
     obj = Objective(MawetPeakSNR(pxscale=pr.pxscale, fwhm=pr.fwhm), clean_subtract=clean)
     r = Runner(pr, space, obj, samp, cfg, str(tmp_path / "run"), log=logs.append)
@@ -72,7 +89,8 @@ def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, 
 def test_the_search_goes_on_while_a_new_bests_preview_is_made(tmp_path, monkeypatch):
     monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
     logs = []
-    r = _runner(tmp_path, logs)
+    # jobs of 0.03 s make the search last several previews, however busy the machine
+    r = _runner(tmp_path, logs, n_iter=(24,), trial_s=0.03)
     r.run()
     seen = r._seen
     search = [c for c in seen["calls"] if c[2] == "klip-fm-preview"]
@@ -89,8 +107,16 @@ def test_the_search_goes_on_while_a_new_bests_preview_is_made(tmp_path, monkeypa
     assert rec is not None and len(fm["sources"]) == len(rec.sources)
     assert not [ln for ln in logs if "preview failed" in ln]
     # the main process' line counts the new bests' images without the preview's wait
-    m = json.load(open(os.path.join(r.run_dir, "annulus01", "annulus_done.json")))["main"]
+    done = json.load(open(os.path.join(r.run_dir, "annulus01", "annulus_done.json")))
+    m = done["main"]
     assert m["rest_s"]["best"] < 0.5 / 4, m["rest_s"]
+    # and the annulus' end says what the previews cost, each taking the 0.5 s more at least (a user's note of
+    # 2026-12-11)
+    fp = done["fm_preview"]
+    assert fp["made"] == len(search) and fp["asked"] >= fp["made"] >= fp["shown"] >= 1 and fp["failed"] == 0, fp
+    assert fp["asked"] == fp["shown"] + fp["replaced"] and fp["make_mean_s"] >= 0.5 and fp["lag_max_s"] >= 0.5, fp
+    said = [ln for ln in logs if ln.startswith("  annulus 1: KLIP-FM previews in the background for ")]
+    assert len(said) == 1 and f", {fp['made']} made and {fp['shown']} shown" in said[0], said
 
 
 def test_a_newer_best_replaces_the_preview_waiting_and_a_replaced_one_is_dropped(tmp_path):
@@ -117,7 +143,16 @@ def test_a_newer_best_replaces_the_preview_waiting_and_a_replaced_one_is_dropped
     assert inj[0].fm_image is None, "a preview whose best was replaced is dropped"
     assert inj[2].fm_image is not None and r._best_images["fm"]["fm_image"] is inj[2].fm_image
     assert r._best_images["clean"] is not None, "a best without a clean image takes the preview's"
-    assert r._fmp == {"busy": None, "next": None}
+    assert r._fmp["busy"] is None and r._fmp["next"] is None
+    # the annulus' line counts them: three asked for, two made, one shown, two replaced
+    got = r._fm_preview_note(0)
+    assert {k: got[k] for k in ("asked", "made", "shown", "failed", "replaced")} == \
+        {"asked": 3, "made": 2, "shown": 1, "failed": 0, "replaced": 2}, got
+    assert got["lag_max_s"] >= got["lag_mean_s"] >= 0 and got["end_wait_s"] >= 0
+    assert logs[-1].startswith("  annulus 1: KLIP-FM previews in the background for 3 new bests, 2 made and 1 "
+                               "shown, each shown 0s after its best on average and 0s at most, and the search's "
+                               "end "), logs[-1]
+    assert r._fm_preview_note(0) is None, "the counts start over"
 
 
 def test_without_clean_images_or_validation_the_products_take_the_previews_clean_image(tmp_path, monkeypatch):
@@ -144,6 +179,8 @@ def test_a_serial_reducer_makes_the_preview_on_the_main_thread(tmp_path, monkeyp
     assert not r._parallel_reducer()
     r.run()
     assert r._seen["calls"] and all(c[2] == "MainThread" for c in r._seen["calls"])
+    assert not [ln for ln in logs if "KLIP-FM previews in the background" in ln], "none made in the background"
+    assert "fm_preview" not in json.load(open(os.path.join(r.run_dir, "annulus01", "annulus_done.json")))
 
 
 def test_resume_can_turn_the_preview_off_or_on(tmp_path, monkeypatch):

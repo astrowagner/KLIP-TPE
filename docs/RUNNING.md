@@ -354,7 +354,16 @@ for the new best)` meanwhile.  The end of each search waits for the last best's 
 annulus' products and its last panel have it.  Where the trials keep no clean image and nothing
 validates, the preview's clean image is the annulus' `best_clean.fits`, as before.  A serial reducer
 makes the preview on the main thread, as before.  `klip-tpe resume --no-fm-preview` turns it off
-from there, `--fm-preview` turns it on, and the log and the checkpoint keep the change.
+from there, `--fm-preview` turns it on, and the log and the checkpoint keep the change.  Each
+annulus' end says what its previews cost, and `annulus_done.json` keeps the numbers (`fm_preview`),
+here from a synthetic search of 24 trials whose previews take 2 s longer than a trial:
+
+```
+  annulus 1: KLIP-FM previews in the background for 6 new bests, 2 made and 1 shown, each shown 3s after its best on average and 3s at most, and the search's end waited 3s for the last
+```
+
+A preview made for a best that a newer one replaced before it was done is not shown, and one
+waiting when a newer best came is never made.
 
 The checkpoint holds the annulus' whole history, so its writes grow with it.  A routine one is
 written at most every 10 s (`Runner.CHECKPOINT_EVERY_S`), and less often once a write takes more

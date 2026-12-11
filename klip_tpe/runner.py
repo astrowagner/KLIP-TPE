@@ -1094,6 +1094,11 @@ def _key_value(v: Any) -> Any:
     return str(v)
 
 
+#: the counts of the KLIP-FM previews an annulus makes in the background (:meth:`Runner._fm_preview_note`)
+FM_PREVIEW_STATS = {"asked": 0, "made": 0, "shown": 0, "failed": 0, "lag_sum": 0.0, "lag_max": 0.0,
+                    "make_sum": 0.0, "make_max": 0.0, "end_wait": 0.0}
+
+
 def _record_place(line: str, point: bool = False) -> Optional[tuple]:
     """Return the annulus and index of a line of ``results.jsonl``, and its point if asked.
 
@@ -6097,13 +6102,34 @@ class Runner:
         Returns
         -------
         _fmp : dict
-            ``busy``, the preview being made, and ``next``, the newest best's, waiting.
+            ``busy``, the preview being made, and ``next``, the newest best's, waiting, with the preview counted
+            in its ``stats`` (:meth:`_fm_preview_note`).
+        job : dict
+            ``t_ask``, when it was asked.
         """
-        st = self.__dict__.setdefault("_fmp", {"busy": None, "next": None})
+        st = self._fm_preview_state()
+        st["stats"]["asked"] += 1
+        job["t_ask"] = time.time()
         if st["busy"] is None:
             self._fm_preview_start(job)
         else:
             st["next"] = job
+
+    def _fm_preview_state(self) -> Dict[str, Any]:
+        """Return the state of the KLIP-FM previews made in the background, set up at its first use.
+
+        Returns
+        -------
+        state : dict
+            ``busy``, the preview being made, ``next``, the one waiting, and ``stats``, the annulus' counts and
+            times (:meth:`_fm_preview_note`).
+        _fmp : dict
+            The state.
+        """
+        st = self.__dict__.setdefault("_fmp", {"busy": None, "next": None})
+        if "stats" not in st:
+            st["stats"] = dict(FM_PREVIEW_STATS)
+        return st
 
     def _fm_preview_start(self, job: Dict[str, Any]) -> None:
         """Make a best's KLIP-FM preview on a thread of its own.
@@ -6119,10 +6145,12 @@ class Runner:
         Returns
         -------
         _fmp : dict
-            Its ``busy`` the preview, with its ``done`` event, its ``fm`` or its ``exc``, and its start ``t0``.
+            Its ``busy`` the preview, with its ``done`` event, its ``fm`` or its ``exc``, its start ``t0`` and its
+            end ``t1``, and one more ``made`` in its ``stats``.
         """
-        st = self.__dict__.setdefault("_fmp", {"busy": None, "next": None})
-        box = dict(job, done=threading.Event(), fm=None, exc=None, t0=time.time())
+        st = self._fm_preview_state()
+        st["stats"]["made"] += 1
+        box = dict(job, done=threading.Event(), fm=None, exc=None, t0=time.time(), t1=None)
 
         def make():
             try:
@@ -6130,6 +6158,7 @@ class Runner:
             except BaseException as exc:          # noqa: BLE001 - logged by the main thread
                 box["exc"] = exc
             finally:
+                box["t1"] = time.time()
                 box["done"].set()
         st["busy"] = box
         threading.Thread(target=make, name="klip-fm-preview", daemon=True).start()
@@ -6145,7 +6174,8 @@ class Runner:
         Returns
         -------
         _fmp : dict
-            ``busy`` the next one, if one waited, else None.
+            ``busy`` the next one, if one waited, else None, and the one done counted in its ``stats``: failed,
+            or shown with its time from the new best and its own.
         _best_images : dict
             The preview taken (:meth:`_fm_preview_apply`).
         """
@@ -6160,10 +6190,18 @@ class Runner:
             while not box["done"].wait(0.1):
                 run_idle_hooks()
         st["busy"] = None
+        stats = self._fm_preview_state()["stats"]
+        made = float(box["t1"] or time.time()) - float(box["t0"])
+        stats["make_sum"] += made
+        stats["make_max"] = max(stats["make_max"], made)
         if box["exc"] is not None:
+            stats["failed"] += 1
             self.log(f"  KLIP-FM preview failed: {box['exc']!r}")
-        else:
-            self._fm_preview_apply(box, box["fm"])
+        elif self._fm_preview_apply(box, box["fm"]):
+            lag = time.time() - float(box.get("t_ask") or box["t0"])
+            stats["shown"] += 1
+            stats["lag_sum"] += lag
+            stats["lag_max"] = max(stats["lag_max"], lag)
         nxt, st["next"] = st["next"], None
         if nxt is not None and self._best_images.get("record") is nxt["rec"]:
             self._fm_preview_start(nxt)
@@ -6178,20 +6216,75 @@ class Runner:
         Returns
         -------
         _fmp : dict
-            Nothing being made or waiting.
+            Nothing being made or waiting, and the wait added to its ``stats``' ``end_wait``.
         _best_images : dict
             The best's preview taken.
         """
+        t0 = time.time()
         while True:
             st = self.__dict__.get("_fmp")
             if not st or (st["busy"] is None and st["next"] is None):
-                return
+                break
             if st["busy"] is None:
                 nxt, st["next"] = st["next"], None
                 if self._best_images.get("record") is not nxt["rec"]:
                     continue
                 self._fm_preview_start(nxt)
             self._fm_preview_poll(wait=True)
+        if self.__dict__.get("_fmp") is not None:
+            self._fm_preview_state()["stats"]["end_wait"] += time.time() - t0
+
+    def _fm_preview_note(self, ia: int) -> Optional[Dict[str, Any]]:
+        """Log what the KLIP-FM previews made in the background cost an annulus, and start its counts over.
+
+        A preview's jobs queue behind the trials the CPU workers hold, so it comes some time after its new best,
+        and the search's end waits for the last (:meth:`_fm_preview_finish`).  A user's note of 2026-12-11 planned
+        to report that wait on runs with half the CPU workers.  The line gives how many new bests asked for one,
+        how many were made and shown, the time from a new best to its preview, and the end's wait.  On a synthetic
+        search of 24 trials whose previews took 2 s longer than a trial it read ``annulus 1: KLIP-FM previews in the
+        background for 6 new bests, 2 made and 1 shown, each shown 3s after its best on average and 3s at most, and
+        the search's end waited 3s for the last``.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        numbers : dict or None
+            ``asked``, ``made``, ``shown``, ``failed`` and ``replaced``, those asked for and neither shown nor
+            failed, ``lag_mean_s`` and ``lag_max_s`` from a new best to its preview, ``make_mean_s`` and
+            ``make_max_s`` from a preview's start to its end, and ``end_wait_s``.  None when the annulus asked
+            for none in the background.
+        _fmp : dict
+            Its ``stats`` started over.
+        """
+        st = self.__dict__.get("_fmp")
+        if st is None or "stats" not in st:
+            return None
+        s, st["stats"] = st["stats"], dict(FM_PREVIEW_STATS)
+        asked, made, shown, failed = (int(s[k]) for k in ("asked", "made", "shown", "failed"))
+        if not asked:
+            return None
+        out = {"asked": asked, "made": made, "shown": shown, "failed": failed,
+               "replaced": max(asked - shown - failed, 0),
+               "lag_mean_s": round(s["lag_sum"] / shown, 1) if shown else None,
+               "lag_max_s": round(s["lag_max"], 1) if shown else None,
+               "make_mean_s": round(s["make_sum"] / made, 1) if made else None,
+               "make_max_s": round(s["make_max"], 1) if made else None,
+               "end_wait_s": round(s["end_wait"], 1)}
+        line = (f"  annulus {ia + 1}: KLIP-FM previews in the background for {asked} new best{'s' * (asked != 1)}, "
+                f"{made} made and {shown} shown" + (f", {failed} failed" if failed else ""))
+        if shown:
+            line += (f", each shown {_dur(out['lag_mean_s'])} after its best on average and "
+                     f"{_dur(out['lag_max_s'])} at most")
+        if out["end_wait_s"] >= 0.5:
+            line += f", and the search's end waited {_dur(out['end_wait_s'])} for the last"
+        else:
+            line += ", and the search's end had none to wait for"
+        self.log(line)
+        return out
 
     def _search_annulus(self, ia: int) -> None:
         """Run annulus ``ia``'s evaluations from the history's length to ``n_iter``.
@@ -8672,8 +8765,9 @@ class Runner:
         """Validate an annulus whose search is done, and write its products.
 
         Then the winning edge is committed (``opt_width``), the checkpoint is taken, the verification hooks
-        run, and ``annulus_done.json`` records the run's time at the annulus' end, its winner and its card
-        numbers (:meth:`_card_note`).
+        run, and ``annulus_done.json`` records the run's time at the annulus' end, its winner, its card
+        numbers (:meth:`_card_note`) and the KLIP-FM previews its search made in the background
+        (:meth:`_fm_preview_note`).
 
         Parameters
         ----------
@@ -8720,6 +8814,7 @@ class Runner:
         self._memory_note()
         self._flush_eval_images()               # the search's eval images all on disk before the validation
         self._fm_preview_finish()               # and the best's KLIP-FM preview made
+        fm_previews = self._fm_preview_note(ia)
         free_mark = self._card_free_mark() if self._card_free_on() else None
         if self._repro is not None:            # the reproduced run's draws from here on
             st = self._repro.validation_rng(ia)
@@ -8802,6 +8897,8 @@ class Runner:
                 done["cpu"] = self._cpu_annuli[ia]
             if card_after:
                 done["card_after_search"] = card_after
+            if fm_previews:
+                done["fm_preview"] = fm_previews
             _atomic_write(os.path.join(self._ann_dir(ia), "annulus_done.json"), json.dumps(done, indent=1))
         except OSError as exc:                       # a record for the display, never fatal
             self.log(f"  annulus_done.json: {exc!r}")
