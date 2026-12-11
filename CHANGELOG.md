@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — 2026-12-11 (a new best's KLIP-FM preview in the background, the records a resume makes again)
+
+- **A new best's KLIP-FM preview is made by a thread of its own during a search on parallel workers**
+  (`Runner._fm_preview_want`, `_fm_preview_poll`, `_fm_preview_finish`), and the search goes on meanwhile.  The
+  preview, on by default (`--fm-preview`, A §9.3), is one KLIP-FM reduction of the new best, whose jobs waited for the
+  CPU workers behind every trial already queued, and the search waited with them.  NOMIC's Procyon 8 run held its
+  search 5 to 13 min at each new best of annulus 6, its cards dry 20 to 45 % of the time (a user's note of
+  2026-12-11).  One preview is made at a time.  A newer best replaces the one waiting, and a preview whose best no
+  longer stands is dropped.  The end of each search waits for the last best's, so the annulus' products and its last
+  panel have it.  Where the trials keep no clean image and nothing validates, the preview's clean image is still the
+  annulus' `best_clean.fits` (a note from the GitHub agent of that date).  The display's KLIP-FM panel says `(being
+  made for the new best)` meanwhile.  A serial reducer makes the preview on the main thread, as before.
+- **`klip-tpe resume --no-fm-preview` turns the preview off from there, and `--fm-preview` on**
+  (`Runner.set_fm_preview`).  The log says so, and the checkpoint keeps it.  A run's setting came from its
+  checkpoint alone.
+- **A resume sets aside the records written after the checkpoint it starts from** (`Runner._set_aside_records`).
+  A trial's record goes into `results.jsonl` as it enters the history, and the checkpoint after its bookkeeping, so
+  a run stopped in between, or killed between two routine writes, left records the checkpoint did not count.  The
+  resume ran those trials again and wrote their records a second time: NOMIC's Procyon 8 run held one evaluation
+  twice.  Now those lines go to `results_superseded.jsonl` and `results_superseded.txt`, with a line in the log, and
+  `results.jsonl` holds the resume's record of each trial.  Under `--batch auto` or the cards' lanes the trial a
+  resume runs at an index can differ from the one set aside, and the resume's is the one in the run's history.  The
+  cut falls after the checkpoint's last evaluation, found in the file, since a resume before this left a repeat that
+  makes the file longer than the checkpoint's count.  A command that reads a run without running it moves nothing.
+- **After a review of the card outside the search** (a note from the GitHub agent, 2026-12-09):
+  - once `card_jobs.jsonl` is there, a run lists every reduction outside the search in it, with a free card or not
+    (`Runner._card_jobs_listed`).  A resume with `--gpu none` lists the CPU for what it reduces again, so a
+    reproduction no longer sends those jobs to the card a line from before named.
+  - a running stitch that fails is made again at its next turn.  It counted as made, so the next turn kept it while
+    the best stood.
+  - a `card_free` job whose backup copy failed while a card held it is backed up again once that card goes down and
+    another card takes it, and one the card then fails leaves nothing behind in the pool's bookkeeping
+    (`ProcessPool._card_down`, `_card_result`).
+- The comment on the preview at `_set_best_images` called it opt-in.  It is on by default.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_fm_preview_background.py`, `tests/test_resume_set_aside.py`,
+  `tests/test_main_process.py`, and `tests/test_card_worker.py` with the four paths of a backed-up job, after the
+  review's own check of three of them, and a job whose card goes down after its backup failed.
+  `tests/test_concurrency.py`'s batch stopped part way now finds its first record set aside, and the resumed file the
+  same as the run that never stopped.
+
 ## Unreleased — 2026-12-08 (the main thread's bookkeeping, the card's queue and the card outside the search)
 
 - **The running stitch is made only when the running best or the finished annuli changed since the last one**

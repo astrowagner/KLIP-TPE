@@ -608,7 +608,8 @@ class RunConfig:
     partition_weighting: Optional[str] = None
     partition_combine: str = "coverage"   # "coverage" | "inverse_variance" | "scalar" (one weight per partition)
     fm_curve: bool = True
-    fm_preview: bool = True              # live KLIP-FM preview at each new best (IDL: 'after 1st best')
+    fm_preview: bool = True              # live KLIP-FM preview at each new best (IDL: 'after 1st best'), in the
+    #                                      background during a search on worker processes (Runner._fm_preview_want)
     fm_one_at_a_time: bool = False       # the cross-check's test sources each on its own FM pass
     sidelobes: str = field(default_factory=lambda: _SIDELOBES_DEFAULT["mode"])   # "farthest" | "clean" | "off"
     #: Before a new run's first evaluation, move every searched reduction dimension alone
@@ -1091,6 +1092,89 @@ def _key_value(v: Any) -> Any:
     if hasattr(v, "as_tuple"):
         return _key_value(v.as_tuple())
     return str(v)
+
+
+def _record_place(line: str, point: bool = False) -> Optional[tuple]:
+    """Return the annulus and index of a line of ``results.jsonl``, and its point if asked.
+
+    Parameters
+    ----------
+    line : str
+        The line.
+    point : bool, default False
+        Whether to return the record's point too.
+
+    Returns
+    -------
+    place : tuple or None
+        ``(annulus, index)``, both counted from 0, with the point (``x``) as an array or None when ``point``,
+        None for a line that is not a record.
+    """
+    try:
+        r = json.loads(line)
+        place = (int(r["annulus"]), int(r["index"]))
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not point:
+        return place
+    try:
+        x = np.asarray(r.get("x"), float) if r.get("x") is not None else None
+    except (ValueError, TypeError):
+        x = None
+    return place + (x,)
+
+
+def _text_place(line: str) -> Optional[Tuple[int, int]]:
+    """Return the annulus and index of a line of ``results.txt``, both counted from 0, None for another line.
+
+    Parameters
+    ----------
+    line : str
+        The line, which starts with the annulus and the evaluation counted from 1 (:meth:`Runner._log_row`).
+
+    Returns
+    -------
+    place : tuple of int or None
+        ``(annulus, index)``.
+    """
+    parts = line.split()
+    try:
+        return int(parts[0]) - 1, int(parts[1]) - 1
+    except (IndexError, ValueError):
+        return None
+
+
+def _log_tail(path: str, first: int) -> Tuple[int, List[int], List[bytes]]:
+    """Return an append-only log's number of lines, and the byte offset and bytes of each from line ``first`` on.
+
+    The log is read once, a line at a time, and only its tail is kept, since ``results.jsonl`` can run to
+    gigabytes.
+
+    Parameters
+    ----------
+    path : str
+        The log.
+    first : int
+        The first line kept, counted from 0.
+
+    Returns
+    -------
+    count : int
+        The number of lines.
+    offsets : list of int
+        The byte offset of each line kept.
+    lines : list of bytes
+        The lines kept, each with its newline.
+    """
+    count, pos, offsets, lines = 0, 0, [], []
+    with open(path, "rb") as f:
+        for ln in f:
+            if count >= first:
+                offsets.append(pos)
+                lines.append(ln)
+            pos += len(ln)
+            count += 1
+    return count, offsets, lines
 
 
 def _reduction_key(cfg: Config, sources, k_scan: bool, fm_sources, extras: bool) -> str:
@@ -3215,6 +3299,30 @@ class Runner:
         self._batch_record(self.ia if self.history is not None else None,
                            {"batch": b, "previous": was, "auto": auto, "previous_auto": was_auto, "set": True})
 
+    def set_fm_preview(self, on: bool) -> None:
+        """Turn the KLIP-FM preview at each new best on or off from here on, as ``klip-tpe resume`` does.
+
+        A run's setting otherwise comes from its checkpoint, so a long run could not turn the preview off (a
+        user's note of 2026-12-11).  A change is logged, and the checkpoint's configuration keeps it.
+
+        Parameters
+        ----------
+        on : bool
+            Whether each new best gets its preview (``RunConfig.fm_preview``).
+
+        Returns
+        -------
+        cfg : RunConfig
+            Its ``fm_preview`` set.
+        """
+        was, on = bool(self.cfg.fm_preview), bool(on)
+        word = {True: "on", False: "off"}
+        if on == was:
+            self.log(f"  KLIP-FM preview at each new best: {word[on]}, as the run has been using")
+            return
+        self.cfg.fm_preview = on
+        self.log(f"  KLIP-FM preview at each new best: {word[on]} from now on (it was {word[was]})")
+
     def _card_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
         """Return each finished annulus' card numbers, for the run's summary.
 
@@ -3889,10 +3997,12 @@ class Runner:
             if card and card_shares:
                 more["card_shares"] = [float(v) for v in card_shares]
             free = not card and self._card_free_on()
-            key = None
+            # where its jobs ran goes in card_jobs.jsonl with a free card, and once the file is there without
+            # one, so a resume without a card lists the CPU for what it reduces again (_card_jobs_listed)
+            listed = free or (not card and self._card_jobs_listed())
+            key = _reduction_key(cfg2, sources, k_scan, fm_sources, extras) if listed else None
             if free:
                 more["card_free"] = True
-                key = _reduction_key(cfg2, sources, k_scan, fm_sources, extras)
             elif not card and getattr(getattr(self, "_repro", None), "card_jobs", None):
                 # a reproduction sends each job the run's free card reduced to that card again
                 force = self._repro.card_jobs_for(tag, _reduction_key(cfg2, sources, k_scan, fm_sources, extras),
@@ -3901,8 +4011,8 @@ class Runner:
                     more["card_force"] = force
             ev = self.reducer.reduce_config(cfg2, sources, k_scan, tag, fm_sources=fm_sources, extras=extras,
                                             **more)
-            if free:
-                self._card_free_record(tag, key, ev)
+            if listed:
+                self._card_free_record(tag, key, ev, cfg2.selected)
             return ev
         res = self.reducer.reduce(ReductionRequest(cfg2.params, sources, k_scan, tag, fm_sources=fm_sources,
                                                    extras=extras))
@@ -5700,6 +5810,152 @@ class Runner:
         self._durable_later(rpath, jpath)          # on disk before a checkpoint counts this line
         self.records_count += 1
 
+    #: where a resume moves the records written after the checkpoint it resumes from (:meth:`_set_aside_records`)
+    SUPERSEDED = ("results_superseded.jsonl", "results_superseded.txt")
+
+    def _set_aside_records(self, ia: int, last: Optional[Tuple[int, np.ndarray]] = None) -> None:
+        """Move the records written after the checkpoint a resume starts from out of ``results.jsonl``.
+
+        A trial's record is written as it enters the history, and the checkpoint after its bookkeeping, so a run
+        that stops in between leaves records the checkpoint does not count.  A hard kill leaves the evaluations
+        since the last routine write too (:meth:`checkpoint`).  The resume runs those trials again, and before
+        2026-12-11 their records went into ``results.jsonl`` a second time, so a reader had to drop the repeats
+        (a user's note of that date).  With a trajectory that depends on timing, under ``--batch auto`` or the
+        cards' lanes, the trial the resume gives an index can even differ from the one the record holds, and the
+        resume's is the one in the run's history.  The lines after the last record the checkpoint counts
+        (:meth:`_records_counted`) therefore go to :attr:`SUPERSEDED`, ``results.jsonl`` and ``results.txt``
+        keep the rest, and the resume writes the records of its own trials.  Nothing moves when a line after
+        it is not a record of the checkpoint's annulus or a later one, or when the file does not show which
+        record that is.
+
+        Parameters
+        ----------
+        ia : int
+            The checkpoint's annulus, counted from 0.
+        last : tuple or None, default None
+            The index of the checkpoint's last evaluation in that annulus and its point, None when the annulus
+            has none in the checkpoint's history.
+
+        Returns
+        -------
+        results.jsonl, results.txt : files
+            Cut back to the lines the checkpoint counts, the others appended to ``results_superseded.jsonl`` and
+            ``results_superseded.txt``.
+        """
+        jpath = os.path.join(self.run_dir, "results.jsonl")
+        first = max(int(self.records_count) - 1, 0)
+        try:
+            _, offsets, tail = _log_tail(jpath, first)
+        except OSError:
+            return
+        text = [ln.decode("utf-8", "replace") for ln in tail]
+        keep = self._records_counted(text, ia, last, first)
+        if keep is None or keep >= first + len(tail):
+            return
+        extra, cut = tail[keep - first:], offsets[keep - first]
+        where = [_record_place(ln) for ln in text[keep - first:]]
+        if any(w is None or w[0] < int(ia) for w in where):
+            self.log(f"  results.jsonl: {len(extra)} line(s) after the last record the checkpoint counts, not all of "
+                     f"them records of annulus {ia + 1} or later, so they stay")
+            return
+        try:
+            self._set_aside_lines(jpath, self.SUPERSEDED[0], extra, cut)
+            tpath = os.path.join(self.run_dir, "results.txt")
+            if os.path.exists(tpath):
+                with open(tpath, "rb") as f:
+                    head = 1 if f.readline().startswith(b"#") else 0
+                _, t_off, t_tail = _log_tail(tpath, head + keep)
+                if t_tail and _text_place(t_tail[0].decode("utf-8", "replace")) == tuple(where[0]):
+                    self._set_aside_lines(tpath, self.SUPERSEDED[1], t_tail, t_off[0])
+                elif t_tail:
+                    self.log("  results.txt: its lines do not follow results.jsonl's, so it stays as it is")
+        except OSError as exc:
+            self.log(f"  results.jsonl: could not set aside the {len(extra)} record(s) past the checkpoint ({exc!r})")
+            return
+        evs = ", ".join(f"annulus {a + 1} eval {i + 1}" for a, i in where[:4]) + (", ..." if len(where) > 4 else "")
+        self.log(f"  results.jsonl: {len(extra)} record{'s' * (len(extra) != 1)} written after the checkpoint this "
+                 f"resume starts from ({evs}), set aside in {self.SUPERSEDED[0]}, as the resume makes those "
+                 f"evaluations again")
+
+    def _set_aside_lines(self, path: str, aside: str, lines: Sequence[bytes], cut: int) -> None:
+        """Append a log's last lines to the file beside it, then cut them off the log.
+
+        Parameters
+        ----------
+        path : str
+            The log.
+        aside : str
+            The file's name in the run directory.
+        lines : sequence of bytes
+            The log's lines from byte ``cut`` to its end.
+        cut : int
+            Where the log ends after.
+
+        Returns
+        -------
+        aside : file
+            The lines appended, and on disk before the log is cut.
+        path : file
+            Cut back to byte ``cut``.
+        """
+        with open(os.path.join(self.run_dir, aside), "ab") as f:
+            f.writelines(lines)
+            f.flush()
+            durable.fsync_fd(f.fileno())
+        with open(path, "rb+") as f:
+            f.truncate(cut)
+            f.flush()
+            durable.fsync_fd(f.fileno())
+
+    def _records_counted(self, lines: Sequence[str], ia: int, last: Optional[Tuple[int, np.ndarray]],
+                         first: int = 0) -> Optional[int]:
+        """Return how many of ``results.jsonl``'s first lines the checkpoint a resume starts from counts.
+
+        The checkpoint's ``records_count`` is the number of records the run wrote, and a resume before
+        2026-12-11 that ran a trial again wrote a second record of it, so a file can hold more lines up to the
+        checkpoint than it counts.  So where the checkpoint's history has an evaluation, the last line that is
+        its record, of its annulus and index and at its point, ends what it counts, at or after line
+        ``records_count``.  Where it has none, the count holds, and the line after it must be the annulus'
+        first evaluation.
+
+        Parameters
+        ----------
+        lines : sequence of str
+            The lines of ``results.jsonl`` from line ``first`` on.
+        ia : int
+            The checkpoint's annulus, counted from 0.
+        last : tuple or None
+            The index of the checkpoint's last evaluation in that annulus and its point, None for none.
+        first : int, default 0
+            The line ``lines`` start at, counted from 0, at most ``records_count - 1``.
+
+        Returns
+        -------
+        keep : int or None
+            The number of lines the checkpoint counts, None when the file does not show it, with a line in the
+            log when lines follow.
+        """
+        n, total = int(self.records_count), int(first) + len(lines)
+        lo = max(n - 1, 0)
+        if first > lo:
+            raise ValueError(f"the lines start at {first}, past line {lo}, the last the checkpoint may count")
+        if last is None:
+            if total > n and (_record_place(lines[n - first]) or (None, None))[:2] != (int(ia), 0):
+                self.log(f"  results.jsonl: {total - n} line(s) past the {n} the checkpoint counts, the first "
+                         f"not annulus {ia + 1}'s first evaluation, so they stay")
+                return None
+            return n
+        i_last, x_last = int(last[0]), np.asarray(last[1], float)
+        for p in range(total - 1, lo - 1, -1):
+            w = _record_place(lines[p - first], point=True)
+            if w is not None and w[:2] == (int(ia), i_last) and w[2] is not None and np.shape(w[2]) == x_last.shape \
+                    and np.allclose(w[2], x_last, rtol=1e-9, atol=1e-12):
+                return p + 1
+        if total > lo:
+            self.log(f"  results.jsonl: the checkpoint's last evaluation, annulus {ia + 1} eval {i_last + 1}, is not "
+                     f"among its last {total - lo} line(s), so nothing is set aside")
+        return None
+
     def _durable_later(self, *paths: str) -> None:
         """Files the next checkpoint write makes durable before it writes the checkpoint
         (:meth:`_sync_files`): what the checkpoint counts or points to, written since."""
@@ -5721,24 +5977,221 @@ class Runner:
         for d in sorted(dirs, key=len, reverse=True):          # deepest first
             durable.fsync_dir(d)
 
-    def _set_best_images(self, rec: EvalRecord, inj: EvalImages, clean: Optional[EvalImages]) -> None:
+    def _set_best_images(self, rec: EvalRecord, inj: EvalImages, clean: Optional[EvalImages],
+                         background: Optional[bool] = None) -> None:
+        """Keep a new best's images for the live display, the running stitch and the fallback products.
+
+        With ``RunConfig.fm_preview``, the default, the best also gets a KLIP-FM preview (A §9.3): one more clean
+        reduction, with the KLIP-FM model of the best's sources and its FM 5-sigma curve, for the live window.
+        Where the search's trials carry no clean image, the preview's clean image becomes the best's, which
+        the annulus' products take when it has no validation.  During a search on worker processes the preview
+        is made in the background (:meth:`_fm_preview_want`).  Made here, it waited for the CPU workers behind
+        the trials in flight while the main thread held the search, 5 to 13 min a new best in the outer annuli
+        of a NOMIC run with the cards idle (a user's note of 2026-12-11).
+
+        Parameters
+        ----------
+        rec : EvalRecord
+            The best's record.
+        inj : EvalImages
+            Its injected images, which get the preview's KLIP-FM image (``fm_image``).
+        clean : EvalImages or None
+            Its clean images, None when the trial made none.
+        background : bool or None, default None
+            Whether the preview is made in the background.  None makes it so during a search on worker
+            processes (:meth:`_fm_preview_background`).
+
+        Returns
+        -------
+        _best_images : dict
+            ``inj``, ``clean``, ``record``, ``inj_images``, ``clean_images``, ``zone`` and ``sources``, and the
+            preview as ``fm`` once it is made (:meth:`_fm_preview_apply`).
+        """
         cfg = self._apply_k_flag(self._config_from_dict(rec.config), rec.k_used)
         sources = [Source(*s) for s in rec.sources]
         self._best_images = {"inj": inj.image, "clean": None if clean is None else clean.image,
                              "record": rec, "inj_images": inj, "clean_images": clean,
                              "zone": self._zone(self.ia, cfg), "sources": sources}
-        # A §9.3: live KLIP-FM preview at each new best (one extra clean FM pass; opt-in)
-        if self.cfg.fm_preview and self.do_fm and not rec.meta.get("failed") and sources:
+        # A §9.3: the live KLIP-FM preview at each new best, one more clean reduction (on by default)
+        if not (self.cfg.fm_preview and self.do_fm and not rec.meta.get("failed") and sources):
+            return
+        job = {"rec": rec, "inj": inj, "clean": clean, "cfg": cfg, "zone": self._zone(self.ia, cfg),
+               "contrast": rec.contrast, "tag": f"a{self.ia+1}_e{rec.index+1}_fm", "sources": sources,
+               "clean_img": None if clean is None else clean.image}
+        if self._fm_preview_background() if background is None else bool(background):
+            self._fm_preview_want(job)
+            return
+        try:
+            self._fm_preview_apply(job, self._fm_preview_make(job))
+        except Exception as exc:
+            self.log(f"  KLIP-FM preview failed: {exc!r}")
+
+    def _fm_preview_make(self, job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Make a best's KLIP-FM preview (:meth:`_fm_pass`).
+
+        Parameters
+        ----------
+        job : dict
+            The best's preview, as :meth:`_set_best_images` sets it out.
+
+        Returns
+        -------
+        fm : dict or None
+            The pass, None when the reducer made no KLIP-FM image.
+        """
+        return self._fm_pass(job["cfg"], job["zone"], job["contrast"], job["tag"], sources=job["sources"],
+                             clean_img=job["clean_img"])
+
+    def _fm_preview_apply(self, job: Dict[str, Any], fm: Optional[Dict[str, Any]]) -> bool:
+        """Give the best its KLIP-FM preview, unless a newer best or a re-calibration has replaced it.
+
+        Parameters
+        ----------
+        job : dict
+            The preview's best, as :meth:`_set_best_images` set it out.
+        fm : dict or None
+            The pass (:meth:`_fm_pass`).
+
+        Returns
+        -------
+        applied : bool
+            Whether the best took it.
+        _best_images : dict
+            ``fm`` set, and ``clean`` from the pass where the best had none.
+        """
+        if fm is None or self._best_images.get("record") is not job["rec"]:
+            return False
+        self._best_images["fm"] = fm
+        job["inj"].fm_image = fm["fm_image"]            # visible to the display through the images
+        if job["clean"] is None and self._best_images.get("clean") is None:
+            self._best_images["clean"] = fm["clean"]
+        return True
+
+    def _fm_preview_background(self) -> bool:
+        """Return whether a new best's KLIP-FM preview is made in the background.
+
+        It is during a search (:attr:`_in_search`) on worker processes, where the pool takes the preview's jobs
+        beside the trials' and the main thread goes on.  A serial reducer makes it on the main thread, as
+        before.
+
+        Returns
+        -------
+        background : bool
+            True during a search on worker processes.
+        """
+        return bool(getattr(self, "_in_search", False)) and self._parallel_reducer()
+
+    def _fm_preview_want(self, job: Dict[str, Any]) -> None:
+        """Ask for a best's KLIP-FM preview in the background, at most one being made at a time.
+
+        With none being made it starts now (:meth:`_fm_preview_start`).  Otherwise it waits for the one being made,
+        and a newer best's replaces it, so a run of new bests costs one preview more, not one each.  The main
+        thread gives the best its preview when it is made (:meth:`_fm_preview_poll`), and the search's end waits
+        for the last (:meth:`_fm_preview_finish`).
+
+        Parameters
+        ----------
+        job : dict
+            The best's preview, as :meth:`_set_best_images` sets it out.
+
+        Returns
+        -------
+        _fmp : dict
+            ``busy``, the preview being made, and ``next``, the newest best's, waiting.
+        """
+        st = self.__dict__.setdefault("_fmp", {"busy": None, "next": None})
+        if st["busy"] is None:
+            self._fm_preview_start(job)
+        else:
+            st["next"] = job
+
+    def _fm_preview_start(self, job: Dict[str, Any]) -> None:
+        """Make a best's KLIP-FM preview on a thread of its own.
+
+        The thread is a daemon, so a run that stops leaves it behind rather than waiting for its reduction.  It
+        reduces with the pool as the search's threads do, and the main thread takes its result.
+
+        Parameters
+        ----------
+        job : dict
+            The best's preview, as :meth:`_set_best_images` sets it out.
+
+        Returns
+        -------
+        _fmp : dict
+            Its ``busy`` the preview, with its ``done`` event, its ``fm`` or its ``exc``, and its start ``t0``.
+        """
+        st = self.__dict__.setdefault("_fmp", {"busy": None, "next": None})
+        box = dict(job, done=threading.Event(), fm=None, exc=None, t0=time.time())
+
+        def make():
             try:
-                fm = self._fm_pass(cfg, self._zone(self.ia, cfg), rec.contrast, f"a{self.ia+1}_e{rec.index+1}_fm",
-                                   sources=sources, clean_img=None if clean is None else clean.image)
-                if fm is not None:
-                    self._best_images["fm"] = fm
-                    inj.fm_image = fm["fm_image"]          # visible to on_eval through the images
-                    if clean is None and self._best_images.get("clean") is None:
-                        self._best_images["clean"] = fm["clean"]
-            except Exception as exc:
-                self.log(f"  KLIP-FM preview failed: {exc!r}")
+                box["fm"] = self._fm_preview_make(box)
+            except BaseException as exc:          # noqa: BLE001 - logged by the main thread
+                box["exc"] = exc
+            finally:
+                box["done"].set()
+        st["busy"] = box
+        threading.Thread(target=make, name="klip-fm-preview", daemon=True).start()
+
+    def _fm_preview_poll(self, wait: bool = False) -> None:
+        """Give the best the KLIP-FM preview made in the background, if it is done, and start the one waiting.
+
+        Parameters
+        ----------
+        wait : bool, default False
+            Whether to wait for the one being made, servicing the live window meanwhile.
+
+        Returns
+        -------
+        _fmp : dict
+            ``busy`` the next one, if one waited, else None.
+        _best_images : dict
+            The preview taken (:meth:`_fm_preview_apply`).
+        """
+        st = self.__dict__.get("_fmp")
+        if not st or st["busy"] is None:
+            return
+        box = st["busy"]
+        if not box["done"].is_set():
+            if not wait:
+                return
+            from .parallel import run_idle_hooks
+            while not box["done"].wait(0.1):
+                run_idle_hooks()
+        st["busy"] = None
+        if box["exc"] is not None:
+            self.log(f"  KLIP-FM preview failed: {box['exc']!r}")
+        else:
+            self._fm_preview_apply(box, box["fm"])
+        nxt, st["next"] = st["next"], None
+        if nxt is not None and self._best_images.get("record") is nxt["rec"]:
+            self._fm_preview_start(nxt)
+
+    def _fm_preview_finish(self) -> None:
+        """Wait for the KLIP-FM previews made in the background at a search's end, the best's last.
+
+        The best keeps its preview for the annulus' end, the display's and, where the search's trials carry no
+        clean image, the products', which take the preview's clean image without a validation.  The thread then
+        no longer reduces in the annulus' zone as the next annulus starts.
+
+        Returns
+        -------
+        _fmp : dict
+            Nothing being made or waiting.
+        _best_images : dict
+            The best's preview taken.
+        """
+        while True:
+            st = self.__dict__.get("_fmp")
+            if not st or (st["busy"] is None and st["next"] is None):
+                return
+            if st["busy"] is None:
+                nxt, st["next"] = st["next"], None
+                if self._best_images.get("record") is not nxt["rec"]:
+                    continue
+                self._fm_preview_start(nxt)
+            self._fm_preview_poll(wait=True)
 
     def _search_annulus(self, ia: int) -> None:
         """Run annulus ``ia``'s evaluations from the history's length to ``n_iter``.
@@ -5940,6 +6393,7 @@ class Runner:
             self._batch_adapt(ia)                  # and go out to a new number in flight
         bi, bs = self.history.best()
         tb = time.time()
+        self._fm_preview_poll()                    # a best's preview made in the background, if it is done
         if i == bi and inj.image is not None and inj.image.ndim == 2:
             self._set_best_images(rec, inj, clean)
         tb2 = time.time()
@@ -6460,7 +6914,29 @@ class Runner:
         except ValueError:
             return False
 
-    def _card_free_record(self, tag: str, key: str, ev: EvalImages) -> None:
+    def _card_jobs_listed(self) -> bool:
+        """Return whether a reduction outside the search lists where its jobs ran without a free card.
+
+        A run lists the jobs of its reductions outside the search in :attr:`CARD_JOBS` while a free card may
+        take them (:meth:`_card_free_on`), and a reproduction reads the last line of each.  A resume without a
+        free card, such as one with ``--gpu none``, reduces some of them again, on the CPU workers, and a line
+        left from before would send the reproduction's job to the card the run no longer used (a review of
+        2026-12-09).  So once the file is there, the reductions outside the search list theirs too, each job
+        as the CPU's unless its notes say a card's.
+
+        Returns
+        -------
+        listed : bool
+            True while the run runs (:meth:`_live`), outside the search and a reproduction, once the run's
+            directory has the file (``_card_jobs_there``, which :meth:`_live` reads at its start and the first
+            line written sets).
+        """
+        if not getattr(self, "_in_live", False) or getattr(self, "_in_search", False):
+            return False
+        return getattr(self, "_repro", None) is None and bool(getattr(self, "_card_jobs_there", False))
+
+    def _card_free_record(self, tag: str, key: str, ev: EvalImages, partitions: Optional[Sequence[Any]] = None
+                          ) -> None:
         """Append where the jobs of a reduction outside the search ran to :attr:`CARD_JOBS`, for a reproduction.
 
         Every job is listed, on the CPU workers as much as on a card, so a reduction made again after a resume
@@ -6475,25 +6951,37 @@ class Runner:
             the calibration and the final grid's curve do.
         ev : EvalImages
             Its images, each partition's notes saying where its job ran (``meta[pid]['job']``).
+        partitions : sequence or None, default None
+            The reduction's partitions, each listed, as the CPU's where its notes say nothing, as a reducer
+            without the process pool's notes leaves them.  None lists those whose notes say where they ran.
 
         Returns
         -------
         card_jobs.jsonl : file
             A line ``{"tag", "key", "partition", "card"}`` for each job, ``card`` the card whose result settled it,
             counted from 0, or -1 for the CPU workers.
+        _card_jobs_there : bool
+            True once a line is written (:meth:`_card_jobs_listed`).
         """
+        meta = getattr(ev, "meta", None) or {}
         lines = []
-        for pid, m in (getattr(ev, "meta", None) or {}).items():
-            job = (m or {}).get("job") if isinstance(m, dict) else None
+        for pid in ([str(p) for p in partitions] if partitions is not None else [str(p) for p in meta]):
+            m = meta.get(pid)
+            job = m.get("job") if isinstance(m, dict) else None
             if isinstance(job, dict) and job.get("on") in ("card", "cpu"):
                 card = int(job["card"]) if job.get("on") == "card" and job.get("card") is not None else -1
-                lines.append(json.dumps({"tag": str(tag), "key": str(key), "partition": str(pid), "card": card}))
+            elif partitions is not None:
+                card = -1
+            else:
+                continue
+            lines.append(json.dumps({"tag": str(tag), "key": str(key), "partition": pid, "card": card}))
         if not lines:
             return
         lock = self.__dict__.setdefault("_card_jobs_lock", threading.Lock())
         try:
             with lock, open(os.path.join(self.run_dir, self.CARD_JOBS), "a") as f:
                 f.write("\n".join(lines) + "\n")
+            self._card_jobs_there = True
         except OSError as exc:                       # a record for a reproduction, never fatal
             self.log(f"  {self.CARD_JOBS}: {exc!r}")
 
@@ -8163,7 +8651,8 @@ class Runner:
             if fl.get("k") is not None:
                 rec.k_used = fl["k"]
             if inj.image is not None and inj.image.ndim == 2 and not rec.meta.get("failed"):
-                self._set_best_images(rec, inj, clean)
+                # the search follows, and its end waits for the preview (_fm_preview_finish)
+                self._set_best_images(rec, inj, clean, background=self._parallel_reducer())
                 got = "None" if rec.score is None else f"{rec.score:.3f}"
                 if n > 1:
                     last = fl.get("draw_last")
@@ -8230,6 +8719,7 @@ class Runner:
         self._main_note(ia)
         self._memory_note()
         self._flush_eval_images()               # the search's eval images all on disk before the validation
+        self._fm_preview_finish()               # and the best's KLIP-FM preview made
         free_mark = self._card_free_mark() if self._card_free_on() else None
         if self._repro is not None:            # the reproduced run's draws from here on
             st = self._repro.validation_rng(ia)
@@ -9292,7 +9782,8 @@ class Runner:
         Returns
         -------
         _stitch_made : tuple
-            The inputs of the last running stitch made.
+            The inputs of the last running stitch made, set once it is made without an exception, so one that
+            failed is made again at its next turn (a review of 2026-12-09).
         _main_acc : dict
             Its ``stitch_made`` or ``stitch_kept`` counted, during a pipelined search.
         """
@@ -9306,8 +9797,12 @@ class Runner:
             if acc is not None:
                 acc["stitch_kept"] = int(acc.get("stitch_kept", 0)) + 1
             return
+        try:
+            self._running_stitch(ia)
+        except Exception as exc:                     # an optional stage, as _guard has it
+            self.log(f"  running stitch skipped: {exc!r}")
+            return
         self._stitch_made = now
-        self._guard("running stitch", self._running_stitch, ia)
         if acc is not None:
             acc["stitch_made"] = int(acc.get("stitch_made", 0)) + 1
 
@@ -9647,8 +10142,9 @@ class Runner:
 
         :meth:`run` and :meth:`extend` hold it, with the run's lock taken.  It registers the run, starts the
         workers and then the heartbeat's thread, since a fork copies one thread, and the profiler when the
-        environment asks for one.  Meanwhile a card on the side takes the jobs outside the search while it has a
-        worker free (:attr:`_in_live`, :meth:`_card_free_on`).  On the way out it waits for the eval images still
+        environment asks for one.  A resume first sets aside the records written after its checkpoint
+        (:meth:`_set_aside_records`).  Meanwhile a card on the side takes the jobs outside the search while it has
+        a worker free (:attr:`_in_live`, :meth:`_card_free_on`).  On the way out it waits for the eval images still
         being written (:meth:`_flush_eval_images`), saves the last finished evaluation and stamps the heartbeat a
         last time, ``finished``, or the stage the run stopped in after an exception or a Ctrl-C.
 
@@ -9664,6 +10160,10 @@ class Runner:
             Saved on the way out (:meth:`flush_checkpoint`).
         _in_live : bool
             True meanwhile, and False after.
+        results.jsonl, results.txt : files
+            At a resume, without the records written after its checkpoint (:meth:`_set_aside_records`).
+        _card_jobs_there : bool
+            Whether the run's directory has :attr:`CARD_JOBS` at the start (:meth:`_card_jobs_listed`).
         """
         self._register()
         self._start_workers()          # before the heartbeat thread: the fork copies one thread
@@ -9671,6 +10171,10 @@ class Runner:
         from .profiling import sampler_from_env
         prof = sampler_from_env(self.run_dir, log=self.log, status=lambda: (
             f"annulus {self.ia + 1}, evaluation {0 if self.history is None else len(self.history)}"))
+        if self._resumed and getattr(self, "_ckpt_ia", None) is not None:
+            self._set_aside_records(self._ckpt_ia, getattr(self, "_ckpt_last", None))
+            self._ckpt_ia = None
+        self._card_jobs_there = os.path.exists(os.path.join(self.run_dir, self.CARD_JOBS))
         self._in_live = True           # a free card takes the jobs outside the search (_card_free_on)
         try:
             yield
@@ -10717,8 +11221,8 @@ class Runner:
         an exception as much as by finishing, is written then (:meth:`flush_checkpoint`), so
         a resume is as exact as it always was.  Only a hard kill loses the held one, and
         then a resume replays those few seconds of evaluations from the same RNG state --
-        the same configurations and draws -- while the readers of ``results.jsonl`` keep the
-        first record of each index.
+        the same configurations and draws at a fixed ``--batch`` -- after it sets aside the
+        records they wrote (:meth:`_set_aside_records`).
 
         Taking a save is cheap (:meth:`_checkpoint_snapshot`).  It is serialized only when
         it is written: ``json.dumps`` of the whole history after every evaluation cost a
@@ -11027,7 +11531,12 @@ class Runner:
         self.results = [None if d is None else AnnulusResult.from_dict(d) for d in st.get("results", [])]
         self._hooks_done = {int(k): list(v) for k, v in (st.get("hooks_done") or {}).items()}
         self.ia = int(st["ia"])
+        # the records written after this checkpoint go aside once the run holds its lock (_live), the checkpoint's
+        # last evaluation marking the last record it counts
+        self._ckpt_ia = self.ia if "records_count" in st else None
         self.history = None if st["history"] is None else History.from_dict(st["history"])
+        self._ckpt_last = (None if self.history is None or len(self.history) == 0
+                           else (len(self.history) - 1, np.array(self.history.X[-1], float)))
         self._resume_pending = None if st.get("annulus_done") else st.get("pending")
         if st.get("annulus_done"):
             if self.history is not None:

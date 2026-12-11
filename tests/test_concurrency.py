@@ -421,7 +421,8 @@ def test_a_batch_is_the_same_on_one_process_and_on_many(tmp_path, mode, n_remeas
 def test_a_whole_batch_stopped_part_way_resumes_at_its_start(tmp_path):
     """``batch_mode="sync"`` checkpoints a batch whole: stopped after its first proposal was
     recorded, the resumed run asks for the same batch again and is the run that never
-    stopped (the first proposal is in results.jsonl twice, and the readers keep the first)."""
+    stopped.  Since 2026-12-11 the resume sets aside the first proposal's record from before,
+    so results.jsonl holds it once, as the run that never stopped has it."""
     over = dict(batch=3, batch_mode="sync", calibration=CalibrationConfig(recal_budget=0))
     red, space, obj, samp, cfg = _objs(workers=4, **over)
     Runner(red, space, obj, samp, cfg, str(tmp_path / "ref"), log=QUIET).run()
@@ -441,8 +442,10 @@ def test_a_whole_batch_stopped_part_way_resumes_at_its_start(tmp_path):
     _wrap(r2, spy)
     r2.run()
     assert "a1_e5_d1_inj" in tags, "the batch starts again"
-    assert [x["index"] for x in _records(d)][:6] == [0, 1, 2, 3, 4, 4]
-    _same_run(tmp_path / "ref", d, dedup=True)
+    assert [x["index"] for x in _records(d)][:6] == [0, 1, 2, 3, 4, 5]
+    gone = [json.loads(ln) for ln in open(os.path.join(str(d), "results_superseded.jsonl"))]
+    assert [(x["annulus"], x["index"]) for x in gone] == [(0, 4)]
+    _same_run(tmp_path / "ref", d)
 
 
 @pytest.mark.slow

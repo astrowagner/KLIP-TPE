@@ -719,8 +719,9 @@ options:
                         own
   --no-fm-curve         skip the KLIP-FM cross-check curve after each annulus
                         (A 9.1)
-  --fm-preview          live KLIP-FM preview at each new best (A 9.3; one
-                        extra reduction per new best; default on)
+  --fm-preview          live KLIP-FM preview at each new best (A 9.3, one
+                        extra reduction per new best, made in the background
+                        during a search on parallel workers). Default on
   --no-fm-preview
   --no-liveness-check   skip the pre-flight that moves each searched reduction
                         dimension alone and warns when one changes nothing
@@ -1575,8 +1576,9 @@ options:
                         own
   --no-fm-curve         skip the KLIP-FM cross-check curve after each annulus
                         (A 9.1)
-  --fm-preview          live KLIP-FM preview at each new best (A 9.3; one
-                        extra reduction per new best; default on)
+  --fm-preview          live KLIP-FM preview at each new best (A 9.3, one
+                        extra reduction per new best, made in the background
+                        during a search on parallel workers). Default on
   --no-fm-preview
   --no-liveness-check   skip the pre-flight that moves each searched reduction
                         dimension alone and warns when one changes nothing
@@ -1777,9 +1779,9 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--subtract-sources FILE] [--subtract-line FILE]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
                        [--declip-isolated | --no-declip-isolated]
-                       [--run-dir RUN_DIR] [--batch BATCH] [--display]
-                       [--no-display] [--display-every DISPLAY_EVERY]
-                       [--pdf-every PDF_EVERY]
+                       [--run-dir RUN_DIR] [--batch BATCH] [--fm-preview]
+                       [--no-fm-preview] [--display] [--no-display]
+                       [--display-every DISPLAY_EVERY] [--pdf-every PDF_EVERY]
                        [--pdf-force-every PDF_FORCE_EVERY]
                        [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
                        [--window-scale WINDOW_SCALE]
@@ -2014,6 +2016,12 @@ options:
                         starting from the run's number). Default: the run's
                         own. A change goes to the log and to batch.jsonl, and
                         the checkpoint keeps it
+  --fm-preview          turn the live KLIP-FM preview at each new best on from
+                        here on (A 9.3, one more reduction a new best, made in
+                        the background during a search). Default: the run's
+                        own. A change goes to the log, and the checkpoint
+                        keeps it
+  --no-fm-preview       turn it off from here on
   --display
   --no-display
   --display-every DISPLAY_EVERY

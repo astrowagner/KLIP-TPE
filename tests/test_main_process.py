@@ -168,6 +168,28 @@ def test_the_running_stitch_is_made_only_when_the_best_changed(tmp_path):
     assert len(made) == 5, "the images themselves, not their values, say whether it changed"
 
 
+def test_a_running_stitch_that_failed_is_made_again_at_its_next_turn(tmp_path):
+    """A running stitch that raised is logged as skipped and left unmade, so its next turn makes it, though the
+    best stands (a review of 2026-12-09), and once made it is kept."""
+    logs = []
+    r = _runner(tmp_path, logs)
+    tries = []
+
+    def stitch(ia, at_end=False):
+        tries.append(ia)
+        if len(tries) == 1:
+            raise OSError("disk full")
+    r._running_stitch = stitch
+    r._main_acc = {"n": 0}
+    r._best_images = {"record": object(), "clean": [1.0], "inj": [1.0]}
+    r._running_stitch_due(0)
+    assert tries == [0] and "stitch_made" not in r._main_acc and getattr(r, "_stitch_made", None) is None
+    assert any(s == "  running stitch skipped: OSError('disk full')" for s in logs), logs[-3:]
+    r._running_stitch_due(0)
+    r._running_stitch_due(0)
+    assert tries == [0, 0] and r._main_acc["stitch_made"] == 1 and r._main_acc["stitch_kept"] == 1
+
+
 def test_the_main_process_lines_count_the_running_stitches(tmp_path, monkeypatch):
     monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
     logs = []

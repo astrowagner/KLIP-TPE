@@ -2309,7 +2309,8 @@ def _protocol_args(p):
     p.add_argument("--no-fm-curve", dest="fm_curve", action="store_false", default=True,
                    help="skip the KLIP-FM cross-check curve after each annulus (A 9.1)")
     p.add_argument("--fm-preview", dest="fm_preview", action="store_true", default=True,
-                   help="live KLIP-FM preview at each new best (A 9.3; one extra reduction per new best; default on)")
+                   help="live KLIP-FM preview at each new best (A 9.3, one extra reduction per new best, made in "
+                        "the background during a search on parallel workers). Default on")
     p.add_argument("--no-fm-preview", dest="fm_preview", action="store_false")
     live = p.add_mutually_exclusive_group()
     live.add_argument("--no-liveness-check", dest="liveness_check", action="store_const", const="off",
@@ -3104,7 +3105,8 @@ def cmd_resume(a):
     """Run ``klip-tpe resume``, which restarts a run from its checkpoint.
 
     A failure to read the run record does not stop the resume, but a run still running does.  ``--batch``
-    changes the trials in flight from here on (:meth:`klip_tpe.runner.Runner.set_batch`).
+    changes the trials in flight from here on (:meth:`klip_tpe.runner.Runner.set_batch`), and ``--fm-preview``
+    or ``--no-fm-preview`` the KLIP-FM preview at each new best (:meth:`klip_tpe.runner.Runner.set_fm_preview`).
 
     Parameters
     ----------
@@ -3130,6 +3132,8 @@ def cmd_resume(a):
     r = Runner.resume(a.run_dir, red, objective, sampler, project=guard, throughput_fn=thr)
     if getattr(a, "batch", None) is not None:
         r.set_batch(a.batch)
+    if getattr(a, "fm_preview", None) is not None:
+        r.set_fm_preview(a.fm_preview)
     r.callbacks = _callbacks(a)
     r.run()
 
@@ -4169,6 +4173,12 @@ def _build_parser():
                    help="change the trials in flight from here on: a number, or auto (adjusted every 25 trials "
                         "between 8 and 64, starting from the run's number). Default: the run's own. A change goes "
                         "to the log and to batch.jsonl, and the checkpoint keeps it")
+    p.add_argument("--fm-preview", dest="fm_preview", action="store_const", const=True, default=None,
+                   help="turn the live KLIP-FM preview at each new best on from here on (A 9.3, one more reduction "
+                        "a new best, made in the background during a search). Default: the run's own. A change "
+                        "goes to the log, and the checkpoint keeps it")
+    p.add_argument("--no-fm-preview", dest="fm_preview", action="store_const", const=False,
+                   help="turn it off from here on")
     p.add_argument("--display", dest="display", action="store_true", default=True)
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1)

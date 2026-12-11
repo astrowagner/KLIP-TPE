@@ -340,7 +340,21 @@ whose 660 px frames held the main process 0.26 to 0.88 s a trial and capped its 
   for what is left.
 
 On a 660 px synthetic search on two cores the three took 0.36, 0.13 and 0.24 s a trial before, and
-over 60 trials whose best changed 6 times 0.23, 0.02 and 0.01 s after.
+over 60 trials whose best changed 6 times 0.23, 0.02 and 0.01 s after.  A running stitch that fails
+is logged as skipped and made again at its next turn.
+
+Since 2026-12-11 a new best's KLIP-FM preview (`--fm-preview`, on by default, A §9.3) is made by a
+thread of its own during a search on parallel workers (`Runner._fm_preview_want`), and the search
+goes on meanwhile.  It is one KLIP-FM reduction of the new best with its sources, and it waited
+for the CPU workers behind the trials already queued, the search with it.  NOMIC's Procyon 8 run
+held its search 5 to 13 min at each new best of annulus 6, its cards dry 20 to 45 % of the time (a
+user's note of that date).  One preview is made at a time.  A newer best replaces the one waiting,
+and a preview whose best no longer stands is dropped.  The display's KLIP-FM panel says `(being made
+for the new best)` meanwhile.  The end of each search waits for the last best's preview, so the
+annulus' products and its last panel have it.  Where the trials keep no clean image and nothing
+validates, the preview's clean image is the annulus' `best_clean.fits`, as before.  A serial reducer
+makes the preview on the main thread, as before.  `klip-tpe resume --no-fm-preview` turns it off
+from there, `--fm-preview` turns it on, and the log and the checkpoint keep the change.
 
 The checkpoint holds the annulus' whole history, so its writes grow with it.  A routine one is
 written at most every 10 s (`Runner.CHECKPOINT_EVERY_S`), and less often once a write takes more
@@ -861,7 +875,11 @@ after its search: the card reduced 166 of the jobs while it had a worker free, t
 and `annulus_done.json` keeps the annulus' numbers (`card_after_search`).  Which jobs a card took
 depends on timing, so the run lists where each job outside the search ran in `card_jobs.jsonl`, under its
 reduction's tag and a key of its request, and `klip-tpe reproduce` sends each job a card reduced to that
-card again, so a reproduction on the same card matches to the bit.
+card again, so a reproduction on the same card matches to the bit.  Since 2026-12-11, once the file is
+there, the run lists every reduction outside the search in it, with a free card or not, so a resume
+with `--gpu none` lists the CPU workers for each reduction it makes again, and the reproduction reads
+the last line of each.  A job whose backup copy failed while a card held it is backed up again once
+that card goes down and another card takes it.
 
 `--gpu-place whole`, the default from 2026-11-29 to 2026-12-06, which the runs started then keep, sends
 each trial wholly to a card or to the CPU workers, its clean reduction and every draw's injected one,
@@ -1434,6 +1452,19 @@ half line off the end of `results.jsonl` and `results.txt`, and the run ends whe
 have ended without the crash.  A resume reads every `checkpoint*.json` in the directory and
 takes the one furthest along, so a backup copy such as `checkpoint.bak.json` is used when it
 is the newest.
+
+A trial's record goes into `results.jsonl` as the trial enters the history, and the checkpoint
+after a new best's images and the trial's image files, so a run stopped in between leaves a record
+the checkpoint does not count.  A hard kill leaves those of the seconds since the last routine
+write too.  The resume runs those trials again.  Since 2026-12-11 it first moves those lines to
+`results_superseded.jsonl`, and `results.txt`'s to `results_superseded.txt`, with a line in the
+log, so `results.jsonl` holds each trial once (a user's note of that date, whose `results.jsonl`
+held one evaluation twice).  Under `--batch auto` or the cards' lanes the trial a resume runs at an
+index can differ from the one set aside, and the resume's is the one in the run's history.  The cut
+falls after the checkpoint's last evaluation, found in the file, since a resume before then left a
+repeat that makes the file longer than the checkpoint's count.  Lines after it that are not records
+of the checkpoint's annulus or a later one stay where they are, and so does everything when the
+file does not hold that evaluation.
 
 ## Reproducing a run from its records (`klip-tpe reproduce`)
 

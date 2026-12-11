@@ -125,6 +125,26 @@ def _abbrev_unique(names: Sequence[str]) -> List[str]:
     return [n if seen[s] > 1 else s for n, s in zip(names, short)]
 
 
+def _fm_wait_note(runner) -> Optional[str]:
+    """Return the KLIP-FM cell's note while the runner makes a new best's preview in the background.
+
+    Parameters
+    ----------
+    runner : Runner
+        The runner, whose ``_fmp`` holds the preview being made and the one waiting
+        (:meth:`klip_tpe.runner.Runner._fm_preview_want`).
+
+    Returns
+    -------
+    note : str or None
+        The note, None with no preview being made.
+    """
+    st = getattr(runner, "_fmp", None)
+    if isinstance(st, dict) and (st.get("busy") is not None or st.get("next") is not None):
+        return "(being made for the new best)"
+    return None
+
+
 def _fm_unavailable_note(desc: Optional[Dict[str, Any]]) -> Optional[str]:
     """The KLIP-FM cell's text when the reducer cannot forward-model at all, from its
     ``describe()`` dict (as saved in ``run_setup.json``); None when a model will appear.
@@ -6012,8 +6032,8 @@ class LiveDisplay(RunCallback):
         mid = pp.send({"op": "panel", "i": i, "is_best": bool(is_best), "live": True, "corner": True, "stitch": True,
                        "stitch_sources": self._stitch_sources(runner) if runner.ia > 0 else None,
                        "cur": {"cur_clean": cur_clean, "cur_inj": cur_inj, "cur_noise": cur_noise},
-                       "img": {"fm_unavailable": getattr(self, "_fm_note", None), "best_index": bi,
-                               "fm_image": fm_img, "fm_sources": fm_src,
+                       "img": {"fm_unavailable": getattr(self, "_fm_note", None) or _fm_wait_note(runner),
+                               "best_index": bi, "fm_image": fm_img, "fm_sources": fm_src,
                                "fm_label": None if bi is None else f"KLIP-FM preview (best, eval {bi + 1})"},
                        "tail": self._curve_tail(runner, runner.ia),
                        "kw": {"elapsed_s": elapsed, "eta_s": eta, "eta_full_s": eta_full, "cmap": self.cmap,
@@ -6704,7 +6724,8 @@ class LiveDisplay(RunCallback):
             b_img = bimg.get("inj")
             self._inj_model = injected_model_image(runner, b_src, None if b_img is None else np.shape(b_img))
             self._inj_model_key = key
-        imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None), cur_clean=cur_clean, cur_inj=cur_inj, best_inj=bimg.get("inj"), best_clean=bimg.get("clean"),
+        imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None) or _fm_wait_note(runner), cur_clean=cur_clean,
+                          cur_inj=cur_inj, best_inj=bimg.get("inj"), best_clean=bimg.get("clean"),
                           best_index=int(bi), fm_image=fm_img, fm_sources=fm_src,
                           fm_label=f"KLIP-FM preview (best, eval {int(bi) + 1})", inj_model=self._inj_model,
                           cur_noise=self._noise(runner, clean), best_noise=self._best_noise(runner),

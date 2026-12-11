@@ -1675,8 +1675,9 @@ class ProcessPool:
         _waiting : list
             Its jobs still outstanding pushed back, ahead of the rest, but for a ``card_free`` job with a backup
             copy on the CPU workers, which settles it.
-        _free_card : dict
-            Its ``card_free`` jobs taken off.
+        _free_card, _free_nobackup : dict, set
+            Its ``card_free`` jobs taken off both, so one whose backup copy failed while the card held it takes a
+            backup copy again once another card holds it.
         _notes : list of str
             The line for the log.
         """
@@ -1689,6 +1690,7 @@ class ProcessPool:
         c.out.clear()
         for jid, (pid, req) in back:
             self._free_card.pop(jid, None)
+            self._free_nobackup.discard(jid)    # held by no card now, its next card's copy may be backed up
             if jid in self._futures and jid not in self._free_backup:   # a backup copy settles one backed up
                 heapq.heappush(self._waiting, (float("-inf"), jid, pid, req))
         self._notes.append(f"  {c.name}: {why}, so the run goes on without it"
@@ -1865,6 +1867,7 @@ class ProcessPool:
             f = self._futures.get(jid)
             if free and isinstance(res, BaseException) and not backed:
                 self._free.pop(jid, None)       # the CPU workers' from now on
+                self._free_nobackup.discard(jid)
             if isinstance(res, CardMemoryError) and sent is not None and f is not None:
                 # more than the worker's share of the card: a property of the job, so it goes
                 # to the CPU and the card stays in the run

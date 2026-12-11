@@ -61,7 +61,7 @@ def _restore(tmp_path, n_draws, flags, got):
         rec = types.SimpleNamespace(score=got, wall_s=45.0, meta={}, index=None, k_used=None)
         return rec, types.SimpleNamespace(image=np.zeros((4, 4))), None
     r.evaluate = evaluate
-    r._set_best_images = lambda rec, inj, clean: None
+    r._set_best_images = lambda rec, inj, clean, background=None: None
     r._restore_best_images(0)
     return logs, seen
 

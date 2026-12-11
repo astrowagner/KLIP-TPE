@@ -941,3 +941,184 @@ def test_the_stages_after_the_search_use_a_free_card_and_reproduce(tmp_path):
     _side_run(rep, _Off.from_cpu, repro_of=src)
     report = json.load(open(os.path.join(rep, "reproduce_report.json")))
     assert report["same"] and report["annuli"][0]["winner"]["same"], report
+
+
+# ---------------------------------------------------------------------------------------------------------
+# the paths of a backed-up card_free job, and card_jobs.jsonl after a resume without a free card (a review of
+# 2026-12-09, whose check of the backup paths these tests follow)
+# ---------------------------------------------------------------------------------------------------------
+class _CpuTagged:
+    """A CPU partition reducer whose jobs sleep ``seconds``, or a tag's own in ``hold``, and whose jobs of the
+    tags in ``fail_once`` fail the first time a CPU worker runs them, a file in ``marks`` saying it did."""
+
+    def __init__(self, r, seconds, fail_once=(), marks=None, hold=None):
+        self.r, self.seconds, self.fail_once, self.marks = r, float(seconds), tuple(fail_once), marks
+        self.hold = dict(hold or {})
+
+    def reduce(self, req):
+        time.sleep(self.hold.get(req.tag, self.seconds))
+        if req.tag in self.fail_once:
+            mark = os.path.join(self.marks, req.tag)
+            if not os.path.exists(mark):
+                open(mark, "w").close()
+                raise RuntimeError(f"CPU job {req.tag} failed on purpose")
+        return self.r.reduce(req)
+
+    def __getattr__(self, name):
+        return getattr(self.r, name)
+
+
+class _CardPlanned(StandIn):
+    """A stand-in card whose jobs sleep, then reduce, fail or end the worker, as ``plan`` gives for the card's
+    CUDA_VISIBLE_DEVICES, or for None."""
+
+    plan = {None: (0.0, "reduce")}
+
+    def reduce(self, req):
+        seconds, then = self.plan.get(os.environ.get("CUDA_VISIBLE_DEVICES"), self.plan[None])
+        time.sleep(seconds)
+        if then == "die":
+            os._exit(3)
+        if then == "fail":
+            raise RuntimeError("card job failed on purpose")
+        return self.r.reduce(req)
+
+
+def _planned_pool(plan, cpu_s, n, marks, fail_once=(), hold=None, devices=None):
+    from klip_tpe.parallel import CardSpec, ProcessPool
+    from klip_tpe.synthetic import make_synthetic_partitions
+    reds = make_synthetic_partitions(["n1"], k_opts=[6, 12])
+    card = type("Card", (_CardPlanned,), {"plan": dict(plan)})
+    shares = 50.0 if devices is None else [50.0] * len(devices)
+    spec = CardSpec({pid: card(r) for pid, r in reds.items()}, shares, workers=1, place="side", device=devices)
+    pool = ProcessPool({pid: _CpuTagged(r, cpu_s, fail_once, marks, hold) for pid, r in reds.items()}, n, card=spec)
+    deadline = time.time() + 30
+    while pool.card_summary()["ready"] < (1 if devices is None else len(devices)) and time.time() < deadline:
+        time.sleep(0.05)
+    return reds, pool
+
+
+def _settled(pool, seconds=10.0):
+    """Wait for the late copies, and return what is left in the pool's bookkeeping of the jobs."""
+    deadline = time.time() + seconds
+    while (pool._busy or any(c.out for c in pool._cards)) and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    with pool._lock:
+        left = {"_free": len(pool._free), "_free_card": len(pool._free_card), "_free_backup": len(pool._free_backup),
+                "_free_nobackup": len(pool._free_nobackup), "_busy": pool._busy, "_futures": len(pool._futures),
+                "_waiting": len(pool._waiting), "out": sum(len(c.out) for c in pool._cards)}
+    return {k: v for k, v in left.items() if v}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case,card,fail_once,want", [
+    ("A: the card wins, the backup's late result dropped", (0.75, "reduce"), (),
+     dict(on="card", backup=False, backups=1, backups_won=0, free_won=1, cpu_jobs=3, errors=0)),
+    ("B: the card fails while the backup runs, which settles it", (0.75, "fail"), (),
+     dict(on="cpu", backup=True, backups=1, backups_won=1, free_won=0, cpu_jobs=3, errors=1)),
+    ("C: the backup fails while the card holds it, which settles it", (1.5, "reduce"), ("t2_n1",),
+     dict(on="card", backup=False, backups=1, backups_won=0, free_won=1, cpu_jobs=3, errors=0)),
+    ("D: the backup fails, then the card, and the CPU workers reduce it again", (1.5, "fail"), ("t2_n1",),
+     dict(on="cpu", backup=False, backups=1, backups_won=0, free_won=0, cpu_jobs=4, errors=1)),
+])
+def test_the_paths_of_a_backed_up_free_job(tmp_path, case, card, fail_once, want):
+    """Three ``card_free`` jobs of 0.5 s on 2 CPU workers and a card of 1 worker: the CPU workers take the first
+    two and the card the third, and once the first two are back a CPU worker takes its backup copy, which ends
+    at 1.0 s.  Each path of the job (``case``) gives the reducer's bits, says where they came from, counts its
+    copies, and leaves nothing in the pool's bookkeeping once the late copies are in."""
+    from klip_tpe.reducer import ReductionRequest
+    reds, pool = _planned_pool({None: card}, 0.5, 2, str(tmp_path), fail_once)
+    try:
+        p = {"k_klip": 5, "bin": 12, "inrad": 8, "outrad": 30}
+        jobs = [("n1", ReductionRequest(dict(p, k_klip=5 + j), None, False, f"t{j}_n1", card_free=True))
+                for j in range(3)]
+        out = pool.map(jobs)
+        left = _settled(pool)
+        for (pid, req), res in zip(jobs, out):
+            assert np.array_equal(res.image, reds[pid].reduce(req).image, equal_nan=True), (case, req.tag)
+        assert [res.meta["job"]["on"] for res in out[:2]] == ["cpu", "cpu"], case
+        job = out[2].meta["job"]
+        assert job["on"] == want["on"] and bool(job.get("backup")) == want["backup"], (case, job)
+        c = pool._cards[0]
+        got = dict(backups=pool.free_backups, backups_won=pool.free_backups_won, free_won=c.free_won,
+                   cpu_jobs=pool.cpu_jobs, errors=c.errors)
+        assert got == {k: want[k] for k in got} and c.free_jobs == 1, (case, got)
+        assert not left, (case, left)
+    finally:
+        pool.close()
+
+
+@pytest.mark.slow
+def test_a_job_whose_card_went_down_after_its_backup_failed_is_backed_up_again(tmp_path):
+    """Card A holds a ``card_free`` job whose backup copy failed, and then goes down.  Card B takes the job, as
+    the CPU worker is busy, and once the worker comes free it takes a backup copy again, which settles the job
+    before card B's slow copy, the failed backup no longer counting against it."""
+    from klip_tpe.reducer import ReductionRequest
+    import threading
+    plan = {None: (0.0, "reduce"), "A": (1.2, "die"), "B": (3.0, "reduce")}
+    reds, pool = _planned_pool(plan, 0.2, 1, str(tmp_path), fail_once=("x_n1",),
+                               hold={"hold1_n1": 0.6, "hold2_n1": 2.5}, devices=["A", "B"])
+    p = {"k_klip": 5, "bin": 12, "inrad": 8, "outrad": 30}
+
+    def job(tag, free):
+        return ("n1", ReductionRequest(dict(p), None, False, tag, card_free=free))
+
+    def holds():                                     # the CPU worker busy from 0 to 0.6 s and from 0.9 to 3.4 s
+        pool.map([job("hold1_n1", False)])
+        time.sleep(0.3)
+        pool.map([job("hold2_n1", False)])
+    try:
+        t = threading.Thread(target=holds)
+        t.start()
+        time.sleep(0.1)
+        # card A takes the job, and its backup runs from 0.6 to 0.8 s and fails.  Card A's worker ends at 1.3 s,
+        # which the pool sees within a second, and card B takes the job at once, for 3 s.  The CPU worker is free
+        # at 3.4 s
+        out = pool.map([job("x_n1", True)])
+        t.join()
+        left = _settled(pool)
+        assert np.array_equal(out[0].image, reds["n1"].reduce(job("x_n1", True)[1]).image, equal_nan=True)
+        cs = pool.card_summary()
+        assert not cs["cards"][0]["up"] and cs["cards"][1]["up"], cs["cards"]
+        assert pool._cards[1].free_jobs == 1, "card B took the job card A held"
+        assert out[0].meta["job"]["on"] == "cpu" and out[0].meta["job"].get("backup"), out[0].meta["job"]
+        assert pool.free_backups == 2 and pool.free_backups_won == 1
+        assert not left, left
+    finally:
+        pool.close()
+
+
+def test_a_run_lists_where_its_jobs_ran_once_the_file_is_there(tmp_path):
+    """A run whose directory has ``card_jobs.jsonl`` lists every reduction outside the search in it, without a
+    free card, each job as the CPU's (-1), and none of the search's trials.  So a resume without a free card
+    lists the CPU for each reduction it makes again, which overrides the card a line from before gave it, as a
+    reproduction reads the last line of each (a review of 2026-12-09).  Without the file a run lists nothing."""
+    from klip_tpe import CalibrationConfig
+
+    def run(run_dir, lines=None):
+        red, space, obj, samp, cfg = build_synthetic_run(ann_edges=[8, 20], n_iter=[5], n_init=3, batch=1,
+                                                         param_verify=False,
+                                                         calibration=CalibrationConfig(recal_budget=0),
+                                                         validation=ValidationConfig(n_top=2, n_valid=2))
+        os.makedirs(run_dir)
+        if lines is not None:
+            with open(os.path.join(run_dir, "card_jobs.jsonl"), "w") as f:
+                f.writelines(json.dumps(e) + "\n" for e in lines)
+        Runner(red, space, obj, samp, cfg, run_dir, log=lambda s: None).run()
+        p = os.path.join(run_dir, "card_jobs.jsonl")
+        return [json.loads(ln) for ln in open(p)] if os.path.exists(p) else None
+
+    assert run(str(tmp_path / "none")) is None, "no file, no lines"
+    listed = run(str(tmp_path / "empty"), [])
+    assert listed and all(e["card"] == -1 for e in listed), listed[:3]
+    assert not [e for e in listed if re.match(r"a\d+_e\d+_", e["tag"])], "the search's trials are not listed"
+    assert {e["partition"] for e in listed} <= {"n1", "n2"} and any("_val" in e["tag"] for e in listed), listed
+    # the same run after one with a free card, whose lines gave the card each of these jobs
+    before = [dict(e, card=0) for e in listed]
+    again = run(str(tmp_path / "resumed"), before)
+    last = {}
+    for e in again:                                  # the last line of each job counts, as for a reproduction
+        last[(e["tag"], e["key"], e["partition"])] = e["card"]
+    assert again[:len(before)] == before and set(last) == {(e["tag"], e["key"], e["partition"]) for e in before}
+    assert set(last.values()) == {-1}, "each job the run reduced again is the CPU's"
