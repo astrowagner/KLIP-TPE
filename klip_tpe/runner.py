@@ -11511,20 +11511,30 @@ class Runner:
         # is not harmless -- TPE fits a density to these points, so a repeat doubles that
         # configuration's weight and pulls later proposals towards it.  Keep the FIRST
         # record of each index: it is the one whose wall_s was measured without the second
-        # process competing for cores.
+        # process competing for cores.  A resume's repeat under --batch auto or the cards'
+        # lanes can hold another trial, whose later record is the run's, so those are counted
+        # apart before the rule changes (a note from the GitHub agent, 2026-12-11).  Since
+        # that date a resume sets aside the records past its checkpoint (_set_aside_records).
+        from .reproduce import same_trial
         seen, uniq, ndup = set(), [], 0
+        first, ndiff = {}, 0
         for r in seg:
             key = r.get("index")
             if key in seen:
                 ndup += 1
+                ndiff += not same_trial(first[key], r)
                 continue
             seen.add(key)
+            first[key] = r
             uniq.append(r)
         if ndup:
             try:
-                self.log(f"  results.jsonl: annulus {ia + 1} had {ndup} duplicated evaluation(s); "
-                         f"kept the first of each ({len(uniq)} unique). "
-                         f"scripts/dedup_results.py rewrites the file itself.")
+                msg = (f"  results.jsonl: annulus {ia + 1} had {ndup} duplicated evaluation(s), the first of each "
+                       f"kept ({len(uniq)} unique)")
+                if ndiff:
+                    msg += (f", {ndiff} of them another trial than the first record of its index, as a resume "
+                            f"under --batch auto or the cards' lanes could log")
+                self.log(msg + ".  scripts/dedup_results.py rewrites the file itself.")
             except Exception:
                 pass
         seg = uniq

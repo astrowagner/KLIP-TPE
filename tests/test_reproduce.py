@@ -316,3 +316,25 @@ def test_reproduce_on_the_command_line(tmp_path, monkeypatch):
     assert snap(run) == before, "the run's directory is only read"
     with pytest.raises(SystemExit, match="holds a run"):
         cli.main(["reproduce", *data, "--run-dir", str(run), "--no-display"])
+
+
+def test_the_records_note_the_repeats_that_hold_another_trial(tmp_path):
+    """A reproduction follows the first record of each index, as a resume reads them, and notes how many repeats
+    hold another trial than that first record, which a resume under ``--batch auto`` or the cards' lanes could log
+    before 2026-12-11 (a note from the GitHub agent of that date)."""
+    from klip_tpe.reproduce import count_repeats, same_trial
+    recs = [{"annulus": 0, "index": i, "phase": "tpe", "x": [0.1 * i, 0.2], "score": float(i), "contrast": 1e-3,
+             "sources": [[0.5, 30.0, 1e-3]], "wall_s": 1.0} for i in range(4)]
+    recs.append(dict(recs[2], wall_s=9.0))                     # the same trial, other timings
+    recs.append(dict(recs[3], x=[0.9, 0.9], score=7.0))        # another trial at index 3
+    assert same_trial(recs[2], recs[4]) and not same_trial(recs[3], recs[5])
+    assert count_repeats(recs) == (2, 1)
+    assert count_repeats(recs[:4] + [dict(recs[0], contrast=2e-3)]) == (0, 0), "index 0 starts a history"
+    with open(os.path.join(str(tmp_path), "results.jsonl"), "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in recs)
+    logs = []
+    plan = RecordedRun(str(tmp_path), log=logs.append)
+    assert plan.notes == ["annulus 1: results.jsonl repeats 2 evaluation(s) of a history, 1 of them another trial "
+                          "than the first record of its index, and the reproduction follows the first"]
+    assert logs == ["reproduce: " + plan.notes[0]] and plan.report()["notes"] == plan.notes
+    assert [r["x"] for r in plan.segments[0][0]] == [r["x"] for r in recs[:4]], "the first of each"

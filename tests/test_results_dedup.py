@@ -76,7 +76,7 @@ def test_the_loader_drops_duplicates_at_read_time(tmp_path):
 
     src = open(os.path.join(HERE, "klip_tpe", "runner.py")).read()
     i = src.index("def _load_history_jsonl")
-    body = src[i:i + 2200]
+    body = src[i:i + 3000]
     assert "seen, uniq, ndup" in body, "the read-time guard has to stay"
     assert "uniq.append(r)" in body and "ndup += 1" in body
 
@@ -124,3 +124,39 @@ def test_read_records_is_idempotent_on_a_clean_file(tmp_path):
     lines = [_rec(0, i, float(i)) for i in range(6)]
     (tmp_path / "results.jsonl").write_text("\n".join(lines) + "\n")
     assert len(bench.read_records(str(tmp_path))) == 6
+
+
+def test_a_repeat_holding_another_trial_is_counted_apart(tmp_path, capsys):
+    """A resume under ``--batch auto`` or the cards' lanes could log another trial at an index, whose later record
+    is the one in the run's history.  The script and the loader count those repeats apart, by the trial's point,
+    last draw and contrast, and still keep the first of each until the counts on real runs say otherwise (a note
+    from the GitHub agent, 2026-12-11)."""
+    from klip_tpe.runner import Runner
+
+    lines = [_rec(0, i, 10.0 + i) for i in range(4)]
+    lines.append(_rec(0, 2, 12.0, wall=99.0))                  # the same trial, other timings
+    lines.append(_rec(0, 3, 9.0, x=(1.5, 2.5)))                # another trial at index 3
+    out, st = dd.dedup(lines)
+    assert st["dropped"] == 2 and st["differ"] == 1 and st["kept"] == 4, st
+    assert [json.loads(ln)["x"] for ln in out] == [[1.0, 2.0]] * 4, "the first of each kept"
+    with open(os.path.join(str(tmp_path), "results.jsonl"), "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    assert dd.main([str(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    assert "2 duplicate(s) -> 4 kept, 1 of the duplicates another trial than the first record of their index" in said
+
+    class _Fake:
+        space = type("S", (), {"ndim": 2})()
+        cfg = type("C", (), {"contrast0": 1e-4})()
+
+        def __init__(self, d):
+            self.run_dir, self.logged = d, []
+
+        def log(self, m):
+            self.logged.append(m)
+    f = _Fake(str(tmp_path))
+    h, _ = Runner._load_history_jsonl(f, 0)
+    assert len(h) == 4 and list(h.X[3]) == [1.0, 2.0]
+    assert f.logged == ["  results.jsonl: annulus 1 had 2 duplicated evaluation(s), the first of each kept (4 unique), "
+                        "1 of them another trial than the first record of its index, as a resume under --batch auto "
+                        "or the cards' lanes could log.  scripts/dedup_results.py rewrites the file itself."], f.logged

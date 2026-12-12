@@ -1473,7 +1473,10 @@ index can differ from the one set aside, and the resume's is the one in the run'
 falls after the checkpoint's last evaluation, found in the file, since a resume before then left a
 repeat that makes the file longer than the checkpoint's count.  Lines after it that are not records
 of the checkpoint's annulus or a later one stay where they are, and so does everything when the
-file does not hold that evaluation.
+file does not hold that evaluation.  In a file from before then, the readers keep the first
+record of a repeated index, and count the repeats that hold another trial than that record, by
+its point, last draw and contrast.  `python scripts/dedup_results.py RUN_DIR` reports them
+without changing anything, and `--in-place` drops the repeats once the run has finished.
 
 ## Reproducing a run from its records (`klip-tpe reproduce`)
 

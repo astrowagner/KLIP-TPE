@@ -40,9 +40,13 @@ class _Slow:
         return getattr(self.r, name)
 
 
-def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, slow=0.5, trial_s=0.0, **over):
+def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, slow=0.5, trial_s=0.0, gate=0,
+            **over):
     """A pipelined search on threads whose reducer makes KLIP-FM images, its preview taking ``slow`` seconds more
-    and each job ``trial_s``."""
+    and each job ``trial_s``.  With ``gate``, a preview made in the background waits instead until ``gate`` more
+    trials have entered the history since it started, or the search has ended, so a test does not race the search
+    against a fixed time (a note from the GitHub agent, 2026-12-11: CI's Python 3.10 runner ended the search before
+    the first preview of 0.5 s)."""
     kw = dict(ann_edges=[8, 30], n_iter=list(n_iter), n_init=3, seed=5, save_fits=True, candidates=False,
               verify=False, param_verify=False, batch=3, batch_mode="pipeline", fm_preview=True, fm_curve=False,
               stitch_every=0, validation=ValidationConfig(n_top=1, n_valid=1) if validate else
@@ -65,7 +69,13 @@ def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, 
             seen["most"] = max(seen["most"], seen["now"])
         t0 = time.time()
         try:
-            time.sleep(slow)
+            if gate and threading.current_thread().name == "klip-fm-preview":
+                n0, deadline = len(seen["appended"]), t0 + 10.0
+                while (len(seen["appended"]) < n0 + gate and getattr(r, "_in_search", False)
+                       and time.time() < deadline):
+                    time.sleep(0.002)
+            else:
+                time.sleep(slow)
             return fm_pass(*a, **k)
         finally:
             with lock:
@@ -89,8 +99,9 @@ def _runner(tmp_path, logs, clean=True, validate=True, n_iter=(16,), workers=4, 
 def test_the_search_goes_on_while_a_new_bests_preview_is_made(tmp_path, monkeypatch):
     monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
     logs = []
-    # jobs of 0.03 s make the search last several previews, however busy the machine
-    r = _runner(tmp_path, logs, n_iter=(24,), trial_s=0.03)
+    # each preview made in the background waits for two more trials, or the search's end, so trials go on being
+    # scored while it is made unless the main thread waits for it
+    r = _runner(tmp_path, logs, gate=2)
     r.run()
     seen = r._seen
     search = [c for c in seen["calls"] if c[2] == "klip-fm-preview"]
@@ -110,11 +121,10 @@ def test_the_search_goes_on_while_a_new_bests_preview_is_made(tmp_path, monkeypa
     done = json.load(open(os.path.join(r.run_dir, "annulus01", "annulus_done.json")))
     m = done["main"]
     assert m["rest_s"]["best"] < 0.5 / 4, m["rest_s"]
-    # and the annulus' end says what the previews cost, each taking the 0.5 s more at least (a user's note of
-    # 2026-12-11)
+    # and the annulus' end says what the previews cost (a user's note of 2026-12-11)
     fp = done["fm_preview"]
     assert fp["made"] == len(search) and fp["asked"] >= fp["made"] >= fp["shown"] >= 1 and fp["failed"] == 0, fp
-    assert fp["asked"] == fp["shown"] + fp["replaced"] and fp["make_mean_s"] >= 0.5 and fp["lag_max_s"] >= 0.5, fp
+    assert fp["asked"] == fp["shown"] + fp["replaced"] and fp["make_mean_s"] > 0 and fp["lag_max_s"] > 0, fp
     said = [ln for ln in logs if ln.startswith("  annulus 1: KLIP-FM previews in the background for ")]
     assert len(said) == 1 and f", {fp['made']} made and {fp['shown']} shown" in said[0], said
 

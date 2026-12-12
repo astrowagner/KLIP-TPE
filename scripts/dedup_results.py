@@ -8,10 +8,15 @@
 ``results.jsonl`` is append-only and nothing guarantees an evaluation appears in it once.
 Two processes on one run directory both append -- the registry guard that refuses a second
 ``klip-tpe resume`` is best-effort, and a stale entry lets one through -- and a resume can
-re-log what it replayed.  The duplicates are real duplicates: same ``x``, same ``score``,
-only the timings differ (``wall_s``, ``reduce_s``, ``meta.t_dispatch``), because both
-processes evaluated the same configuration and the later one was fighting the first for
-cores.
+re-log what it replayed.  A second writer's duplicates are real duplicates: same ``x``, same
+``score``, only the timings differ (``wall_s``, ``reduce_s``, ``meta.t_dispatch``), because
+both processes evaluated the same configuration and the later one was fighting the first for
+cores.  A resume's need not be.  Under ``--batch auto`` or the cards' lanes its trials come
+back in an order that depends on timing, so it can log another trial at an index, and that
+later record is the one in the run's history.  The report counts those apart (``differ``), by
+the trial's point, last draw and contrast (a note from the GitHub agent, 2026-12-11).  Since
+that date a resume sets aside the records past its checkpoint (``Runner._set_aside_records``),
+so only older files hold them.
 
 That matters downstream.  ``Runner.annulus_history`` rebuilds a completed annulus from this
 file, and TPE fits a density to those points, so a repeated point doubles that
@@ -20,7 +25,9 @@ configuration's weight.  ``collect.py`` and ``klip_tpe.bench`` count the rows.
 WHAT IS NOT A DUPLICATE: the calibration loop re-runs indices 0..n at each trial contrast,
 so a run legitimately holds several segments that all start at ``index == 0`` with different
 ``contrast``.  Those are kept.  This only collapses repeats *within* a segment, keeping the
-first record of each index -- the one whose ``wall_s`` was measured uncontended.
+first record of each index -- the one whose ``wall_s`` was measured uncontended.  Where a
+repeat holds another trial the run's record is the last, so the first stays the rule only
+until the counts on real runs say otherwise.
 
 Both writing modes refuse while ``heartbeat.json`` is fresh.  ``--in-place`` would replace
 the file under a writer holding it open in append mode, sending every later evaluation to an
@@ -54,7 +61,14 @@ def segments(recs: List[dict]) -> List[Tuple[int, int]]:
     return out
 
 
+def same_trial(a: dict, b: dict) -> bool:
+    """Whether two records of one index hold the same trial: their point, last draw and contrast agree."""
+    return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
+
+
 def dedup(lines: List[str]) -> Tuple[List[str], Dict[str, int]]:
+    """The lines without the repeats, and the counts: ``lines``, ``unparsable``, ``dropped``, ``kept``, and
+    ``differ``, the repeats whose trial is not the first record's of their index."""
     recs, keep_idx, bad = [], [], 0
     for i, ln in enumerate(lines):
         try:
@@ -62,17 +76,18 @@ def dedup(lines: List[str]) -> Tuple[List[str], Dict[str, int]]:
             keep_idx.append(i)
         except Exception:
             bad += 1
-    drop = set()
+    drop, differ = set(), 0
     for a, b in segments(recs):
-        seen = set()
+        seen = {}
         for j in range(a, b):
             key = (recs[j].get("annulus"), recs[j].get("index"))
             if key in seen:
                 drop.add(keep_idx[j])
+                differ += not same_trial(recs[seen[key]], recs[j])
             else:
-                seen.add(key)
+                seen[key] = j
     out = [ln for i, ln in enumerate(lines) if i not in drop]
-    return out, {"lines": len(lines), "unparsable": bad, "dropped": len(drop), "kept": len(out)}
+    return out, {"lines": len(lines), "unparsable": bad, "dropped": len(drop), "kept": len(out), "differ": differ}
 
 
 def live_age(run_dir: str):
@@ -103,7 +118,9 @@ def main(argv=None):
     live = age is not None and age < LIVE_S
     print(f"{src}")
     print(f"  {st['lines']} lines, {st['unparsable']} unparsable")
-    print(f"  {st['dropped']} duplicate(s) -> {st['kept']} kept")
+    print(f"  {st['dropped']} duplicate(s) -> {st['kept']} kept"
+          + (f", {st['differ']} of the duplicates another trial than the first record of their index"
+             if st["differ"] else ""))
     print(f"  heartbeat: " + ("none" if age is None else f"{age/60:.1f} min old"
                               + ("   *** RUN IS LIVE ***" if live else "")))
     if not st["dropped"]:

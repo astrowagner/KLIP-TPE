@@ -110,12 +110,65 @@ def _slim(rec: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def same_trial(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Return whether two records of one index hold the same trial.
+
+    A second writer's repeat, or a resume's at a fixed ``--batch``, is the same trial with other times.  Under
+    ``--batch auto`` or the cards' lanes a resume before 2026-12-11 could log another trial at the index, and the
+    later record is the one in the run's history (a note from the GitHub agent of that date).  So the trial is
+    judged by its point, its last draw's sources and its contrast, not by its score or its times.
+
+    Parameters
+    ----------
+    a, b : dict
+        The records.
+
+    Returns
+    -------
+    same : bool
+        Whether their ``x``, ``sources`` and ``contrast`` agree.
+    """
+    return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
+
+
+def count_repeats(recs: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+    """Return how many of an annulus' records repeat an index of their history, and how many hold another trial.
+
+    A history starts at each record of index 0, as :func:`_segments` splits them.
+
+    Parameters
+    ----------
+    recs : sequence of dict
+        The annulus' records, in the order written.
+
+    Returns
+    -------
+    repeats : int
+        The records whose index their history already had.
+    differ : int
+        Those whose trial is not the first record's of that index (:func:`same_trial`).
+    """
+    repeats = differ = 0
+    first: Dict[int, Dict[str, Any]] = {}
+    for r in recs:
+        i = int(r.get("index", -1))
+        if i == 0:
+            first = {}
+        if i in first:
+            repeats += 1
+            differ += not same_trial(first[i], r)
+        else:
+            first[i] = r
+    return repeats, differ
+
+
 def _segments(recs: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     """Split an annulus' records into its histories, as a resume reads them.
 
     A history starts at each record of index 0, a re-calibration's restart, and holds the first record of
-    each index, as :meth:`klip_tpe.runner.Runner._load_history_jsonl` keeps it: a resume can log again a
-    trial that a crash left past its checkpoint.
+    each index, as :meth:`klip_tpe.runner.Runner._load_history_jsonl` keeps it: a resume before 2026-12-11 could
+    log again a trial that a crash left past its checkpoint.  :class:`RecordedRun` notes how many repeats hold
+    another trial (:func:`count_repeats`).
 
     Parameters
     ----------
@@ -212,6 +265,7 @@ class RecordedRun:
                     continue                      # half a line left by a crash
                 by.setdefault(int(r["annulus"]), []).append(_slim(r))
         self.segments: Dict[int, List[List[Dict[str, Any]]]] = {ia: _segments(rs) for ia, rs in by.items()}
+        repeats = {ia: count_repeats(rs) for ia, rs in by.items()}
         self.rng_states: Dict[Tuple[int, str], Dict[str, Any]] = {}
         p = os.path.join(self.run_dir, RNG_STATES)
         if os.path.exists(p):
@@ -240,6 +294,12 @@ class RecordedRun:
         self.checks: Dict[int, Dict[str, Any]] = {}
         self.winners: Dict[int, Dict[str, Any]] = {}
         self.notes: List[str] = []
+        for ia, (n, d) in sorted(repeats.items()):
+            if n:
+                self.notes.append(f"annulus {ia + 1}: results.jsonl repeats {n} evaluation(s) of a history, {d} of "
+                                  f"them another trial than the first record of its index, and the reproduction "
+                                  f"follows the first")
+                self.log("reproduce: " + self.notes[-1])
         #: whether the reproduction went through the whole run, which a runner sets at its end
         self.complete_run = False
 

@@ -36,12 +36,21 @@
   - a `card_free` job whose backup copy failed while a card held it is backed up again once that card goes down and
     another card takes it, and one the card then fails leaves nothing behind in the pool's bookkeeping
     (`ProcessPool._card_down`, `_card_result`).
+- **The readers of `results.jsonl` count the repeats of an index that hold another trial**, by its point, last draw
+  and contrast (`reproduce.same_trial`, `count_repeats`): the history's loader in its line, `klip-tpe reproduce` in
+  its notes and `scripts/dedup_results.py` in its report (`differ`).  Each still keeps the first record of an index.
+  A second writer's repeat is the same trial, but a resume before this one, under `--batch auto` or the cards'
+  lanes, could log another trial at an index, and the later record is the one in the run's history.  The counts on
+  the runs resumed so far will say whether the rule should change (a note from the GitHub agent, 2026-12-11).
 - The comment on the preview at `_set_best_images` called it opt-in.  It is on by default.
 - Docs: RUNNING.md, CLI.md.  Tests: `tests/test_fm_preview_background.py`, `tests/test_resume_set_aside.py`,
   `tests/test_main_process.py`, and `tests/test_card_worker.py` with the four paths of a backed-up job, after the
   review's own check of three of them, and a job whose card goes down after its backup failed.
   `tests/test_concurrency.py`'s batch stopped part way now finds its first record set aside, and the resumed file the
-  same as the run that never stopped.
+  same as the run that never stopped.  The background preview's test no longer races the search against a preview
+  of a fixed 0.5 s, which CI's Python 3.10 runner lost: each stand-in preview waits for two more trials, or the
+  search's end (a note from the GitHub agent, 2026-12-11).  `tests/test_results_dedup.py` and `tests/test_reproduce.py`
+  count a repeat that holds another trial.
 
 ## Unreleased — 2026-12-08 (the main thread's bookkeeping, the card's queue and the card outside the search)
 
