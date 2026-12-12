@@ -330,6 +330,8 @@ def test_the_records_note_the_repeats_that_hold_another_trial(tmp_path):
     assert same_trial(recs[2], recs[4]) and not same_trial(recs[3], recs[5])
     assert count_repeats(recs) == (2, 1)
     assert count_repeats(recs[:4] + [dict(recs[0], contrast=2e-3)]) == (0, 0), "index 0 starts a history"
+    assert count_repeats(recs[:1] + [dict(recs[0], wall_s=5.0)] + recs[1:4]) == (1, 0), \
+        "but not a resume's repeat of the index 0 just before it"
     with open(os.path.join(str(tmp_path), "results.jsonl"), "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in recs)
     logs = []

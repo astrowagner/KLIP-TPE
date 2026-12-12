@@ -131,10 +131,36 @@ def same_trial(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
 
 
+def starts_history(prev: Optional[Dict[str, Any]], rec: Dict[str, Any]) -> bool:
+    """Return whether a record of an annulus starts a history, a search or a re-calibration's restart.
+
+    A history starts at a record of index 0, unless the record just before it is of index 0 and holds the same
+    trial (:func:`same_trial`).  That pair is a resume's repeat: a run stopped between its first record and the
+    checkpoint after it, and the resume ran that trial again, which no run since 2026-12-11 leaves in its file
+    (:meth:`klip_tpe.runner.Runner._set_aside_records`).  A re-calibration's restart has another contrast, and
+    follows a record of a higher index (a note from the GitHub agent, 2026-12-12).
+
+    Parameters
+    ----------
+    prev : dict or None
+        The annulus' record just before, None for its first.
+    rec : dict
+        The record.
+
+    Returns
+    -------
+    starts : bool
+        Whether it starts a history.
+    """
+    if int(rec.get("index", -1)) != 0:
+        return False
+    return prev is None or int(prev.get("index", -1)) != 0 or not same_trial(prev, rec)
+
+
 def count_repeats(recs: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
     """Return how many of an annulus' records repeat an index of their history, and how many hold another trial.
 
-    A history starts at each record of index 0, as :func:`_segments` splits them.
+    A history starts where :func:`starts_history` says, as :func:`_segments` splits them.
 
     Parameters
     ----------
@@ -150,10 +176,12 @@ def count_repeats(recs: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
     """
     repeats = differ = 0
     first: Dict[int, Dict[str, Any]] = {}
+    prev = None
     for r in recs:
         i = int(r.get("index", -1))
-        if i == 0:
+        if starts_history(prev, r):
             first = {}
+        prev = r
         if i in first:
             repeats += 1
             differ += not same_trial(first[i], r)
@@ -165,10 +193,11 @@ def count_repeats(recs: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
 def _segments(recs: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     """Split an annulus' records into its histories, as a resume reads them.
 
-    A history starts at each record of index 0, a re-calibration's restart, and holds the first record of
-    each index, as :meth:`klip_tpe.runner.Runner._load_history_jsonl` keeps it: a resume before 2026-12-11 could
-    log again a trial that a crash left past its checkpoint.  :class:`RecordedRun` notes how many repeats hold
-    another trial (:func:`count_repeats`).
+    A history starts at each record of index 0, a re-calibration's restart, but for a resume's repeat of the
+    record before it (:func:`starts_history`).  It holds the first record of each index, as
+    :meth:`klip_tpe.runner.Runner._load_history_jsonl` keeps it: a resume before 2026-12-11 could log again a
+    trial that a crash left past its checkpoint.  :class:`RecordedRun` notes how many repeats hold another trial
+    (:func:`count_repeats`).
 
     Parameters
     ----------
@@ -186,10 +215,12 @@ def _segments(recs: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
         If a history misses an index.
     """
     out: List[Dict[int, Dict[str, Any]]] = []
+    prev = None
     for r in recs:
         i = int(r.get("index", -1))
-        if i == 0 or not out:
+        if starts_history(prev, r) or not out:
             out.append({})
+        prev = r
         out[-1].setdefault(i, r)
     hist = []
     for d in out:

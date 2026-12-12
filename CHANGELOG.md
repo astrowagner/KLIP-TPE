@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — 2026-12-12 (the proposing step measured, an index 0 logged twice)
+
+- **A fourth main-process line splits the proposing step** (`Runner._main_note`): the model's proposals, and the
+  main thread's own time computing (`time.thread_time`), in `annulus_done.json` as `propose_s`.  On NOMIC's Procyon_4
+  runs the step took 0.21 to 0.30 s a trial where the trials took about a second (a user's note of 2026-12-12), while
+  a TPE proposal from 10,000 trials of a 20-dimension space takes about 0.03 s here.  Beside 4 and 16 threads doing
+  small numpy steps one took 0.16 and 0.46 s, so the time may go to waiting for the reduction threads that score the
+  draws.  The line will tell.
+- **An index 0 logged twice, the same trial, is a repeat, not a new history** (`reproduce.starts_history`).  A run
+  stopped between its first record and the checkpoint after it, then resumed before 2026-12-11, logged its first
+  trial twice.  The history's loader, `bench.read_records`, `klip-tpe reproduce` and `scripts/dedup_results.py` read
+  that as a re-calibration's restart, and the counts left it out (a note from the GitHub agent, 2026-12-12).  A
+  restart at another contrast still starts a history.
+- `scripts/dedup_results.py` keeps its own copies of `same_trial` and `starts_history`, so it runs without the
+  package, and `tests/test_results_dedup.py` checks that they give the package's answers.
+- The background previews' line says the search's end "waited under a second" where it said "had none to wait for",
+  which a short wait made wrong (a note from the GitHub agent, 2026-12-11).
+- Docs: RUNNING.md.  Tests: `tests/test_main_process.py`, `tests/test_results_dedup.py`, `tests/test_reproduce.py`.
+
 ## Unreleased — 2026-12-11 (a new best's KLIP-FM preview in the background, the records a resume makes again)
 
 - **A new best's KLIP-FM preview is made by a thread of its own during a search on parallel workers**

@@ -2518,7 +2518,11 @@ class Runner:
         The third splits the main thread's last step, a new best's images and KLIP-FM preview
         (:meth:`_set_best_images`) apart from the trial's files since 2026-12-02 (a user's note of that date), and
         counts the running stitches made and those left as they were with the best unchanged
-        (:meth:`_running_stitch_due`).
+        (:meth:`_running_stitch_due`).  A fourth splits the proposing: the model's proposals, and the main thread's
+        own time computing, ``time.thread_time``, which falls short of the step's when the reduction threads that
+        score the draws hold the interpreter or every core is busy.  A user's note of 2026-12-12 found 0.21 to
+        0.30 s a trial proposing where the trials were cheap, while a TPE proposal from 10,000 trials of a
+        20-dimension space takes about 0.03 s.
         The numbers go into :attr:`_main_annuli`, from which the annulus' ``annulus_done.json`` and the run's
         summary take them (NEAR2 note, 2026-11-16).  A search without trials in flight gets no line.
 
@@ -2565,6 +2569,11 @@ class Runner:
                  f"trial's files and log line"
                  + (f", the running stitch made {made} time{'s' * (made != 1)} and left as it was {kept} time"
                     f"{'s' * (kept != 1)}, the best unchanged" if made or kept else ""))
+        model, cpu = float(acc.get("propose_model", 0.0)) / n, float(acc.get("propose_cpu", 0.0)) / n
+        if steps["propose"] > 0:
+            self.log(f"  annulus {ia+1}: of its {steps['propose']:.3f} s proposing a trial, {model:.3f} s went to the "
+                     f"model's proposals, and the main thread ran {cpu:.3f} s of it, waiting the rest for the "
+                     f"interpreter its reduction threads held or for a core")
         self._main_annuli[ia] = {"annulus": ia + 1, "trials": n, "search_s": round(span, 1),
                                  "busy_fraction": round(busy, 4),
                                  "trial_wait_s": round(float(acc["trial_wait"]) / n, 4),
@@ -2572,6 +2581,7 @@ class Runner:
                                  "thread_score_s": round(threads, 5),
                                  "rest_s": {k: round(v, 5) for k, v in rest.items()}, "checkpoint": ck,
                                  "stitch": {"made": made, "kept": kept},
+                                 "propose_s": {"model": round(model, 5), "cpu": round(cpu, 5)},
                                  "since_resume": bool(acc.get("resumed"))}
 
     def _main_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
@@ -6279,10 +6289,10 @@ class Runner:
         if shown:
             line += (f", each shown {_dur(out['lag_mean_s'])} after its best on average and "
                      f"{_dur(out['lag_max_s'])} at most")
-        if out["end_wait_s"] >= 0.5:
+        if out["end_wait_s"] >= 1.0:
             line += f", and the search's end waited {_dur(out['end_wait_s'])} for the last"
-        else:
-            line += ", and the search's end had none to wait for"
+        else:                                   # nothing left to make, or a moment's wait (a note of 2026-12-11)
+            line += ", and the search's end waited under a second"
         self.log(line)
         return out
 
@@ -6690,7 +6700,9 @@ class Runner:
 
         def ask(k_new):
             rp = self._repro
+            t_m = time.perf_counter()
             props = rp.take(k_new) if rp is not None else opt.ask(self._ask_history(pend), self.rng, k_new)
+            self._ask_model_s = getattr(self, "_ask_model_s", 0.0) + time.perf_counter() - t_m
             for pr in props:
                 phase = pr.flags.get("phase", "tpe")
                 x = self._repro_x(pr, len(self.history) + len(pend)) if rp is not None else \
@@ -6737,11 +6749,13 @@ class Runner:
                     self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop)
                     return self._recal_apply(ia, rc)
                 t_rec = time.time()
+                m0, c0 = getattr(self, "_ask_model_s", 0.0), time.thread_time()
                 # back to the trials in flight asked for, which _batch_adapt moves under batch_auto
                 k = min(self._batch_now() - len(pend), n_iter - len(self.history) - len(pend))
                 if k > 0:
                     ask(k)                          # the pool keeps working through what follows
                 t_ask = time.time()
+                model_s, cpu_s = getattr(self, "_ask_model_s", 0.0) - m0, time.thread_time() - c0
                 self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop)
                 if acc is not None:
                     waited = q.wait_s - w0
@@ -6751,6 +6765,8 @@ class Runner:
                     acc["score"] += t_scored - t_take - waited
                     acc["record"] += t_rec - t_scored
                     acc["propose"] += t_ask - t_rec
+                    acc["propose_model"] = acc.get("propose_model", 0.0) + model_s
+                    acc["propose_cpu"] = acc.get("propose_cpu", 0.0) + cpu_s
                     acc["rest"] += time.time() - t_ask
                     for k, v in (getattr(self, "_rest_split", None) or {}).items():
                         acc["rest_" + k] = acc.get("rest_" + k, 0.0) + float(v)
@@ -7255,7 +7271,9 @@ class Runner:
         def ask(L, k_new):
             rng = L["rng"]
             before = rng.bit_generator.state
+            t_m = time.perf_counter()
             props = opt.ask(self._ask_history([it for M in lanes for it in M["pend"]]), rng, k_new)
+            self._ask_model_s = getattr(self, "_ask_model_s", 0.0) + time.perf_counter() - t_m
             for pr in props:
                 phase = pr.flags.get("phase", "tpe")
                 x = self._project(pr.x, is_random=phase in ("warmup", "explore", "random"), rng=rng)
@@ -7336,8 +7354,10 @@ class Runner:
                                            count_batch=L["card"] < 0)
                     return self._recal_apply(ia, rc)
                 t_rec = time.time()
+                m0, c0 = getattr(self, "_ask_model_s", 0.0), time.thread_time()
                 refill()                            # the workers and the cards keep working through what follows
                 t_ask = time.time()
+                model_s, cpu_s = getattr(self, "_ask_model_s", 0.0) - m0, time.thread_time() - c0
                 self._eval_bookkeeping(ia, n_iter, i, item["phase"], rec, inj, clean, t_loop,
                                        count_batch=L["card"] < 0)
                 self._lane_note(ia, L["card"], [M["card"] for M in lanes],
@@ -7350,6 +7370,8 @@ class Runner:
                     acc["score"] += t_scored - t_take - waited_q
                     acc["record"] += t_rec - t_scored
                     acc["propose"] += t_ask - t_rec
+                    acc["propose_model"] = acc.get("propose_model", 0.0) + model_s
+                    acc["propose_cpu"] = acc.get("propose_cpu", 0.0) + cpu_s
                     acc["rest"] += time.time() - t_ask
                     for kk, v in (getattr(self, "_rest_split", None) or {}).items():
                         acc["rest_" + kk] = acc.get("rest_" + kk, 0.0) + float(v)
@@ -11502,7 +11524,9 @@ class Runner:
                     recs.append(r)
         if not recs:
             return None, None
-        starts = [i for i, r in enumerate(recs) if r.get("index") == 0]
+        # a history starts at each index 0 but a resume's repeat of the record before (starts_history)
+        from .reproduce import same_trial, starts_history
+        starts = [k for k, r in enumerate(recs) if starts_history(recs[k - 1] if k else None, r)]
         seg = recs[starts[-1]:] if starts else recs
         # One evaluation must enter the history once.  results.jsonl is append-only and
         # nothing guarantees an index appears in it once: two processes on the same run
@@ -11515,7 +11539,6 @@ class Runner:
         # lanes can hold another trial, whose later record is the run's, so those are counted
         # apart before the rule changes (a note from the GitHub agent, 2026-12-11).  Since
         # that date a resume sets aside the records past its checkpoint (_set_aside_records).
-        from .reproduce import same_trial
         seen, uniq, ndup = set(), [], 0
         first, ndiff = {}, 0
         for r in seg:

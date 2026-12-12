@@ -90,6 +90,14 @@ def test_each_annulus_says_how_busy_the_main_process_was(tmp_path, monkeypatch):
         assert sum(m["rest_s"].values()) <= m["step_s"]["rest"] + 1e-3
         assert m["checkpoint"]["writes"] >= 0
         assert m["thread_score_s"] > 0.0
+        # the proposing split: the model's share, and the main thread's own time computing (a user's note of
+        # 2026-12-12)
+        assert set(m["propose_s"]) == {"model", "cpu"} and 0.0 <= m["propose_s"]["model"] <= m["step_s"]["propose"]
+        assert 0.0 <= m["propose_s"]["cpu"] <= m["step_s"]["propose"] + 1e-3
+    proposing = [s for s in logs if "s proposing a trial," in s]
+    assert len(proposing) == 2 and all(re.search(r"annulus \d: of its [\d.]+ s proposing a trial, [\d.]+ s went to "
+                                                 r"the model's proposals, and the main thread ran [\d.]+ s of it, "
+                                                 r"waiting the rest", s) for s in proposing), proposing
     split = [s for s in logs if "went to the checkpoint" in s]
     assert len(split) == 2 and all(re.search(r"of that, [\d.]+ s went to the checkpoint \(\d+ writes?.*\), [\d.]+ s to "
                                              r"the display, [\d.]+ s to the running stitch, [\d.]+ s to a new best's "

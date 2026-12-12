@@ -324,6 +324,21 @@ scoring the trial's draws` (`thread_score_s` under `main`), after a user's note 
 2026-12-08 the third line ends with the running stitches, as `..., the running stitch made 14 times
 and left as it was 986 times, the best unchanged` (`stitch` under `main`).
 
+Since 2026-12-12 a fourth line splits the proposing step: the model's proposals, and the main
+thread's own time computing (`time.thread_time`), which falls short of the step's when the
+reduction threads scoring the draws hold the interpreter or every core is busy.  `annulus_done.json`
+keeps both (`propose_s` under `main`).  From the small synthetic search above:
+
+```
+  annulus 1: of its 0.001 s proposing a trial, 0.000 s went to the model's proposals, and the main thread ran 0.001 s of it, waiting the rest for the interpreter its reduction threads held or for a core
+```
+
+On NOMIC's Procyon_4 runs the step took 0.21 to 0.30 s a trial in the annuli whose trials took
+about a second (a user's note of 2026-12-12), while a TPE proposal from 10,000 trials of a
+20-dimension space takes about 0.03 s.  Beside 4 and 16 threads doing small numpy steps, one took
+0.16 and 0.46 s with the main thread computing for 0.06 and 0.07 s of it, so the time may go to
+waiting for the scoring threads.  The fourth line tells which.
+
 Three steps of the main thread were cut on 2026-12-08, after a user's note on NOMIC's Procyon 8,
 whose 660 px frames held the main process 0.26 to 0.88 s a trial and capped its quick annuli at about
 13,000 trials an hour:
@@ -1475,8 +1490,10 @@ repeat that makes the file longer than the checkpoint's count.  Lines after it t
 of the checkpoint's annulus or a later one stay where they are, and so does everything when the
 file does not hold that evaluation.  In a file from before then, the readers keep the first
 record of a repeated index, and count the repeats that hold another trial than that record, by
-its point, last draw and contrast.  `python scripts/dedup_results.py RUN_DIR` reports them
-without changing anything, and `--in-place` drops the repeats once the run has finished.
+its point, last draw and contrast.  An index 0 logged twice, the same trial, by a run stopped
+between its first record and the checkpoint after it, is one of those repeats, not a
+re-calibration's restart.  `python scripts/dedup_results.py RUN_DIR` reports them without changing
+anything, and `--in-place` drops the repeats once the run has finished.
 
 ## Reproducing a run from its records (`klip-tpe reproduce`)
 

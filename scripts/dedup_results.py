@@ -50,20 +50,30 @@ from typing import Dict, List, Tuple
 LIVE_S = 300.0          # a heartbeat younger than this means someone is still writing
 
 
+# The two rules below are klip_tpe.reproduce.same_trial and starts_history, copied so the script runs without
+# the package.  tests/test_results_dedup.py checks that the copies and the package's agree.
+def same_trial(a: dict, b: dict) -> bool:
+    """Whether two records of one index hold the same trial: their point, last draw and contrast agree."""
+    return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
+
+
+def starts_segment(prev, r: dict) -> bool:
+    """Whether a record starts a segment: an index 0, but for a resume's repeat of the index-0 record just
+    before it, the same trial logged again after a stop between a first record and its checkpoint."""
+    if r.get("index") != 0:
+        return False
+    return prev is None or prev.get("index") != 0 or not same_trial(prev, r)
+
+
 def segments(recs: List[dict]) -> List[Tuple[int, int]]:
     """``(start, stop)`` of each calibration segment, per annulus, in file order."""
     out, start = [], 0
     for i, r in enumerate(recs):
-        if r.get("index") == 0 and i > start:
+        if i > start and starts_segment(recs[i - 1], r):
             out.append((start, i))
             start = i
     out.append((start, len(recs)))
     return out
-
-
-def same_trial(a: dict, b: dict) -> bool:
-    """Whether two records of one index hold the same trial: their point, last draw and contrast agree."""
-    return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
 
 
 def dedup(lines: List[str]) -> Tuple[List[str], Dict[str, int]]:

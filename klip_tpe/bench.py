@@ -120,8 +120,9 @@ def _fmt(v: Optional[float]) -> str:
 def read_records(run_dir: str, annulus: Optional[int] = None, last_segment: bool = True) -> List[Dict[str, Any]]:
     """Return the records of a run's ``results.jsonl``, each evaluation once.
 
-    A re-calibration restart sets ``index`` back to 0, which begins a segment.  Repeated evaluations are
-    dropped within each segment, the first of each kept.
+    A re-calibration restart sets ``index`` back to 0, which begins a segment, but a resume's repeat of the
+    record before it does not (:func:`klip_tpe.reproduce.starts_history`).  Repeated evaluations are dropped
+    within each segment, the first of each kept.
 
     Parameters
     ----------
@@ -160,7 +161,10 @@ def read_records(run_dir: str, annulus: Optional[int] = None, last_segment: bool
                     continue
     if annulus is not None:
         recs = [r for r in recs if int(r.get("annulus", 0)) == int(annulus)]
-    starts = [i for i, r in enumerate(recs) if int(r.get("index", 0)) == 0]
+    # a segment starts at each index 0, but for a resume's repeat of the record before it (starts_history)
+    from .reproduce import starts_history
+    starts = [i for i, r in enumerate(recs)
+              if int(r.get("index", 0)) == 0 and starts_history(recs[i - 1] if i else None, r)]
     if last_segment and recs and starts:
         recs = recs[starts[-1]:]
         starts = [0]

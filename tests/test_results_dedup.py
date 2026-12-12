@@ -160,3 +160,60 @@ def test_a_repeat_holding_another_trial_is_counted_apart(tmp_path, capsys):
     assert f.logged == ["  results.jsonl: annulus 1 had 2 duplicated evaluation(s), the first of each kept (4 unique), "
                         "1 of them another trial than the first record of its index, as a resume under --batch auto "
                         "or the cards' lanes could log.  scripts/dedup_results.py rewrites the file itself."], f.logged
+
+
+def test_a_resumes_repeat_of_index_0_is_a_repeat_not_a_segment(tmp_path):
+    """A run stopped between its first record and the checkpoint after it, then resumed, logged its index 0 twice,
+    the same trial.  That pair is a repeat within one history, not a re-calibration's restart, for the script, the
+    loader, ``bench.read_records`` and the reproducer alike, while a restart at another contrast still starts a
+    segment (a note from the GitHub agent, 2026-12-12)."""
+    from klip_tpe import bench
+    from klip_tpe.reproduce import _segments, count_repeats
+    from klip_tpe.runner import Runner
+
+    lines = [_rec(0, 0, 5.0), _rec(0, 0, 5.0, wall=99.0)] + [_rec(0, i, 10.0 + i) for i in (1, 2)]
+    out, st = dd.dedup(lines)
+    assert dd.segments([json.loads(ln) for ln in lines]) == [(0, 4)]
+    assert st["dropped"] == 1 and st["differ"] == 0 and [json.loads(ln)["wall_s"] for ln in out] == [10.0] * 3, st
+    recs = [json.loads(ln) for ln in lines]
+    assert count_repeats(recs) == (1, 0) and [[r["index"] for r in h] for h in _segments(recs)] == [[0, 1, 2]]
+    (tmp_path / "results.jsonl").write_text("\n".join(lines) + "\n")
+    assert [r["index"] for r in bench.read_records(str(tmp_path), last_segment=False)] == [0, 1, 2]
+
+    class _Fake:
+        space = type("S", (), {"ndim": 2})()
+        cfg = type("C", (), {"contrast0": 1e-4})()
+
+        def __init__(self, d):
+            self.run_dir, self.logged = d, []
+
+        def log(self, m):
+            self.logged.append(m)
+    f = _Fake(str(tmp_path))
+    h, _ = Runner._load_history_jsonl(f, 0)
+    assert len(h) == 3 and f.logged and "had 1 duplicated evaluation(s), the first of each kept (3 unique)" \
+        in f.logged[0], f.logged
+    # a restart at another contrast, its seed the same point, still starts a segment
+    lines = [_rec(0, 0, 5.0), _rec(0, 0, 4.0, contrast=2e-4)] + [_rec(0, i, 10.0 + i, contrast=2e-4) for i in (1, 2)]
+    assert dd.segments([json.loads(ln) for ln in lines]) == [(0, 1), (1, 4)]
+    assert dd.dedup(lines)[1]["dropped"] == 0
+    assert [[r["index"] for r in h] for h in _segments([json.loads(ln) for ln in lines])] == [[0], [0, 1, 2]]
+
+
+def test_the_scripts_rules_are_the_packages():
+    """``scripts/dedup_results.py`` keeps its own copies of ``klip_tpe.reproduce.same_trial`` and ``starts_history``,
+    so it runs without the package.  The copies must give the package's answers (a note from the GitHub agent,
+    2026-12-12)."""
+    from klip_tpe.reproduce import same_trial, starts_history
+
+    base = {"annulus": 0, "index": 0, "x": [1.0, 2.0], "sources": [[0.5, 30.0, 1e-3]], "contrast": 1e-3,
+            "score": 5.0, "wall_s": 1.0}
+    others = [dict(base), dict(base, score=6.0, wall_s=9.0), dict(base, x=[1.0, 2.5]),
+              dict(base, sources=[[0.5, 31.0, 1e-3]]), dict(base, contrast=2e-3), dict(base, index=1),
+              dict(base, index=3, x=[0.0, 0.0])]
+    for a in [base] + others:
+        assert dd.starts_segment(None, a) == starts_history(None, a)
+        for b in others:
+            assert dd.same_trial(a, b) == same_trial(a, b), (a, b)
+            assert dd.starts_segment(a, b) == starts_history(a, b), (a, b)
+
