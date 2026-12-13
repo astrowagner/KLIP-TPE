@@ -337,7 +337,29 @@ On NOMIC's Procyon_4 runs the step took 0.21 to 0.30 s a trial in the annuli who
 about a second (a user's note of 2026-12-12), while a TPE proposal from 10,000 trials of a
 20-dimension space takes about 0.03 s.  Beside 4 and 16 threads doing small numpy steps, one took
 0.16 and 0.46 s with the main thread computing for 0.06 and 0.07 s of it, so the time may go to
-waiting for the scoring threads.  The fourth line tells which.
+waiting for the scoring threads.  The fourth line tells which.  In those runs' three annuli with
+the slow step, 14 to 24 threads were scoring at once on average, and 8 or fewer in the others.
+
+A fifth line gives the cores the main process computed on over the search, all its threads
+together (`time.process_time`), and the reduction threads' own time computing while they scored
+the draws.  `--score-threads N` caps the threads that score at once (`RunConfig.score_threads`, 0
+for no cap, the default).  A cap changes no score, only which thread waits, and the fifth line then
+gives the draws' wait for a slot, summed over a trial's draws as their scoring is.  `klip-tpe
+resume --score-threads` changes the cap, and the checkpoint keeps it.  `annulus_done.json` keeps
+the numbers (`process_cores`, `thread_score_cpu_s`, `thread_score_wait_s` and `score_threads` under
+`main`).  From a small synthetic search in the sandbox, 8 trials in flight, without a cap and with 2
+slots.  Its reductions run on 4 threads of the main process, so its cores count them too:
+
+```
+  annulus 1: over the search the main process computed on 1.27 cores on average, and its reduction threads computed 0.034 s of their 0.327 s a trial scoring the draws, with no cap on how many score at once
+  annulus 1: over the search the main process computed on 1.28 cores on average, and its reduction threads computed 0.031 s of their 0.092 s a trial scoring the draws, after waiting 0.516 s a trial for one of the 2 scoring slots
+```
+
+Threads that compute for a small part of their scoring time wait for the interpreter or a core, as
+the main thread does in the fourth line.  The interpreter runs one thread's Python at a time, so a
+main process near one core whose threads wait is likely held by it, and a cap then only moves the
+wait from the main thread to the scoring threads.  Well below one core, a cap of a few slots should
+let the main thread propose sooner.
 
 Three steps of the main thread were cut on 2026-12-08, after a user's note on NOMIC's Procyon 8,
 whose 660 px frames held the main process 0.26 to 0.88 s a trial and capped its quick annuli at about

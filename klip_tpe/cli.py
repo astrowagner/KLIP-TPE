@@ -1162,6 +1162,33 @@ def _batch_value(v):
     return b
 
 
+def _score_threads_value(v):
+    """Parse ``--score-threads`` as a whole number from 0.
+
+    Parameters
+    ----------
+    v : str or int
+        The option's value.
+
+    Returns
+    -------
+    n : int
+        The most reduction threads scoring draws at once, 0 for no cap.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If the value is not a whole number from 0.
+    """
+    try:
+        n = int(str(v).strip())
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"{v!r}: a whole number from 0, 0 for no cap")
+    return n
+
+
 def _batch_config(v) -> Dict[str, Any]:
     """Return the run configuration's trials in flight for ``--batch``.
 
@@ -2277,6 +2304,12 @@ def _protocol_args(p):
                    help="with --batch: send the next proposal as soon as the oldest trial is in "
                         "(pipeline, the default), or propose whole batches from one posterior and wait "
                         "for all of a batch (sync)")
+    p.add_argument("--score-threads", type=_score_threads_value, default=None, metavar="N",
+                   help="with trials in flight on parallel workers, the most reduction threads that score their "
+                        "draws at once (default 0, no cap). Where the trials are cheap, many threads scoring at "
+                        "once keep the main thread waiting for the interpreter before it can propose the next "
+                        "trial. A cap changes no score, and the log's main-process lines show the threads' wait "
+                        "for a slot. klip-tpe resume --score-threads changes it")
     p.add_argument("--edge-padding", choices=("between", "all"), default=None,
                    help="pad annulus edges only where two annuli meet (between, the default) or on every edge "
                         "including the innermost and outermost (all, as the IDL does)")
@@ -2564,6 +2597,7 @@ def _protocol_config(a) -> dict:
                 liveness_check=getattr(a, "liveness_check", "warn"),
                 **_batch_config(getattr(a, "batch", None)),
                 **({"batch_mode": a.batch_mode} if getattr(a, "batch_mode", None) else {}),
+                **({"score_threads": int(a.score_threads)} if getattr(a, "score_threads", None) else {}),
                 **({"tpe_density": a.tpe_density} if getattr(a, "tpe_density", None) else {}),
                 **({"edge_padding": a.edge_padding} if getattr(a, "edge_padding", None) else {}),
                 **({"n_sources": ns} if ns is not None else {}),
@@ -3105,8 +3139,10 @@ def cmd_resume(a):
     """Run ``klip-tpe resume``, which restarts a run from its checkpoint.
 
     A failure to read the run record does not stop the resume, but a run still running does.  ``--batch``
-    changes the trials in flight from here on (:meth:`klip_tpe.runner.Runner.set_batch`), and ``--fm-preview``
-    or ``--no-fm-preview`` the KLIP-FM preview at each new best (:meth:`klip_tpe.runner.Runner.set_fm_preview`).
+    changes the trials in flight from here on (:meth:`klip_tpe.runner.Runner.set_batch`), ``--fm-preview``
+    or ``--no-fm-preview`` the KLIP-FM preview at each new best (:meth:`klip_tpe.runner.Runner.set_fm_preview`),
+    and ``--score-threads`` the most reduction threads scoring draws at once
+    (:meth:`klip_tpe.runner.Runner.set_score_threads`).
 
     Parameters
     ----------
@@ -3134,6 +3170,8 @@ def cmd_resume(a):
         r.set_batch(a.batch)
     if getattr(a, "fm_preview", None) is not None:
         r.set_fm_preview(a.fm_preview)
+    if getattr(a, "score_threads", None) is not None:
+        r.set_score_threads(a.score_threads)
     r.callbacks = _callbacks(a)
     r.run()
 
@@ -4179,6 +4217,9 @@ def _build_parser():
                         "goes to the log, and the checkpoint keeps it")
     p.add_argument("--no-fm-preview", dest="fm_preview", action="store_const", const=False,
                    help="turn it off from here on")
+    p.add_argument("--score-threads", type=_score_threads_value, default=None, metavar="N",
+                   help="change the most reduction threads that score draws at once from here on, 0 for no cap. "
+                        "Default: the run's own. A change goes to the log, and the checkpoint keeps it")
     p.add_argument("--display", dest="display", action="store_true", default=True)
     p.add_argument("--no-display", dest="display", action="store_false")
     p.add_argument("--display-every", type=int, default=1)

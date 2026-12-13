@@ -608,6 +608,9 @@ class RunConfig:
     partition_weighting: Optional[str] = None
     partition_combine: str = "coverage"   # "coverage" | "inverse_variance" | "scalar" (one weight per partition)
     fm_curve: bool = True
+    #: the most reduction threads that score draws at once on a pipelined search, 0 for no cap
+    #: (Runner._score_slots, a user's note of 2026-12-12)
+    score_threads: int = 0
     fm_preview: bool = True              # live KLIP-FM preview at each new best (IDL: 'after 1st best'), in the
     #                                      background during a search on worker processes (Runner._fm_preview_want)
     fm_one_at_a_time: bool = False       # the cross-check's test sources each on its own FM pass
@@ -1093,6 +1096,9 @@ def _key_value(v: Any) -> Any:
         return _key_value(v.as_tuple())
     return str(v)
 
+
+#: guards the making of a runner's scoring slots (:meth:`Runner._score_slots`)
+_SCORE_SLOTS_LOCK = threading.Lock()
 
 #: the counts of the KLIP-FM previews an annulus makes in the background (:meth:`Runner._fm_preview_note`)
 FM_PREVIEW_STATS = {"asked": 0, "made": 0, "shown": 0, "failed": 0, "lag_sum": 0.0, "lag_max": 0.0,
@@ -2522,7 +2528,11 @@ class Runner:
         own time computing, ``time.thread_time``, which falls short of the step's when the reduction threads that
         score the draws hold the interpreter or every core is busy.  A user's note of 2026-12-12 found 0.21 to
         0.30 s a trial proposing where the trials were cheap, while a TPE proposal from 10,000 trials of a
-        20-dimension space takes about 0.03 s.
+        20-dimension space takes about 0.03 s.  A fifth gives the cores the main process computed on, all its
+        threads together (``time.process_time``), with the reduction threads' own time computing while they
+        scored the draws, and under ``RunConfig.score_threads`` their wait for a scoring slot
+        (:meth:`_score_slots`).  The interpreter runs one thread's Python at a time, so a process near one core
+        whose threads wait is likely held by it.
         The numbers go into :attr:`_main_annuli`, from which the annulus' ``annulus_done.json`` and the run's
         summary take them (NEAR2 note, 2026-11-16).  A search without trials in flight gets no line.
 
@@ -2574,6 +2584,13 @@ class Runner:
             self.log(f"  annulus {ia+1}: of its {steps['propose']:.3f} s proposing a trial, {model:.3f} s went to the "
                      f"model's proposals, and the main thread ran {cpu:.3f} s of it, waiting the rest for the "
                      f"interpreter its reduction threads held or for a core")
+        t_cpu, t_wait = float(acc.get("thread_score_cpu", 0.0)) / n, float(acc.get("thread_score_wait", 0.0)) / n
+        cap = int(getattr(self.cfg, "score_threads", 0) or 0)
+        cores = max(time.process_time() - float(acc.get("cpu0", time.process_time())), 0.0) / span
+        self.log(f"  annulus {ia+1}: over the search{since} the main process computed on {cores:.2f} cores on average"
+                 + (f", and its reduction threads computed {t_cpu:.3f} s of their {threads:.3f} s a trial scoring the "
+                    f"draws" + (f", after waiting {t_wait:.3f} s a trial for one of the {cap} scoring slots" if cap
+                                else ", with no cap on how many score at once") if threads else ""))
         self._main_annuli[ia] = {"annulus": ia + 1, "trials": n, "search_s": round(span, 1),
                                  "busy_fraction": round(busy, 4),
                                  "trial_wait_s": round(float(acc["trial_wait"]) / n, 4),
@@ -2582,6 +2599,8 @@ class Runner:
                                  "rest_s": {k: round(v, 5) for k, v in rest.items()}, "checkpoint": ck,
                                  "stitch": {"made": made, "kept": kept},
                                  "propose_s": {"model": round(model, 5), "cpu": round(cpu, 5)},
+                                 "thread_score_cpu_s": round(t_cpu, 5), "thread_score_wait_s": round(t_wait, 5),
+                                 "score_threads": cap, "process_cores": round(cores, 3),
                                  "since_resume": bool(acc.get("resumed"))}
 
     def _main_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
@@ -2642,8 +2661,8 @@ class Runner:
         self._card_since = 0
         self._card_trials = []
         self._batch_win, self._batch_since = None, 0
-        self._main_acc = {"t0": time.time(), "resumed": bool(resumed), "n": 0, "wait": 0.0, "trial_wait": 0.0,
-                          "score": 0.0, "record": 0.0, "propose": 0.0, "rest": 0.0,
+        self._main_acc = {"t0": time.time(), "cpu0": time.process_time(), "resumed": bool(resumed), "n": 0,
+                          "wait": 0.0, "trial_wait": 0.0, "score": 0.0, "record": 0.0, "propose": 0.0, "rest": 0.0,
                           "ckpt0": dict(getattr(self, "_ckpt_stats", None) or {})}
         cpu = getattr(self, "_cpu_counts", None)          # a stand-in runner may lack it
         self._cpu_mark = cpu() if callable(cpu) else None
@@ -3337,6 +3356,27 @@ class Runner:
             return
         self.cfg.fm_preview = on
         self.log(f"  KLIP-FM preview at each new best: {word[on]} from now on (it was {word[was]})")
+
+    def set_score_threads(self, n: int) -> None:
+        """Cap the reduction threads that score draws at once from here on, as ``klip-tpe resume`` does.
+
+        Parameters
+        ----------
+        n : int
+            The cap, 0 for none (``RunConfig.score_threads``).
+
+        Returns
+        -------
+        cfg : RunConfig
+            Its ``score_threads`` set, which the checkpoint keeps.
+        """
+        was, n = int(getattr(self.cfg, "score_threads", 0) or 0), max(int(n), 0)
+        word = (lambda v: f"at most {v} at once" if v else "no cap")
+        if n == was:
+            self.log(f"  reduction threads scoring draws: {word(n)}, as the run has been using")
+            return
+        self.cfg.score_threads = n
+        self.log(f"  reduction threads scoring draws: {word(n)} from now on (it was {word(was)})")
 
     def _card_per_annulus(self, results: Sequence[AnnulusResult]) -> List[Dict[str, Any]]:
         """Return each finished annulus' card numbers, for the run's summary.
@@ -5283,8 +5323,10 @@ class Runner:
         are back, so the main thread finds the trial scored when its turn comes.  The scores
         are the ones :meth:`_trial_finish` makes: the same objective on the same images, at
         the same positions, on another thread.  Scoring is mostly convolution and array work,
-        which leave the interpreter free for the main thread meanwhile.  A draw whose clean
-        reduction failed comes back unscored, for :meth:`_trial_finish`'s per-draw path."""
+        which leave the interpreter free for the main thread for much of it.  Where many
+        threads score at once the main thread still waits its turn, and ``RunConfig.score_threads``
+        caps them (:meth:`_score_slots`).  A draw whose clean reduction failed comes back
+        unscored, for :meth:`_trial_finish`'s per-draw path."""
         if not self._score_early():
             return list(calls)
         calls = list(calls)
@@ -5316,34 +5358,76 @@ class Runner:
                     if not box["done"].wait(timeout=600.0) or isinstance(box["res"], BaseException):
                         return res
                     clean = box["res"]
-                t_s = time.perf_counter()
+                sem, t_w = self._score_slots(), time.perf_counter()
+                if sem is not None:
+                    sem.acquire()                  # one of the score_threads slots
                 try:
-                    sr = self._score_images(res, clean, srcs)
-                except Exception as exc:          # noqa: BLE001 - _trial_finish fails the draw with it
-                    sr = exc
-                self._thread_scored(time.perf_counter() - t_s)
+                    t_s, c_s = time.perf_counter(), time.thread_time()
+                    try:
+                        sr = self._score_images(res, clean, srcs)
+                    except Exception as exc:      # noqa: BLE001 - _trial_finish fails the draw with it
+                        sr = exc
+                    self._thread_scored(time.perf_counter() - t_s, time.thread_time() - c_s, t_s - t_w)
+                finally:
+                    if sem is not None:
+                        sem.release()
                 return _Scored(res, sr)
             out.append(draw_call)
         return out
 
-    def _thread_scored(self, seconds: float) -> None:
+    def _thread_scored(self, seconds: float, cpu: float = 0.0, wait: float = 0.0) -> None:
         """Add a draw's scoring in a reduction thread to the annulus' main-process numbers (:meth:`_main_note`).
 
         Parameters
         ----------
         seconds : float
             The scoring's seconds.
+        cpu : float, default 0.0
+            The seconds the thread computed meanwhile (``time.thread_time``).
+        wait : float, default 0.0
+            The seconds it waited for a scoring slot first (:meth:`_score_slots`).
 
         Returns
         -------
         _main_acc : dict
-            Its ``thread_score`` grown by ``seconds``, during a pipelined search.
+            Its ``thread_score``, ``thread_score_cpu`` and ``thread_score_wait`` grown by them, during a pipelined
+            search.
         """
         acc = self._main_acc
         if not isinstance(acc, dict):
             return
         with self._main_acc_lock:
             acc["thread_score"] = float(acc.get("thread_score", 0.0)) + float(seconds)
+            acc["thread_score_cpu"] = float(acc.get("thread_score_cpu", 0.0)) + float(cpu)
+            acc["thread_score_wait"] = float(acc.get("thread_score_wait", 0.0)) + float(wait)
+
+    def _score_slots(self) -> Optional[threading.BoundedSemaphore]:
+        """Return the slots the reduction threads take to score a draw, None without a cap.
+
+        Where a search's trials are cheap, many reduction threads score their draws at once, and the main thread
+        waits its turn for the interpreter, which runs one thread at a time.  On NOMIC's Procyon_4 runs proposing
+        took 0.21 to 0.30 s a trial in the three annuli with 14 to 24 threads scoring at once, and 0.017 to 0.157 s
+        in the others, with 8 or fewer (a user's note of 2026-12-12).  ``RunConfig.score_threads`` caps them.  It
+        changes no score, only which thread waits.
+
+        Returns
+        -------
+        slots : threading.BoundedSemaphore or None
+            ``score_threads`` slots, made at the first call for that number, None for 0.
+        _score_sem : tuple
+            The number and its slots.
+        """
+        n = int(getattr(self.cfg, "score_threads", 0) or 0)
+        if n <= 0:
+            return None
+        sem = self.__dict__.get("_score_sem")
+        if sem is None or sem[0] != n:
+            with _SCORE_SLOTS_LOCK:
+                sem = self.__dict__.get("_score_sem")
+                if sem is None or sem[0] != n:
+                    sem = (n, threading.BoundedSemaphore(n))
+                    self._score_sem = sem
+        return sem[1]
 
     def _evaluate_draws_each(self, x: np.ndarray, phase: str, tag: str, n: int, on_draw=None
                              ) -> Tuple[EvalRecord, EvalImages, Optional[EvalImages]]:
@@ -6265,8 +6349,9 @@ class Runner:
         numbers : dict or None
             ``asked``, ``made``, ``shown``, ``failed`` and ``replaced``, those asked for and neither shown nor
             failed, ``lag_mean_s`` and ``lag_max_s`` from a new best to its preview, ``make_mean_s`` and
-            ``make_max_s`` from a preview's start to its end, and ``end_wait_s``.  None when the annulus asked
-            for none in the background.
+            ``make_max_s`` from a preview's start to its end, and ``end_wait_s``, the times to the millisecond, so
+            a fast preview does not read as 0 (a note from the GitHub agent, 2026-12-12).  None when the annulus
+            asked for none in the background.
         _fmp : dict
             Its ``stats`` started over.
         """
@@ -6279,11 +6364,11 @@ class Runner:
             return None
         out = {"asked": asked, "made": made, "shown": shown, "failed": failed,
                "replaced": max(asked - shown - failed, 0),
-               "lag_mean_s": round(s["lag_sum"] / shown, 1) if shown else None,
-               "lag_max_s": round(s["lag_max"], 1) if shown else None,
-               "make_mean_s": round(s["make_sum"] / made, 1) if made else None,
-               "make_max_s": round(s["make_max"], 1) if made else None,
-               "end_wait_s": round(s["end_wait"], 1)}
+               "lag_mean_s": round(s["lag_sum"] / shown, 3) if shown else None,
+               "lag_max_s": round(s["lag_max"], 3) if shown else None,
+               "make_mean_s": round(s["make_sum"] / made, 3) if made else None,
+               "make_max_s": round(s["make_max"], 3) if made else None,
+               "end_wait_s": round(s["end_wait"], 3)}
         line = (f"  annulus {ia + 1}: KLIP-FM previews in the background for {asked} new best{'s' * (asked != 1)}, "
                 f"{made} made and {shown} shown" + (f", {failed} failed" if failed else ""))
         if shown:

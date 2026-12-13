@@ -124,7 +124,11 @@ def test_the_search_goes_on_while_a_new_bests_preview_is_made(tmp_path, monkeypa
     # and the annulus' end says what the previews cost (a user's note of 2026-12-11)
     fp = done["fm_preview"]
     assert fp["made"] == len(search) and fp["asked"] >= fp["made"] >= fp["shown"] >= 1 and fp["failed"] == 0, fp
-    assert fp["asked"] == fp["shown"] + fp["replaced"] and fp["make_mean_s"] > 0 and fp["lag_max_s"] > 0, fp
+    assert fp["asked"] == fp["shown"] + fp["replaced"], fp
+    # the times, to the millisecond, as long as the stand-in's own: a preview gated on two trials can last under
+    # 0.05 s on a fast machine, which rounded to 0.1 s read as 0 (a note from the GitHub agent, 2026-12-12)
+    assert fp["make_max_s"] >= fp["make_mean_s"] >= 0 and fp["lag_max_s"] >= fp["lag_mean_s"] >= 0, fp
+    assert fp["make_max_s"] >= round(max(c[1] - c[0] for c in search), 3) and fp["end_wait_s"] >= 0, (fp, search)
     said = [ln for ln in logs if ln.startswith("  annulus 1: KLIP-FM previews in the background for ")]
     assert len(said) == 1 and f", {fp['made']} made and {fp['shown']} shown" in said[0], said
 

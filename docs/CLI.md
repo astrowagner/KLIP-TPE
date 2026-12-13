@@ -104,7 +104,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--pv-divmin PV_DIVMIN] [--candidates]
                         [--write-setup-files] [--no-setup-files]
                         [--legacy-stitch] [--batch BATCH]
-                        [--batch-mode {pipeline,sync}]
+                        [--batch-mode {pipeline,sync}] [--score-threads N]
                         [--edge-padding {between,all}]
                         [--stitch-blend {mosaic,own,weighted}]
                         [--stitch-injections {all,own}] [--overlap-pads |
@@ -650,6 +650,14 @@ options:
                         oldest trial is in (pipeline, the default), or propose
                         whole batches from one posterior and wait for all of a
                         batch (sync)
+  --score-threads N     with trials in flight on parallel workers, the most
+                        reduction threads that score their draws at once
+                        (default 0, no cap). Where the trials are cheap, many
+                        threads scoring at once keep the main thread waiting
+                        for the interpreter before it can propose the next
+                        trial. A cap changes no score, and the log's main-
+                        process lines show the threads' wait for a slot. klip-
+                        tpe resume --score-threads changes it
   --edge-padding {between,all}
                         pad annulus edges only where two annuli meet (between,
                         the default) or on every edge including the innermost
@@ -962,7 +970,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--pv-divmin PV_DIVMIN] [--candidates]
                      [--write-setup-files] [--no-setup-files]
                      [--legacy-stitch] [--batch BATCH]
-                     [--batch-mode {pipeline,sync}]
+                     [--batch-mode {pipeline,sync}] [--score-threads N]
                      [--edge-padding {between,all}]
                      [--stitch-blend {mosaic,own,weighted}]
                      [--stitch-injections {all,own}] [--overlap-pads |
@@ -1507,6 +1515,14 @@ options:
                         oldest trial is in (pipeline, the default), or propose
                         whole batches from one posterior and wait for all of a
                         batch (sync)
+  --score-threads N     with trials in flight on parallel workers, the most
+                        reduction threads that score their draws at once
+                        (default 0, no cap). Where the trials are cheap, many
+                        threads scoring at once keep the main thread waiting
+                        for the interpreter before it can propose the next
+                        trial. A cap changes no score, and the log's main-
+                        process lines show the threads' wait for a slot. klip-
+                        tpe resume --score-threads changes it
   --edge-padding {between,all}
                         pad annulus edges only where two annuli meet (between,
                         the default) or on every edge including the innermost
@@ -1780,8 +1796,9 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--inject-sources FILE] [--metric {mawet,fmmf}]
                        [--declip-isolated | --no-declip-isolated]
                        [--run-dir RUN_DIR] [--batch BATCH] [--fm-preview]
-                       [--no-fm-preview] [--display] [--no-display]
-                       [--display-every DISPLAY_EVERY] [--pdf-every PDF_EVERY]
+                       [--no-fm-preview] [--score-threads N] [--display]
+                       [--no-display] [--display-every DISPLAY_EVERY]
+                       [--pdf-every PDF_EVERY]
                        [--pdf-force-every PDF_FORCE_EVERY]
                        [--movie-every MOVIE_EVERY] [--show [SHOW]] [--aliens]
                        [--window-scale WINDOW_SCALE]
@@ -2022,6 +2039,10 @@ options:
                         own. A change goes to the log, and the checkpoint
                         keeps it
   --no-fm-preview       turn it off from here on
+  --score-threads N     change the most reduction threads that score draws at
+                        once from here on, 0 for no cap. Default: the run's
+                        own. A change goes to the log, and the checkpoint
+                        keeps it
   --display
   --no-display
   --display-every DISPLAY_EVERY

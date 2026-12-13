@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2026-12-12 (the proposing step measured, an index 0 logged twice)
+## Unreleased — 2026-12-12 (the proposing step measured, a cap on the threads scoring, an index 0 logged twice)
 
 - **A fourth main-process line splits the proposing step** (`Runner._main_note`): the model's proposals, and the
   main thread's own time computing (`time.thread_time`), in `annulus_done.json` as `propose_s`.  On NOMIC's Procyon_4
@@ -8,6 +8,18 @@
   a TPE proposal from 10,000 trials of a 20-dimension space takes about 0.03 s here.  Beside 4 and 16 threads doing
   small numpy steps one took 0.16 and 0.46 s, so the time may go to waiting for the reduction threads that score the
   draws.  The line will tell.
+- **A cap on the reduction threads that score draws at once, off unless asked** (`--score-threads N`,
+  `RunConfig.score_threads`, `Runner._score_slots`).  In the Procyon_4 runs' three annuli with the slow step, 14 to 24
+  threads were scoring at once on average, and 8 or fewer in the others, where the step took 0.017 to 0.157 s (a
+  user's note of 2026-12-12).  A cap changes no score, only which thread waits.  `klip-tpe resume --score-threads`
+  changes it, and the checkpoint keeps it.
+- **A fifth main-process line gives the cores the main process computed on, and the reduction threads' own time
+  computing while they scored the draws**, with under a cap their wait for a slot (`process_cores`,
+  `thread_score_cpu_s`, `thread_score_wait_s` and `score_threads` under `main` in `annulus_done.json`).  The
+  interpreter runs one thread's Python at a time, so near one core a cap only moves the wait.
+- The background previews' times in `annulus_done.json` (`fm_preview`) are kept to the millisecond, where they were
+  rounded to 0.1 s.  A preview made in under 0.05 s read as 0, which failed the gated test on CI's Python 3.12 (a
+  note from the GitHub agent, 2026-12-12).  The test now checks the times against the stand-in's own.
 - **An index 0 logged twice, the same trial, is a repeat, not a new history** (`reproduce.starts_history`).  A run
   stopped between its first record and the checkpoint after it, then resumed before 2026-12-11, logged its first
   trial twice.  The history's loader, `bench.read_records`, `klip-tpe reproduce` and `scripts/dedup_results.py` read
@@ -17,7 +29,8 @@
   package, and `tests/test_results_dedup.py` checks that they give the package's answers.
 - The background previews' line says the search's end "waited under a second" where it said "had none to wait for",
   which a short wait made wrong (a note from the GitHub agent, 2026-12-11).
-- Docs: RUNNING.md.  Tests: `tests/test_main_process.py`, `tests/test_results_dedup.py`, `tests/test_reproduce.py`.
+- Docs: RUNNING.md, CLI.md.  Tests: `tests/test_main_process.py`, `tests/test_score_early.py`,
+  `tests/test_fm_preview_background.py`, `tests/test_results_dedup.py`, `tests/test_reproduce.py`.
 
 ## Unreleased — 2026-12-11 (a new best's KLIP-FM preview in the background, the records a resume makes again)
 

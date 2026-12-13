@@ -94,6 +94,17 @@ def test_each_annulus_says_how_busy_the_main_process_was(tmp_path, monkeypatch):
         # 2026-12-12)
         assert set(m["propose_s"]) == {"model", "cpu"} and 0.0 <= m["propose_s"]["model"] <= m["step_s"]["propose"]
         assert 0.0 <= m["propose_s"]["cpu"] <= m["step_s"]["propose"] + 1e-3
+    # the cores the main process computed on, and the reduction threads' own compute while scoring, with no cap on
+    # how many score at once (a user's note of 2026-12-12)
+    scoring = [s for s in logs if "cores on average" in s]
+    assert len(scoring) == 2 and all(re.search(r"annulus \d: over the search the main process computed on [\d.]+ "
+                                               r"cores on average, and its reduction threads computed [\d.]+ s of "
+                                               r"their [\d.]+ s a trial scoring the draws, with no cap on how many "
+                                               r"score at once$", s) for s in scoring), scoring
+    for ia in (0, 1):
+        m = _numbers(r, ia)
+        assert m["score_threads"] == 0 and m["thread_score_wait_s"] < 0.01 and m["process_cores"] > 0.0
+        assert 0.0 <= m["thread_score_cpu_s"] <= m["thread_score_s"] + 1e-3
     proposing = [s for s in logs if "s proposing a trial," in s]
     assert len(proposing) == 2 and all(re.search(r"annulus \d: of its [\d.]+ s proposing a trial, [\d.]+ s went to "
                                                  r"the model's proposals, and the main thread ran [\d.]+ s of it, "
@@ -133,6 +144,54 @@ def test_who_sets_the_pace(tmp_path, monkeypatch, slow, busy_side):
     else:
         assert m["busy_fraction"] < 0.6, m
         assert m["trial_wait_s"] < 0.05, m
+
+
+def test_a_cap_on_the_threads_scoring_is_counted_and_set_on_resume(tmp_path, monkeypatch):
+    """Under ``RunConfig.score_threads`` the annulus' lines give the reduction threads' wait for a scoring slot,
+    and ``set_score_threads``, which ``klip-tpe resume --score-threads`` calls, changes the cap with a line in the
+    log and keeps it in the configuration the checkpoint saves (a user's note of 2026-12-12)."""
+    from klip_tpe.runner import RunConfig
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
+    logs = []
+    r = _runner(tmp_path, logs, n_iter=(9,), ann_edges=[8, 30], score_threads=1)
+    _slow(r, reduce_s=0.02)
+    r.run()
+    line = [s for s in logs if "its reduction threads computed" in s]
+    assert len(line) == 1 and re.search(r"scoring the draws, after waiting [\d.]+ s a trial for one of the 1 "
+                                        r"scoring slots$", line[0]), line
+    m = _numbers(r, 0)
+    assert m["score_threads"] == 1 and m["thread_score_wait_s"] >= 0.0
+    r.set_score_threads(4)
+    assert r.cfg.score_threads == 4 and logs[-1] == ("  reduction threads scoring draws: at most 4 at once from now "
+                                                     "on (it was at most 1 at once)")
+    r.set_score_threads(0)
+    assert logs[-1] == "  reduction threads scoring draws: no cap from now on (it was at most 4 at once)"
+    r.set_score_threads(0)
+    assert logs[-1] == "  reduction threads scoring draws: no cap, as the run has been using"
+    r.cfg.score_threads = 3
+    assert RunConfig.from_dict(r.cfg.to_dict()).score_threads == 3
+    old = r.cfg.to_dict()
+    old.pop("score_threads")
+    assert RunConfig.from_dict(old).score_threads == 0, "a run saved before the cap resumes without one"
+
+
+def test_the_cap_on_the_command_line(tmp_path):
+    """``--score-threads`` reaches ``RunConfig.score_threads`` from ``near`` and ``generic``, and ``klip-tpe resume
+    --score-threads`` changes a run's, which is otherwise kept.  A number below 0 is refused."""
+    from klip_tpe import cli
+    p = cli._build_parser()
+    near = ["near", "--root", "data"]
+    assert "score_threads" not in cli._protocol_config(p.parse_args(near))
+    assert "score_threads" not in cli._protocol_config(p.parse_args(near + ["--score-threads", "0"]))
+    assert cli._protocol_config(p.parse_args(near + ["--score-threads", "4"]))["score_threads"] == 4
+    gen = ["generic", "--cube", "c.fits", "--score-threads", "2"]
+    assert cli._protocol_config(p.parse_args(gen))["score_threads"] == 2
+    res = ["resume", "--root", str(tmp_path), "--run-dir", str(tmp_path)]
+    assert p.parse_args(res).score_threads is None, "a resume keeps the run's own"
+    assert p.parse_args(res + ["--score-threads", "0"]).score_threads == 0
+    for bad in ("-1", "two"):
+        with pytest.raises(SystemExit):
+            p.parse_args(near + ["--score-threads", bad])
 
 
 def test_one_trial_at_a_time_gets_no_line(tmp_path, monkeypatch):
