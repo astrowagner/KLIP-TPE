@@ -87,6 +87,9 @@ CURVE_SNRS = ("grid", "path_a", "off")
 #: Memory the reduced images kept for later readings may take, in bytes.
 IMAGE_BUDGET = 512 * 2 ** 20
 
+#: The stage's state after each of its steps, in its directory (:meth:`FinalGrid.report`).
+PROGRESS = "progress.json"
+
 
 @dataclass
 class FinalGridConfig:
@@ -890,6 +893,48 @@ def _brief(e: Entrant) -> Dict[str, Any]:
     return {"run": e.run, "kind": e.kind, "eval_index": e.eval_index}
 
 
+def _scored(e: Entrant) -> Dict[str, Any]:
+    """Return a finalist's run, kind and evaluation with its scores.
+
+    Parameters
+    ----------
+    e : Entrant
+        The finalist.
+
+    Returns
+    -------
+    brief : dict
+        ``run``, ``kind``, ``eval_index`` (counted from 0), ``search_score`` and ``validated_score``.
+    """
+    return dict(_brief(e), search_score=e.search_score, validated_score=e.validated_score)
+
+
+def _js(v: Any) -> Any:
+    """Return a value with every NaN and infinity made None and every NumPy number a Python one, for JSON.
+
+    Parameters
+    ----------
+    v : object
+        A dict, list, tuple, number or other value.
+
+    Returns
+    -------
+    value : object
+        The same structure, its dicts and lists copied, ready for :func:`json.dumps`.
+    """
+    if isinstance(v, dict):
+        return {str(k): _js(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_js(x) for x in v]
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        return float(v) if np.isfinite(v) else None
+    return v
+
+
 def _who(e: Entrant) -> str:
     """Name a finalist for the log, its run, kind and evaluation counted from 1.
 
@@ -934,6 +979,9 @@ class FinalGrid:
         Whether the injected reductions may go to the card workers.
     stage : callable, default a no-op
         Function that takes a short status line, for the run's heartbeat.
+    progress : callable, default a no-op
+        Function that takes the stage's state after each of its steps (:meth:`snapshot`), for the live
+        display.
 
     Attributes
     ----------
@@ -951,17 +999,29 @@ class FinalGrid:
         Each annulus' current winner, by configuration key.
     n_reductions : int
         Number of reductions made.
+    progress_path : str or None
+        Where :meth:`report` writes the stage's state, ``progress.json`` beside ``state_dir``, None for none.
     """
 
     def __init__(self, runner, scorer: StitchScorer, config: FinalGridConfig, finalists: Dict[int, List[Entrant]],
                  start: Dict[int, Entrant], state_dir: Optional[str], weights: Optional[Sequence[float]] = None,
                  log: Callable[[str], None] = print, window: Optional[int] = None, card: bool = False,
-                 stage: Callable[[str], None] = lambda s: None):
+                 stage: Callable[[str], None] = lambda s: None,
+                 progress: Callable[[Dict[str, Any]], None] = lambda st: None):
         self.r = runner
         self.sc = scorer
         self.fc = config
         self.log = log
         self.stage = stage
+        self.progress = progress
+        self.progress_path = (os.path.join(os.path.dirname(os.path.abspath(state_dir)), PROGRESS)
+                              if state_dir else None)
+        self.t0 = time.time()
+        self._step, self._label = "start", "the starting winners' clean images"
+        self._curve_pos: Optional[List[Any]] = None
+        self._curve_wave = 0
+        self._curve_out: Optional[Dict[str, Any]] = None
+        self._progress_warned = False
         self.card = bool(card)
         self.window = int(window) if window else None
         self.px = float(runner.pxscale)
@@ -1130,6 +1190,118 @@ class FinalGrid:
         self.readings.close()
         if self.state_dir and self.sc.mosaic_on:
             self.r.keep_mosaic(None)
+
+    # ---------------------------------------------------------------- progress
+    def snapshot(self) -> Dict[str, Any]:
+        """Return the stage's state so far, for the live display and ``progress.json``.
+
+        Returns
+        -------
+        state : dict
+            ``version`` (1), ``run`` (the run's name), ``step`` ("start", "calibration", "election",
+            "held_out", "curve" or "done"), ``label`` (the last step done, in words), ``started`` and ``t``
+            (times), ``reductions`` made so far, ``plan`` (:meth:`plan`'s totals), ``pxscale``, ``fwhm``,
+            the settings ``sweeps_max``, ``z``, ``target`` and ``cover_fwhm``, ``annuli``, ``sweeps`` (each
+            sweep's rows, :meth:`_elect_annulus`) and ``curve`` (:meth:`_curve_state`, None before the curve).
+            Each annulus of ``annuli``, in the stitch's order, has its ``annulus`` (from 1), ``tile_as``,
+            ``finalists`` (their number), ``start`` and ``winner`` (run, kind, eval_index, search_score and
+            validated_score), ``changed``, ``contrast`` and ``converged`` (the tile's calibration),
+            ``calibration`` (its steps), ``last_change`` and ``held_out``.  A NaN is None.
+        """
+        ann = []
+        for a in self.order:
+            w, s0 = self.entrant[(a, self.assign[a])], self.entrant[(a, self.start[a])]
+            cal = self.calibration.get(a) or {}
+            t = self.sc.tile(a)
+            ann.append({"annulus": a + 1, "tile_as": [float(t[0]) * self.px, float(t[1]) * self.px],
+                        "finalists": len(self.finalists.get(a, [])), "start": _scored(s0), "winner": _scored(w),
+                        "changed": self.assign[a] != self.start[a], "contrast": cal.get("contrast"),
+                        "converged": cal.get("converged"), "calibration": list(cal.get("history") or []),
+                        "last_change": self.last_change.get(a), "held_out": self.held.get(a)})
+        pl = getattr(self, "_plan", None) or {}
+        st = {"version": 1, "run": os.path.basename(os.path.abspath(self.r.run_dir)), "step": self._step,
+              "label": self._label, "started": self.t0, "t": time.time(), "reductions": int(self.n_reductions),
+              "plan": {k: v for k, v in pl.items() if k != "annuli"}, "pxscale": self.px, "fwhm": self.fwhm,
+              "sweeps_max": int(self.fc.sweeps), "z": float(self.fc.z),
+              "target": [float(v) for v in self.fc.target], "cover_fwhm": float(self.fc.cover_fwhm),
+              "annuli": ann, "sweeps": self.sweeps, "curve": self._curve_state()}
+        return _js(st)
+
+    def _curve_state(self) -> Optional[Dict[str, Any]]:
+        """Return the curve so far, its points and the median of each separation's settled points.
+
+        Returns
+        -------
+        curve : dict or None
+            ``wave`` (the waves begun), ``target_snr``, ``points`` (per point tested its ``r_as``,
+            ``annulus`` from 1, ``status``, ``c``, the contrast it settled at or else the last one tried, and
+            ``snr``, the last S/N read), ``seps`` (per separation its ``r_as``, ``annulus``, ``median`` of the
+            settled points, ``n`` settled, ``n_pos`` tested and ``n_blocked``) and, once the curve is read,
+            ``final`` (its ``r_as``, ``curve``, ``p16``, ``p84``, ``curve_settled``, ``n``, ``n_pos``,
+            ``n_blocked`` and ``annulus``, :meth:`curve`).  None before the curve begins.
+        """
+        from .contrast_grid import STATUS_DONE
+        pos, cv = self._curve_pos, self._curve_out
+        if pos is None and cv is None:
+            return None
+        out: Dict[str, Any] = {"wave": int(self._curve_wave),
+                               "target_snr": float(self.r.cfg.contrast_grid.target_snr)}
+        if pos is not None:
+            byidx = {p.index: p for p in self.points["curve"]}
+            pts = [gp for gp in pos if gp.status != "excluded"]
+            last = [gp.trials[-1] if gp.trials else (None, None) for gp in pts]
+            out["points"] = {
+                "r_as": [float(gp.r_px) * self.px for gp in pts],
+                "annulus": [int(byidx[gp.index].annulus) + 1 for gp in pts],
+                "status": [str(gp.status) for gp in pts],
+                "c": [gp.contrast if gp.status in STATUS_DONE else (lt[0] if lt[0] is not None else gp.next_c)
+                      for gp, lt in zip(pts, last)],
+                "snr": [lt[1] for lt in last]}
+            seps = []
+            for j in sorted({gp.sep_index for gp in pts}):
+                here = [gp for gp in pts if gp.sep_index == j]
+                v = [float(gp.contrast) for gp in here if gp.status in STATUS_DONE and gp.contrast is not None]
+                seps.append({"r_as": float(here[0].r_px) * self.px, "annulus": int(byidx[here[0].index].annulus) + 1,
+                             "median": float(np.median(v)) if v else None, "n": len(v), "n_pos": len(here),
+                             "n_blocked": sum(gp.status == "blocked" for gp in here)})
+            out["seps"] = seps
+        if cv is not None:
+            out["final"] = {k: cv.get(k) for k in ("r_as", "curve", "p16", "p84", "curve_settled", "n", "n_pos",
+                                                    "n_blocked", "annulus")}
+        return out
+
+    def report(self, step: str, label: str) -> None:
+        """Record a step of the stage, in ``progress.json`` and through ``progress``.
+
+        Neither can stop the stage: a failure is logged once, and the stage goes on.
+
+        Parameters
+        ----------
+        step : str
+            The part of the stage, "start", "calibration", "election", "held_out", "curve" or "done".
+        label : str
+            The step just done, in words.
+
+        Returns
+        -------
+        _step, _label : str
+            The step and its label, for the state.
+        progress.json : file
+            The state (:meth:`snapshot`), replaced whole, where ``progress_path`` names it.
+        _progress_warned : bool
+            True once a failure is logged.
+        """
+        self._step, self._label = str(step), str(label)
+        try:
+            st = self.snapshot()
+            if self.progress_path:
+                os.makedirs(os.path.dirname(self.progress_path), exist_ok=True)
+                _atomic_text(self.progress_path, json.dumps(st))
+            self.progress(st)
+        except Exception as exc:                  # noqa: BLE001 - the display never stops the stage
+            if not self._progress_warned:
+                self._progress_warned = True
+                self.log(f"  final grid: its progress could not be recorded ({exc!r}), and the stage goes on")
 
     # ---------------------------------------------------------------- reductions
     def _window(self) -> int:
@@ -1601,6 +1773,8 @@ class FinalGrid:
         calibration : dict of int to dict
             Per 0-based annulus its ``contrast``, ``converged``, ``history`` (each step's ``contrast``,
             ``median_snr`` and ``n``) and ``points`` (the indices of the calibration's points).
+        progress.json : file
+            The stage's state after each tile's calibration (:meth:`report`).
         """
         lo, hi = float(self.fc.target[0]), float(self.fc.target[1])
         for a in self.order:
@@ -1631,6 +1805,8 @@ class FinalGrid:
                          f"{c:.3e}")
             self.calibration[a] = {"contrast": float(c), "converged": ok, "history": hist,
                                    "points": [p.index for p in cal]}
+            self.report("calibration", f"tile {a + 1} calibrated: contrast {c:.3e}"
+                        + (f", median S/N {hist[-1]['median_snr']:.2f}" if ok else f", outside S/N {lo:g}-{hi:g}"))
         return self.calibration
 
     def _elect_annulus(self, a: int, sweep: int) -> Dict[str, Any]:
@@ -1661,7 +1837,7 @@ class FinalGrid:
         jobs = {k: [self.job("elect", p, self.contrast(p.annulus), {**self.assign, a: k}, "start", "path_a")
                     for p in pts] for k in keys}
         n_red = self.compute([jobs[k][i] for i in range(len(pts)) for k in keys],
-                             f"sweep {sweep + 1}, annulus {a + 1}")
+                             f"sweep {sweep + 1} of {int(self.fc.sweeps)}, annulus {a + 1}")
         R = {k: np.array([self.value(j) for j in jobs[k]], float) for k in keys}
         after, stats = elect_one(R, keys, before, float(self.fc.z)) if pts else (before, {})
         self.assign[a] = after
@@ -1705,6 +1881,8 @@ class FinalGrid:
             Each annulus' elected winner, from the starting winners.
         last_change : dict of int to dict
             Each annulus' last change (:meth:`_elect_annulus`), from none.
+        progress.json : file
+            The stage's state after each annulus' election (:meth:`report`).
         """
         self.assign = dict(self.start)
         self.sweeps = []
@@ -1712,8 +1890,15 @@ class FinalGrid:
         n = int(self.fc.sweeps)
         for s in range(n):
             order = self.order if s % 2 == 0 else self.order[::-1]
-            rows = [self._elect_annulus(a, s) for a in order]
+            rows: List[Dict[str, Any]] = []
             self.sweeps.append(rows)
+            for a in order:
+                row = self._elect_annulus(a, s)
+                rows.append(row)
+                w = self.entrant[(a, self.assign[a])]
+                self.report("election", f"sweep {s + 1} of {n}, annulus {a + 1}: " + (
+                    f"{_who(w)} replaces {row['before']['run']} eval {_ev1(row['before']['eval_index'])}"
+                    if row["changed"] else f"{_who(w)} stays"))
             if not any(r["changed"] for r in rows):
                 self.log(f"  final grid: sweep {s + 1} changed no winner"
                          + (", so the election stops" if s + 1 < n else ""))
@@ -1734,6 +1919,8 @@ class FinalGrid:
             The value returned, kept.
         bgs : dict
             The ``final`` background, of the elected winners, when a winner changed (:meth:`background`).
+        progress.json : file
+            The stage's state after each annulus' check (:meth:`report`).
         """
         self.held = {}
         changed = [a for a in self.order if self.assign[a] != self.start[a]]
@@ -1752,6 +1939,8 @@ class FinalGrid:
             self.log(f"  final grid: held out, annulus {a + 1}: {_who(self.entrant[(a, self.assign[a])])} over "
                      f"{_who(self.entrant[(a, self.start[a])])} by {_f(st['diff_mean'], '{:+.2f}')} +/- "
                      f"{_f(st['diff_se'])} S/N on {st['n_paired']} points of the curve's grid ({n_red} reductions)")
+            self.report("held_out", f"held out, annulus {a + 1}: {_f(st['diff_mean'], '{:+.2f}')} +/- "
+                                    f"{_f(st['diff_se'])} S/N on {st['n_paired']} points")
         return self.held
 
     def curve(self) -> Optional[Dict[str, Any]]:
@@ -1768,6 +1957,11 @@ class FinalGrid:
             (from 1), ``band`` and ``role`` per separation, ``seams`` (:func:`seam_ratios`), ``seam_steps``
             (:func:`seam_steps`), ``read_with`` (the measure), ``reductions`` and ``positions`` (each point's
             record).  None with ``curve_snr`` "off".
+        progress.json : file
+            The stage's state as each wave begins, the waves before it read, and once the curve is read
+            (:meth:`report`).
+        _curve_pos, _curve_wave, _curve_out : list, int and dict
+            The curve's positions, the waves begun and the curve read, for :meth:`snapshot`.
         """
         from . import contrast_grid as CG
         how = str(self.fc.curve_snr)
@@ -1804,9 +1998,16 @@ class FinalGrid:
             for j in jobs:
                 yield self.readings.get(j.key)
 
+        self._curve_pos, self._curve_wave, self._curve_out = positions, 0, None
+
+        def wave_begins(s: str) -> None:
+            # the waves before it have landed: the display draws them
+            self.stage(f"the curve, {s}")
+            self._curve_wave += 1
+            self.report("curve", f"the curve, {s}")
         positions, _ = CG.run_grid(positions, start, reduce_many, lambda res, gp, c: res, gc,
                                    log=lambda s: self.log(s.replace("contrast grid:", "final grid, the curve:")),
-                                   stage=lambda s: self.stage(f"the curve, {s}"))
+                                   stage=wave_begins)
         n_red = self.n_reductions - n0
         out = CG.summarize(positions, seps, self.px, gc, [CG.footprint_deg(r, self.fwhm, gc, None) for r in seps],
                            n_red)
@@ -1822,6 +2023,9 @@ class FinalGrid:
         n_test = sum(gp.status != "excluded" for gp in positions)
         self.log(f"  final grid: the curve, {n_ok} of {n_test} points settled at S/N {tgt:g} in {n_red} reductions, "
                  f"{sum(out['n_blocked'])} blocked")
+        self._curve_out = out
+        self.report("curve", f"the curve: {n_ok} of {n_test} points settled at S/N {tgt:g}, "
+                             f"{sum(out['n_blocked'])} blocked")
         for s in out["seams"]:
             self.log(f"  final grid: seam, annulus {s['annulus']}: {_seam_text(s)}")
         st = out["seam_steps"]
@@ -1974,14 +2178,16 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
                    entrant_runs: Optional[Sequence[str]] = None, weights: Optional[Sequence[float]] = None,
                    window: Optional[int] = None, plan: bool = False, card: bool = False, in_run: bool = False,
                    overlap_pads: Optional[bool] = None, log: Callable[[str], None] = print,
-                   stage: Callable[[str], None] = lambda s: None) -> Dict[str, Any]:
+                   stage: Callable[[str], None] = lambda s: None,
+                   progress: Callable[[Dict[str, Any]], None] = lambda st: None) -> Dict[str, Any]:
     """Run the final-image grid on a runner whose annuli are all done, and write its reports.
 
     It calibrates each tile's contrast, runs the election, reads each change on the curve's grid and
     reads the curve, then writes ``election.json``, ``election.txt``, ``winners.txt``, ``curve.json`` and
     ``curve.txt`` to ``out_dir``, with its readings in ``out_dir/state``, from which a stage started
     again on the same directory resumes.  ``winners.txt`` lists each annulus' winner as
-    ``rereduce --base-winners`` reads it.  The runs are only read.
+    ``rereduce --base-winners`` reads it.  The runs are only read.  After each step its state goes to ``out_dir/progress.json``
+    and to ``progress`` (:meth:`FinalGrid.report`), from which the live display draws the stage.
 
     Parameters
     ----------
@@ -2013,6 +2219,8 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
         Function that takes each line of the log.
     stage : callable, default a no-op
         Function that takes a short status line, for the run's heartbeat.
+    progress : callable, default a no-op
+        Function that takes the stage's state after each step (:meth:`FinalGrid.snapshot`).
 
     Returns
     -------
@@ -2042,8 +2250,9 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
     st = _stitch_record(scorer, runner)
     finalists, start = collect_finalists(runner, runs_from, int(fc.finalists), log)
     fg = FinalGrid(runner, scorer, fc, finalists, start, None if plan else os.path.join(out_dir, "state"), weights,
-                   log, window, card, stage)
+                   log, window, card, stage, progress)
     pl = fg.plan()
+    fg._plan = pl
     nf = [len(v) for v in finalists.values()]
     seps = sorted({(p.annulus, p.n_bands) for p in fg.points["elect"]})
     nb = sorted({n for _, n in seps})
@@ -2066,6 +2275,7 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
                 "finalists": {str(a + 1): [asdict(e) for e in v] for a, v in finalists.items()}}
     runner._start_workers()
     fg.open_state()
+    fg.report("start", "the starting winners' clean images")
     try:
         fg.background("start", fg.start)
         fg.calibrate()
@@ -2087,6 +2297,7 @@ def run_final_grid(runner, out_dir: str, *, config: Optional[FinalGridConfig] = 
             + ", ".join(str(k) for k in changed) + " took another winner")
     log(f"  final grid: {what}, {fg.n_reductions} reductions in {(time.time() - t0) / 60:.1f} min; wrote "
         f"{os.path.join(out_dir, 'election.txt')}, election.json, winners.txt, curve.txt and curve.json")
+    fg.report("done", f"{what}, {fg.n_reductions} reductions in {(time.time() - t0) / 60:.1f} min")
     return rec
 
 

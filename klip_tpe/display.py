@@ -5745,10 +5745,12 @@ class LiveDisplay(RunCallback):
             for r in pp.take():
                 if not r.get("ok"):
                     self._say(None, f"{r.get('kind', 'panel')} failed in the panel process: {r.get('error', '')}")
-                elif r.get("kind") == "panel" and r.get("png"):
+                elif r.get("kind") in ("panel", "final_grid_panel") and r.get("png"):
                     shown = (r["png"], r.get("screen"))
             if shown and self.show and not self._intro_on:
                 self._window_show(png=shown[0], img=shown[1])
+        if self._fg_state is not None:
+            self._fg_draw()                      # a state of the final grid that came while one was drawn
         if not getattr(self, "_renders", None):
             return
         latest = None
@@ -7134,12 +7136,106 @@ class LiveDisplay(RunCallback):
             self._step += 1
             self._window_show(png=png, fig=self._figure() if self.show and not self.inline else None)
 
+    # -- the final grid and the finished run (klip_tpe.final_display) -------------------------------
+    #: the final grid's newest state not yet sent to be drawn
+    _fg_state: Optional[Dict[str, Any]] = None
+    #: the final grid's panel on the render thread, when there is no panel process
+    _fg_fut = None
+
+    def on_final_grid(self, runner, state: Dict[str, Any]) -> None:
+        """Draw the final grid's panel, ``steps/final_grid.png``, after a step of the stage, and show it.
+
+        The panel process draws it (:func:`klip_tpe.final_display.render_final_grid`), or the render thread
+        without one.  One is drawn at a time: a state that comes while one is drawn waits, and a newer one
+        replaces it, but the stage's last state is always drawn.  Before 2026-12-14 the window kept the last
+        annulus' panel through the whole stage, hours on a NOMIC run (a user's note of that date).
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+        state : dict
+            The stage's state (:meth:`klip_tpe.final_grid.FinalGrid.snapshot`).
+
+        Returns
+        -------
+        _fg_state : dict or None
+            The state, until it is sent to be drawn.
+        steps/final_grid.png : file
+            The panel, from the panel process or the render thread.
+        """
+        if not self.save_png:
+            return
+        self._fg_state = dict(state)
+        self._fg_draw(last=state.get("step") == "done")
+
+    def _fg_draw(self, last: bool = False) -> None:
+        """Send the final grid's newest state to be drawn, unless a panel of it is being drawn.
+
+        Parameters
+        ----------
+        last : bool, default False
+            Whether it is the stage's last state, which goes behind the one being drawn.
+
+        Returns
+        -------
+        _fg_state : None
+            Once the state is sent.
+        """
+        from .final_display import FINAL_GRID_PNG, render_final_grid
+        st = self._fg_state
+        if st is None:
+            return
+        png = os.path.join(self.run_dir, FINAL_GRID_PNG)
+        title = self.title or os.path.basename(os.path.abspath(self.run_dir))
+        pp = self._panel_proc()
+        if pp is not None:
+            if pp.busy("final_grid_panel") and not last:
+                return
+            self._fg_state = None
+            pp.send({"op": "final_grid_panel", "st": st, "png": _abs(png), "title": title,
+                     "box": self._window_box(png)}, reply=True)
+            if self.show and not self.inline:
+                self._arm_pump()
+            return
+        fut = self._fg_fut
+        if fut is not None and not fut.done() and not last:
+            return
+        self._fg_state = None
+        self._fg_fut = self._submit_render(png, render_final_grid, st, png, self._figure(), title)
+
+    def _final_results(self, runner) -> None:
+        """Draw the finished run's panel, ``steps/final_results.png``, and show it.
+
+        It holds the final S/N map, the final contrast curve and each annulus' winner
+        (:func:`klip_tpe.final_display.render_final_results`), read from the products the run has just
+        written.  Nothing is drawn without PNGs.
+
+        Parameters
+        ----------
+        runner : Runner
+            The runner.
+
+        Returns
+        -------
+        steps/final_results.png : file
+            The panel.
+        """
+        if not self.save_png:
+            return
+        from .final_display import FINAL_PNG, final_state, render_final_results
+        png = os.path.join(self.run_dir, FINAL_PNG)
+        st = final_state(self.run_dir, pxscale=getattr(runner, "pxscale", None), fwhm=getattr(runner, "fwhm", None),
+                         title=self.title)
+        if self._guard(runner, "the finished run's panel", render_final_results, st, png, self._figure()) is not None:
+            self._window_show(png=png, fig=self._figure() if self.show and not self.inline else None)
+
     def on_finish(self, runner) -> None:
         """Finish the display at the run's end.
 
-        The panels being drawn are waited for, the run's last frame is drawn (:meth:`_final_frame`), the
-        books' processes are collected, and with ``movie`` the movie ``opt_steps.gif`` and ``.mp4`` is put
-        together, the calibration frames first.
+        The panels being drawn are waited for, the run's last frame is drawn (:meth:`_final_frame`) and then
+        the finished run's panel (:meth:`_final_results`), the books' processes are collected, and with
+        ``movie`` the movie ``opt_steps.gif`` and ``.mp4`` is put together, the calibration frames first.
 
         Parameters
         ----------
@@ -7148,6 +7244,7 @@ class LiveDisplay(RunCallback):
         """
         self._wait_renders()
         self._final_frame(runner)
+        self._final_results(runner)
         self._close_panels()
         self._collect_books(runner, wait=True)
         if not self.movie or not self._paths:

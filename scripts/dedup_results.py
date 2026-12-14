@@ -26,8 +26,10 @@ WHAT IS NOT A DUPLICATE: the calibration loop re-runs indices 0..n at each trial
 so a run legitimately holds several segments that all start at ``index == 0`` with different
 ``contrast``.  Those are kept.  This only collapses repeats *within* a segment, keeping the
 first record of each index -- the one whose ``wall_s`` was measured uncontended.  Where a
-repeat holds another trial the run's record is the last, so the first stays the rule only
-until the counts on real runs say otherwise.
+repeat holds another trial the run's record is the last, so the first was to stay the rule
+only until the counts on real runs said otherwise.  On five resumed NOMIC runs, 130,255 records,
+the three repeats were each the same trial as the first record, only their ``wall_s`` other
+(a user's note of 2026-12-14), so the first record stays the rule.
 
 Both writing modes refuse while ``heartbeat.json`` is fresh.  ``--in-place`` would replace
 the file under a writer holding it open in append mode, sending every later evaluation to an
@@ -53,20 +55,58 @@ LIVE_S = 300.0          # a heartbeat younger than this means someone is still w
 # The two rules below are klip_tpe.reproduce.same_trial and starts_history, copied so the script runs without
 # the package.  tests/test_results_dedup.py checks that the copies and the package's agree.
 def same_trial(a: dict, b: dict) -> bool:
-    """Whether two records of one index hold the same trial: their point, last draw and contrast agree."""
+    """Tell whether two records of one index hold the same trial.
+
+    Parameters
+    ----------
+    a, b : dict
+        The records, as ``results.jsonl`` holds them.
+
+    Returns
+    -------
+    same : bool
+        True when their point (``x``), last draw (``sources``) and contrast agree.
+    """
     return all(a.get(k) == b.get(k) for k in ("x", "sources", "contrast"))
 
 
 def starts_segment(prev, r: dict) -> bool:
-    """Whether a record starts a segment: an index 0, but for a resume's repeat of the index-0 record just
-    before it, the same trial logged again after a stop between a first record and its checkpoint."""
+    """Tell whether a record starts a segment, an annulus' history or a re-calibration's restart.
+
+    Parameters
+    ----------
+    prev : dict or None
+        The record just before it in the file, None for the first.
+    r : dict
+        The record.
+
+    Returns
+    -------
+    starts : bool
+        True for an index 0, but for a resume's repeat of the index-0 record just before it: the same trial
+        logged again after a stop between a first record and its checkpoint.
+    """
     if r.get("index") != 0:
         return False
     return prev is None or prev.get("index") != 0 or not same_trial(prev, r)
 
 
 def segments(recs: List[dict]) -> List[Tuple[int, int]]:
-    """``(start, stop)`` of each calibration segment, per annulus, in file order."""
+    """Split the records into segments, each an annulus' history or a re-calibration's restart.
+
+    A segment starts at each record that starts one (:func:`starts_segment`), whatever its annulus, so
+    the records of the whole file go in at once.
+
+    Parameters
+    ----------
+    recs : list of dict
+        The records, in file order.
+
+    Returns
+    -------
+    segments : list of tuple of 2 int
+        Each segment's ``(start, stop)`` in ``recs``, in file order.
+    """
     out, start = [], 0
     for i, r in enumerate(recs):
         if i > start and starts_segment(recs[i - 1], r):
@@ -77,8 +117,21 @@ def segments(recs: List[dict]) -> List[Tuple[int, int]]:
 
 
 def dedup(lines: List[str]) -> Tuple[List[str], Dict[str, int]]:
-    """The lines without the repeats, and the counts: ``lines``, ``unparsable``, ``dropped``, ``kept``, and
-    ``differ``, the repeats whose trial is not the first record's of their index."""
+    """Remove the repeats of an index within each segment, keeping its first record.
+
+    Parameters
+    ----------
+    lines : list of str
+        The lines of ``results.jsonl``.
+
+    Returns
+    -------
+    lines : list of str
+        The lines without the repeats, an unparsable line kept.
+    counts : dict
+        ``lines``, ``unparsable``, ``dropped``, ``kept``, and ``differ``, the repeats whose trial is not the
+        first record's of their index (:func:`same_trial`).
+    """
     recs, keep_idx, bad = [], [], 0
     for i, ln in enumerate(lines):
         try:
@@ -101,6 +154,18 @@ def dedup(lines: List[str]) -> Tuple[List[str], Dict[str, int]]:
 
 
 def live_age(run_dir: str):
+    """Return the age of a run's heartbeat.
+
+    Parameters
+    ----------
+    run_dir : str
+        The run's directory.
+
+    Returns
+    -------
+    age : float or None
+        Seconds since ``heartbeat.json`` was stamped, None without a readable one.
+    """
     p = os.path.join(run_dir, "heartbeat.json")
     if not os.path.exists(p):
         return None
@@ -111,6 +176,23 @@ def live_age(run_dir: str):
 
 
 def main(argv=None):
+    """Report a run's repeated evaluations, and with ``--write`` or ``--in-place`` remove them.
+
+    Parameters
+    ----------
+    argv : sequence of str or None, default None
+        The command line, without the program's name.  None takes ``sys.argv``.
+
+    Returns
+    -------
+    status : int
+        0 when done or nothing is to do.
+
+    Raises
+    ------
+    SystemExit
+        If the run has no ``results.jsonl``, or a writing mode is asked of a live run without ``--force``.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir")
     ap.add_argument("--write", action="store_true", help="write RUN_DIR/results.dedup.jsonl")

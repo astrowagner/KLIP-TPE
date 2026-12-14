@@ -15,8 +15,14 @@ around a run that is going, without touching it::
     klip-tpe view --run-dir runs/run_001          # attach to a running or finished run
     klip-tpe view --root /data/NEAR_py            # the newest run under <root>/comb/opt
 
-It also reports what the run is doing, with the evaluation count, the rate and the age of the newest
-panel, so a stuck run can be told from a stale window.
+It also reports what the run is doing, so a stuck run can be told from a stale window: the part of the
+run and its step from ``heartbeat.json`` (:func:`klip_tpe.heartbeat.stage_line`), such as ``final grid
+(2.3h so far): sweep 1 of 2, annulus 5: 267 of 516 reductions (10 min)``, the evaluation count and rate,
+and the ages of the heartbeat and of the newest panel.  A fresh heartbeat proves the run alive whatever
+else is written, and only a stale one says it may have stopped.  After the search the window shows the
+final grid's panel as the stage goes, and the finished run's once ``final_results.json`` is written
+(:mod:`klip_tpe.final_display`), drawn here from the run's files when the run wrote none (a user's note of
+2026-12-14).
 """
 from __future__ import annotations
 
@@ -26,13 +32,17 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-__all__ = ["newest_panel", "run_status", "find_run", "view"]
+__all__ = ["find_run", "newest_panel", "newest_view", "run_status", "view"]
 
 #: panels the viewer shows, newest first.  The calibration trials' clean and injected panels
 #: count, since an annulus calibrates its contrast for minutes before the search draws its
 #: first panel, and the window was black for all of it.  ``intro.png`` does not, being another size.
+#: The final grid's panel and the finished run's follow the search (:mod:`klip_tpe.final_display`).
 PANEL_GLOBS = ("steps/step*.png", "steps/calib_ann*_trial*.png", "annulus*/step_display_white.png",
-               "annulus*/*_panel.png")
+               "annulus*/*_panel.png", "steps/final_grid.png", "steps/final_results.png")
+
+#: seconds without a write after which a run with no heartbeat may have stopped
+QUIET_FOR = 300.0
 
 
 def find_run(run_dir: Optional[str] = None, root: Optional[str] = None) -> str:
@@ -100,6 +110,52 @@ def newest_panel(run_dir: str) -> Optional[Tuple[str, float]]:
     return best
 
 
+def newest_view(run_dir: str) -> Optional[Tuple[str, str, float]]:
+    """Return what the window shows: the newest panel, or a panel to draw from the run's files.
+
+    Once the run has finished, ``final_results.json`` written and the heartbeat saying so or stale, the
+    finished run's panel, ``steps/final_results.png`` or else drawn from the products, whatever came after
+    it.  An ``extend`` of a finished run, whose heartbeat is fresh, shows its new panels.  Before, the newest
+    panel, or the final grid's drawn from ``final_grid/progress.json`` when that is newer and the run draws
+    no panel of its own for it.
+
+    Parameters
+    ----------
+    run_dir : str
+        The run's directory.
+
+    Returns
+    -------
+    view : tuple of (str, str, float) or None
+        ``("png", path, mtime)`` for a panel on disk, ``("final_grid", path, mtime)`` or ``("final", path,
+        mtime)`` for one drawn from the file at ``path``, None when there is nothing to show yet.
+    """
+    from .final_display import FINAL_GRID_PNG, FINAL_PNG, PROGRESS_JSON
+    from .heartbeat import phase_of
+    from .heartbeat import read as hb_read
+    fin = os.path.join(run_dir, "final_results.json")
+    hb = hb_read(run_dir) if os.path.exists(fin) else None
+    if os.path.exists(fin) and (hb is None or not hb.get("fresh")
+                                or str(hb.get("phase") or phase_of(hb.get("stage"))) == "finished"):
+        own = os.path.join(run_dir, FINAL_PNG)
+        for kind, path in (("png", own), ("final", fin)):
+            try:
+                return kind, path, os.path.getmtime(path)
+            except OSError:
+                continue
+    best = newest_panel(run_dir)
+    view_: Optional[Tuple[str, str, float]] = ("png", best[0], best[1]) if best else None
+    prog = os.path.join(run_dir, PROGRESS_JSON)
+    if not os.path.exists(os.path.join(run_dir, FINAL_GRID_PNG)):
+        try:
+            m = os.path.getmtime(prog)
+            if view_ is None or m > view_[2]:
+                view_ = ("final_grid", prog, m)
+        except OSError:
+            pass
+    return view_
+
+
 def run_status(run_dir: str, prev: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return what a run is doing, from its files alone.
 
@@ -115,12 +171,17 @@ def run_status(run_dir: str, prev: Optional[Dict[str, Any]] = None) -> Dict[str,
     status : dict
         ``t``, ``n_eval`` (the lines of ``results.jsonl``), ``annulus`` (counted from 0, from its last
         line), ``results_age`` and ``panel_age`` (seconds since each was written), ``rate`` (evaluations a
-        minute since ``prev``) and ``alive`` (whether either was written in the last 300 s), None where
-        unknown.
+        minute since ``prev``), ``stage`` (:func:`klip_tpe.heartbeat.stage_line`), ``phase``,
+        ``heartbeat_age``, ``finished`` (the heartbeat says so, or ``final_results.json`` is there with no
+        fresh heartbeat) and ``alive``: a fresh heartbeat (:data:`klip_tpe.heartbeat.FRESH_FOR`), and
+        without a heartbeat a write of either file in the last :data:`QUIET_FOR` s.  None where unknown.
     """
+    from .heartbeat import phase_of, stage_line
+    from .heartbeat import read as hb_read
     now = time.time()
     out: Dict[str, Any] = {"t": now, "n_eval": None, "annulus": None, "results_age": None,
-                           "panel_age": None, "rate": None, "alive": None}
+                           "panel_age": None, "rate": None, "alive": None, "stage": "", "phase": None,
+                           "heartbeat_age": None, "finished": False}
     res = os.path.join(run_dir, "results.jsonl")
     if os.path.exists(res):
         out["results_age"] = now - os.path.getmtime(res)
@@ -151,10 +212,22 @@ def run_status(run_dir: str, prev: Optional[Dict[str, Any]] = None) -> Dict[str,
     p = newest_panel(run_dir)
     if p:
         out["panel_age"] = now - p[1]
-    # "alive" = something was written recently; the panel cadence is much slower than the
+    hb = hb_read(run_dir)
+    done_file = os.path.exists(os.path.join(run_dir, "final_results.json"))
+    if hb is not None:
+        # the heartbeat is stamped every few seconds by a thread of the run, whatever the run writes
+        # otherwise: hours of the final grid write no results and no panels (a user's note of 2026-12-14)
+        out["stage"] = stage_line(hb)
+        out["phase"] = str(hb.get("phase") or phase_of(hb.get("stage")))
+        out["heartbeat_age"] = hb.get("age")
+        out["finished"] = out["phase"] == "finished" or (done_file and not hb.get("fresh"))
+        out["alive"] = bool(hb.get("fresh"))
+        return out
+    out["finished"] = done_file
+    # without a heartbeat, a write in the last QUIET_FOR s.  The panel cadence is much slower than the
     # evaluation cadence, so results.jsonl is the honest signal
     ages = [a for a in (out["results_age"], out["panel_age"]) if a is not None]
-    out["alive"] = (min(ages) < 300) if ages else None
+    out["alive"] = (min(ages) < QUIET_FOR) if ages else None
     return out
 
 
@@ -193,20 +266,64 @@ def status_line(run_dir: str, st: Dict[str, Any]) -> str:
     Returns
     -------
     line : str
-        The run, its evaluation count and annulus, the rate, the ages, and a warning when nothing was
-        written in the last 300 s.
+        The run, what it is doing (:func:`klip_tpe.heartbeat.stage_line`), its evaluation count and
+        annulus, the rate during the search, the ages of the last evaluation, the heartbeat and the newest
+        panel, and a warning when the heartbeat is stale, or without a heartbeat when nothing was written
+        in the last :data:`QUIET_FOR` s.
     """
     bits = [os.path.basename(run_dir)]
+    if st.get("stage"):
+        bits.append(str(st["stage"]))
     if st.get("n_eval") is not None:
         a = st.get("annulus")
-        bits.append(f"eval {st['n_eval']}" + (f" (annulus {a + 1})" if a is not None else ""))
-    if st.get("rate"):
+        bits.append(f"eval {st['n_eval']}" + (f" (annulus {a + 1})" if a is not None else "")
+                    + (f", the last {_fmt_age(st.get('results_age'))} ago" if st.get("phase") not in (None, "search")
+                       else ""))
+    if st.get("rate") and st.get("phase") in (None, "search"):
         bits.append(f"{st['rate']:.1f} eval/min")
-    bits.append(f"last write {_fmt_age(st.get('results_age'))}")
+    if st.get("heartbeat_age") is not None:
+        bits.append(f"heartbeat {_fmt_age(st.get('heartbeat_age'))} old")
+    else:
+        bits.append(f"last write {_fmt_age(st.get('results_age'))}")
     bits.append(f"panel {_fmt_age(st.get('panel_age'))} old")
-    if st.get("alive") is False:
-        bits.append("NO RECENT WRITES -- the run may have stopped")
+    if st.get("alive") is False and not st.get("finished"):
+        bits.append("HEARTBEAT STALE -- the run may have stopped" if st.get("heartbeat_age") is not None
+                    else "NO RECENT WRITES -- the run may have stopped")
     return "   |   ".join(bits)
+
+
+def _view_image(run_dir: str, what: Optional[Tuple[str, str, float]], log=print):
+    """Return the image the window shows for :func:`newest_view`'s answer.
+
+    Parameters
+    ----------
+    run_dir : str
+        The run's directory.
+    what : tuple of (str, str, float) or None
+        The view, as :func:`newest_view` returns it.
+    log : callable, default print
+        Function that takes a line, for a panel that could not be drawn.
+
+    Returns
+    -------
+    image : ndarray or None
+        The PNG read, or the panel drawn from the run's files (:func:`klip_tpe.final_display.viewer_image`),
+        None for nothing or a PNG caught half-written.
+    """
+    if what is None:
+        return None
+    kind, path, _ = what
+    try:
+        if kind == "png":
+            import matplotlib.pyplot as plt
+            return plt.imread(path)
+        from .final_display import viewer_image
+        return viewer_image(run_dir, kind)
+    except Exception as exc:                    # noqa: BLE001 - the window keeps what it shows
+        if kind != "png":
+            log(f"klip-tpe view: the {'final grid' if kind == 'final_grid' else 'finished run'}'s panel could "
+                f"not be drawn from the run's files ({exc!r})")
+        return None
 
 
 def view(run_dir: Optional[str] = None, root: Optional[str] = None, interval: float = 1.0,
@@ -270,15 +387,19 @@ def view(run_dir: Optional[str] = None, root: Optional[str] = None, interval: fl
     matplotlib.rcParams["toolbar"] = "None"
     import matplotlib.pyplot as plt
 
-    cur = newest_panel(d)
+    from .final_display import progress_line, read_progress
+    cur = newest_view(d)
     if cur is None:
         log(f"no panel PNG under {d} yet (looked for {', '.join(PANEL_GLOBS)}); waiting...")
     st = run_status(d)
     log("  " + status_line(d, st))
+    fgl = progress_line(read_progress(d))
+    if fgl:
+        log("  final grid: " + fgl)
     if once:
         return 0
 
-    img = plt.imread(cur[0]) if cur else None
+    img = _view_image(d, cur, log)
     h, w = (img.shape[0], img.shape[1]) if img is not None else (990, 1850)
     # hidden, fitted to the screen and fixed before it first appears, like the live window
     from .winsize import keep_window_size, open_panel_window, panel_box, show_panel
@@ -291,19 +412,19 @@ def view(run_dir: Optional[str] = None, root: Optional[str] = None, interval: fl
     box = show_panel(fig, img, (w, h)) if img is not None else None
     txt = fig.text(0.005, 0.004, "", color="#9adcff", fontsize=7, family="monospace", va="bottom")
 
-    shown = cur[1] if cur else -1.0
+    shown = (cur[1], cur[2]) if (cur and img is not None) else None
     prev = st
     last_status = 0.0
     try:
         while plt.fignum_exists(fig.number):
-            p = newest_panel(d)
-            if p and p[1] > shown:
-                try:
-                    img = plt.imread(p[0])
+            p = newest_view(d)
+            if p and (shown is None or p[1] != shown[0] or p[2] > shown[1]):
+                new = _view_image(d, p, log)
+                if new is not None:
+                    img = new
                     box = show_panel(fig, img, (w, h))
-                    shown = p[1]
-                except Exception:
-                    pass                        # a half-written PNG: just try again next tick
+                if new is not None or p[0] != "png":
+                    shown = (p[1], p[2])        # a half-written PNG is read again next tick, a failed drawing is not
             now = time.time()
             if now - last_status > 2.0:
                 prev = run_status(d, prev if now - prev["t"] > 10 else None) if prev else run_status(d)

@@ -4109,6 +4109,9 @@ def _add_run_args(p):
 def cmd_view(a):
     """Run ``klip-tpe view``, a live window on a run, running or finished, in a process of its own.
 
+    The window shows the run's newest panel, the final grid's and the finished run's after the search, and
+    under it what the run is doing (:func:`klip_tpe.viewer.view`).
+
     Parameters
     ----------
     a : argparse.Namespace
@@ -4589,7 +4592,10 @@ def _build_parser():
     p.add_argument("--root", default=None, help="data root, to resolve --run-dir last")
     p.add_argument("--interval", type=float, default=1.0, help="refresh period (s)")
     p.add_argument("--window-scale", type=float, default=1.0)
-    p.add_argument("--once", action="store_true", help="print the run status and exit (no window)")
+    p.add_argument("--once", action="store_true",
+                   help="print what the run is doing and exit, without a window: its stage from heartbeat.json "
+                        "(search, final grid with its step and progress, final stitch and verify, finished), "
+                        "and the final grid's progress")
     p.set_defaults(func=cmd_view)
 
     return ap

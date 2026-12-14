@@ -1801,6 +1801,11 @@ class RunCallback:
     def on_annulus_done(self, runner, result: "AnnulusResult", winner: Dict[str, Any]) -> None: ...
     def on_stitch(self, runner, kind: str, files: Dict[str, str]) -> None: ...
     def on_verify(self, runner, annulus: int, kind: str, result: Any) -> None: ...
+    def on_final_grid(self, runner, state: Dict[str, Any]) -> None:
+        """After each step of the final-image grid: each tile's calibration, each annulus' election in each
+        sweep, each held-out check and each wave of the curve, and at the stage's end.  ``state`` is
+        :meth:`klip_tpe.final_grid.FinalGrid.snapshot`, which ``final_grid/progress.json`` holds too."""
+        ...
     def on_finish(self, runner) -> None: ...
 
 
@@ -10496,9 +10501,10 @@ class Runner:
         The final-image grid comes first (:meth:`_final_grid`, ``RunConfig.final_grid``) and elects the
         winners the products take.  They are the sensitivity-weighted stitch with its seam patches, the
         injected, per-partition and S/N stitches, ``klip_stitched_params.txt``, the run's
-        ``contrast_curve.txt``, ``final_results.json`` with the card's totals and each annulus' numbers, the
-        rows of ``bench_summary.txt``, and the final verification and candidate hooks.  The display's
-        ``on_finish`` comes last.
+        ``contrast_curve.txt``, ``final_results.json`` with the card's totals, each annulus' numbers and the
+        run's time in all (``elapsed_s``, since 2026-12-14), the rows of ``bench_summary.txt``, and the final
+        verification and candidate hooks.  Each step names itself in ``heartbeat.json`` (``final products:
+        the final stitch`` and so on), which ``klip-tpe view`` reads.  The display's ``on_finish`` comes last.
         """
         self.hb.stall_after(None)                 # final products take as long as they take
         results = [r for r in self.results if r is not None]
@@ -10521,6 +10527,7 @@ class Runner:
         out = {"annuli": [r.to_dict() for r in results], "seed": self.cfg.seed, "bench_tag": self.cfg.bench_tag}
         stitched = None
         if results and self.cfg.save_fits:
+            self.hb.stage("final products: the final stitch")
             # RunConfig.stitch_injections "all": the winners reduced again with every annulus'
             # validation sources (on failure the stitch takes each annulus' own, and says so)
             imgs = self._guard("final injections", self._final_inj_images, results)
@@ -10567,6 +10574,8 @@ class Runner:
         main = self._main_per_annulus(results)
         if main:
             out["main"] = main
+        # the run's time in all, its resumes included (the finished run's panel)
+        out["elapsed_s"] = round(time.time() - self.wall0 + self.wall_prev, 1)
         _atomic_write(os.path.join(self.run_dir, "final_results.json"), json.dumps(out, indent=1, default=_json_default))
         # append to the benchmark summary (run-tagged, one row per annulus)
         with open(os.path.join(self.run_dir, "bench_summary.txt"), "a") as f:
@@ -10608,12 +10617,16 @@ class Runner:
         # final-layer hooks (guarded)
         if results and stitched is not None:
             if self.do_param_verify:
+                self.hb.stage("final products: param_verify on the stitch")
                 self._guard("param_verify stitch", self._pv_stitched)
             if self.cfg.verify:
+                self.hb.stage("final products: the stitched verify")
                 self._guard("final verify", self._final_verify, stitched)
             if self.cfg.candidates:
+                self.hb.stage("final products: the candidate search")
                 self._guard("final candidate search", self._candidates_hook, results[-1].annulus, True, stitched)
         self.log(f"run complete: {len(results)} annuli, {self.records_count} evaluations")
+        self.hb.stage("final products: the display's last frames")
         self._emit("on_finish")
 
     def _final_grid_on(self) -> bool:
@@ -10634,7 +10647,10 @@ class Runner:
         ``final_grid/``).  Each annulus' record goes to ``AnnulusResult.final_grid``, and each annulus
         whose winner changed gets the winner's images, clean and with the annulus' own sources, in
         ``final_grid/annulusNN_best_*.fits`` and in the images the final stitch takes.  The records and
-        images are set only once all are made, so a failure leaves the validation's winners.
+        images are set only once all are made, so a failure leaves the validation's winners.  Each step
+        of the stage goes to the callbacks' ``on_final_grid`` and to ``final_grid/progress.json``, from
+        which the live display and ``klip-tpe view`` draw the stage as it runs (a user's note of
+        2026-12-14).
 
         Parameters
         ----------
@@ -10654,7 +10670,8 @@ class Runner:
         out_dir = os.path.join(self.run_dir, "final_grid")
         free_mark = self._card_free_mark() if self._card_free_on() else None
         rec = run_final_grid(self, out_dir, in_run=True, log=self.log,
-                             stage=lambda s_: self.hb.stage(f"final grid: {s_}", write=False))
+                             stage=lambda s_: self.hb.stage(f"final grid: {s_}", write=False),
+                             progress=lambda st: self._emit("on_final_grid", st))
         self._card_free_note("the final grid", free_mark)
         recs: Dict[int, Dict[str, Any]] = {}
         for r in results:
@@ -11592,9 +11609,27 @@ class Runner:
                 pass
 
     def _load_history_jsonl(self, ia: int) -> Tuple[Optional[History], Optional[float]]:
-        """Rebuild the search history of annulus ``ia`` from ``results.jsonl`` (the last
-        re-calibration segment, i.e. from the last record with ``index == 0``).  Returns
-        ``(history, contrast)`` or ``(None, None)``."""
+        """Rebuild an annulus' search history from ``results.jsonl``.
+
+        The history is the annulus' last one, from the last record that starts a history: an index 0, but
+        for a resume's repeat of the record just before it, the same trial (:func:`klip_tpe.reproduce.
+        starts_history`).  A re-calibration's restart at another contrast starts one.  Within it the first
+        record of each index is kept, and the repeats are counted in the log, those holding another trial
+        apart.
+
+        Parameters
+        ----------
+        ia : int
+            The annulus, counted from 0.
+
+        Returns
+        -------
+        history : History or None
+            The history, None without a record of the annulus in the file.
+        contrast : float or None
+            The contrast of the history's last record, else ``RunConfig.contrast0``, None without a
+            record.
+        """
         path = os.path.join(self.run_dir, "results.jsonl")
         if not os.path.exists(path):
             return None, None
@@ -11622,8 +11657,10 @@ class Runner:
         # record of each index: it is the one whose wall_s was measured without the second
         # process competing for cores.  A resume's repeat under --batch auto or the cards'
         # lanes can hold another trial, whose later record is the run's, so those are counted
-        # apart before the rule changes (a note from the GitHub agent, 2026-12-11).  Since
-        # that date a resume sets aside the records past its checkpoint (_set_aside_records).
+        # apart (a note from the GitHub agent, 2026-12-11).  On five resumed NOMIC runs the three
+        # repeats were each the same trial (a user's note of 2026-12-14), so the first record stays
+        # the rule.  Since 2026-12-11 a resume sets aside the records past its checkpoint
+        # (_set_aside_records).
         seen, uniq, ndup = set(), [], 0
         first, ndiff = {}, 0
         for r in seg:

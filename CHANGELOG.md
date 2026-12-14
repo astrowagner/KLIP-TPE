@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — 2026-12-14 (the final grid in the live display, the run's stage in `klip-tpe view`)
+
+- **The live display draws the final grid as it runs** (`klip_tpe/final_display.py`,
+  `LiveDisplay.on_final_grid`).  After the search the window kept the last annulus' panel through the final
+  grid, 6.5 h of a 27.8 h NOMIC run, and the run looked finished (a user's note of 2026-12-14).  Now
+  `steps/final_grid.png` is drawn again after each step of the stage.  One line per annulus gives its tile,
+  the contrast the election reads at, each sweep's outcome, the held-out check and the winner, a changed
+  winner in amber.  Below are the finalists of the annulus last elected, with their paired gains over the
+  winner going in.  On the right is the contrast curve as its waves land, one injected source per
+  reduction, each point stepped to S/N 5.  The panel process draws it.
+- **The final grid reports each step** (`FinalGrid.report`, `snapshot`): each tile's calibration, each
+  annulus' election, each held-out check, each wave of the curve and the end go to the callbacks'
+  `on_final_grid` and to `final_grid/progress.json`.  The heartbeat names the election's step as `sweep 1 of
+  2, annulus 5`.
+- **The finished run gets a panel of its own**, `steps/final_results.png`, once `final_results.json` is
+  written: the final S/N map with its highest and lowest pixels, the final contrast curve and each
+  annulus' winner.  `final_results.json` keeps the run's time in all, resumes included (`elapsed_s`).
+- **`heartbeat.json` names the part of the run** (`phase`: starting, search, final grid, final stitch and
+  verify, finished) and when it began (`phase_t0`), and the final products name their steps (`final
+  products: the final stitch` and so on).  `heartbeat.stage_line` gives them as one line.
+- **`klip-tpe view` says what the run is doing and keeps a run in its final grid alive.**  Its line and
+  `--once` name the stage, such as `final grid (55m so far): sweep 1 of 2, annulus 5: 267 of 516
+  reductions (10 min)`, with the heartbeat's age, and `--once` adds the final grid's progress.  It said
+  "NO RECENT WRITES -- the run may have stopped" of a run 84 min into its final grid, whose results and
+  panels were that old.  A fresh heartbeat now keeps a run alive, and only a stale one says it may have
+  stopped.  The window shows the final grid's panel and then the finished run's, drawn from the run's
+  files where the run wrote none, as a run without the display or from before this change.  The viewer
+  stays a separate, read-only process.
+- Docstrings brought up to the rule: `Runner._load_history_jsonl`, and `scripts/dedup_results.py`'s
+  functions (a note from the GitHub agent, 2026-12-12).  The first record of an index stays the rule, since
+  on five resumed NOMIC runs, 130,255 records, the three repeats were each the same trial (a user's note of
+  2026-12-14).
+- Docs: DISPLAY.md, RUNNING.md, CLI.md.  Tests: `tests/test_final_display.py`, `tests/test_docstrings.py`.
+
 ## Unreleased — 2026-12-12 (the proposing step measured, a cap on the threads scoring, an index 0 logged twice)
 
 - **A fourth main-process line splits the proposing step** (`Runner._main_note`): the model's proposals, and the

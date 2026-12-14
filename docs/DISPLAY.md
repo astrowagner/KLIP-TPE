@@ -211,6 +211,38 @@ The process runs at a lower priority than the workers and finishes what it was s
 whose panel process cannot start or stops, with a line in the log.  The annulus-done frames and
 the calibration panels are drawn by the run itself, once an annulus.
 
+## The final grid and the finished run
+
+After the search the window shows two more panels of the same size (`klip_tpe/final_display.py`).
+Before 2026-12-14 it kept the last annulus' panel through the final grid, 6.5 h of a 27.8 h NOMIC
+run, and the run looked finished (a user's note of that date).
+
+**The final grid**, `steps/final_grid.png`, is drawn again after each step of the stage, from its
+state in `final_grid/progress.json`:
+
+| place | content |
+|---|---|
+| header | the step just done, such as `the election: sweep 1 of 2, annulus 5: run validation eval 1328 stays`, the time and reductions so far, and the plan's reductions a sweep and a wave |
+| table, top left | one line per annulus: its tile, the contrast the election reads at (`?` where the calibration did not reach S/N 5-8), its finalists, each sweep's outcome (the winner stays with the best challenger's mean paired gain, or the finalist that replaced it), the held-out check and the winner.  A changed winner is amber |
+| lower left | the finalists of the annulus last elected, each one's mean paired gain in S/N over the winner going in with its standard error, the ones past `--fg-z` standard errors green and the elected one ringed.  Before the first election, each tile's calibration, its median S/N against the contrasts tried |
+| right | the contrast curve as its waves land: each point of the curve's grid at the contrast it settled at (blue), at the last one tried while it iterates (open gray) or blocked (vermillion triangle), the median of each separation's settled points, and once the curve is read its median over position angle with the 16-84 % band.  The tiles' edges are dotted and each tile's election contrast amber |
+
+The curve is the final grid's, with one injected source per reduction and each point's contrast
+stepped to S/N 5 (a user's rule of 2026-10-30).  The panel process draws the panel, or the render thread under
+`KLIP_TPE_PANELS=thread`.  One is drawn at a time, a newer state replaces one waiting, and the
+stage's last state is always drawn.
+
+**The finished run**, `steps/final_results.png`, is drawn once `final_results.json` is written, after
+the run's last frame: the final S/N map (`klip_stitched_snr.fits`, stretched -3 to 8) with the tiles'
+edges and its highest and lowest pixels within them circled, the final contrast curve (the final
+grid's, its settled and blocked points behind the median and band, or each annulus' own for a run
+without the stage), and one line per annulus on its winner and whether the final grid changed it.
+The header gives the run's time in all, `final_results.json`'s `elapsed_s` since 2026-12-14.
+
+`klip-tpe view` shows both as the newest panels, and draws them itself from the run's files where
+the run wrote none, as for a run with `--no-display`, or one from before 2026-12-14, whose finished
+panel it draws from the products (`docs/RUNNING.md`).
+
 Each annulus is reduced over its zone padded by 2 px where it meets another annulus, and
 its stitch tile overlaps the neighbor by 2 px there.  The inner edge of the innermost
 annulus and the outer edge of the outermost are neither padded nor overlapped, so the

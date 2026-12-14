@@ -20,7 +20,10 @@ thread last reached, which is what goes quiet when a reduction is slow.
 
 Beside the clock the file carries what the run is doing (``stage``, and when that stage started), so a
 stale file also says where the run stopped, and a fresh one whether an hour in one stage is the
-reduction or the display.  ``stall_after`` lets the run give a duration past which its stage is worth a
+reduction or the display.  ``phase`` names the part of the run the stage belongs to, the search of
+the annuli, the final grid, the final stitch and verify, or finished (:func:`phase_of`), and
+``phase_t0`` when it began, which :func:`stage_line` reads for the live window and ``klip-tpe view``
+(a user's note of 2026-12-14).  ``stall_after`` lets the run give a duration past which its stage is worth a
 line in the log, scaled to what its own evaluations cost, since no fixed number fits both a 6 s
 benchmark and a 479 s night stack.
 
@@ -37,7 +40,7 @@ import time
 import traceback
 from typing import Any, Dict, List, Optional
 
-__all__ = ["Heartbeat", "FILENAME", "PERIOD", "read", "describe", "children"]
+__all__ = ["Heartbeat", "FILENAME", "PERIOD", "PHASES", "read", "describe", "children", "phase_of", "stage_line"]
 
 #: file written in the run directory
 FILENAME = "heartbeat.json"
@@ -48,6 +51,36 @@ PERIOD = 5.0
 
 #: a heartbeat older than this is not proof of life (six missed stamps)
 FRESH_FOR = 30.0
+
+#: the parts of a run, in order, as :func:`phase_of` names them from a stage
+PHASES = ("starting", "search", "final grid", "final stitch and verify", "finished")
+
+
+def phase_of(stage: Optional[str]) -> str:
+    """Return the part of the run a stage belongs to.
+
+    Parameters
+    ----------
+    stage : str or None
+        The stage, as the runner names it in ``heartbeat.json``.
+
+    Returns
+    -------
+    phase : str
+        One of :data:`PHASES`.  ``search`` covers each annulus' calibration, search, validation, contrast
+        grid and hooks, ``final grid`` the final-image grid's steps, ``final stitch and verify`` the final
+        products and the run's last frames, and ``starting`` the start and the liveness pre-flight.
+    """
+    s = str(stage or "").strip()
+    if s == "finished":
+        return "finished"
+    if s.startswith("final grid"):
+        return "final grid"
+    if s.startswith("final"):
+        return "final stitch and verify"
+    if s.startswith("annulus"):
+        return "search"
+    return "starting"
 
 
 class Heartbeat:
@@ -75,7 +108,7 @@ class Heartbeat:
         now = time.time()
         self._state: Dict[str, Any] = {
             "pid": os.getpid(), "started": now, "stage": "starting", "stage_t0": now,
-            "annulus": None, "eval": None, "n_eval": None, "note": None,
+            "phase": "starting", "phase_t0": now, "annulus": None, "eval": None, "n_eval": None, "note": None,
         }
         self._stall_after: Optional[float] = None
         self._warned: float = 0.0
@@ -162,7 +195,9 @@ class Heartbeat:
         Returns
         -------
         _state : dict
-            The stage, its clock started now, and the details in ``kw``.
+            The stage, its clock started now, and the details in ``kw``, with its ``phase``
+            (:func:`phase_of`) and ``phase_t0``, the time the phase began, which a stage of the same phase
+            keeps.
         _warned : float
             0, so the stall warning starts over.
         heartbeat.json : file
@@ -176,8 +211,12 @@ class Heartbeat:
         2026-09-23).  Changes of phase still write at once.
         """
         with self._lock:
+            now = time.time()
             self._state["stage"] = str(stage)
-            self._state["stage_t0"] = time.time()
+            self._state["stage_t0"] = now
+            ph = phase_of(stage)
+            if ph != self._state.get("phase"):
+                self._state["phase"], self._state["phase_t0"] = ph, now
             self._state.update(kw)
             self._warned = 0.0
         if write:
@@ -451,6 +490,50 @@ def read(run_dir: str) -> Optional[Dict[str, Any]]:
     hb["age"] = max(time.time() - float(t), 0.0)
     hb["fresh"] = hb["age"] < FRESH_FOR
     return hb
+
+
+def stage_line(hb: Optional[Dict[str, Any]]) -> str:
+    """Return what a run is doing as one line, its part of the run first.
+
+    Within the final grid and the final stitch and verify the line gives the time since that part
+    began, and the stage after it, such as ``final grid (2.3h so far): sweep 1 of 2, annulus 5: 267 of
+    516 reductions (10 min)``.  Within the search it gives the annulus' stage, and a finished run the
+    time it finished.  A heartbeat written before 2026-12-14 has no ``phase``, which the stage then gives
+    (:func:`phase_of`).
+
+    Parameters
+    ----------
+    hb : dict or None
+        The heartbeat (:func:`read`).
+
+    Returns
+    -------
+    line : str
+        The line, empty without a heartbeat.
+    """
+    if not hb:
+        return ""
+    stage = str(hb.get("stage") or "")
+    phase = str(hb.get("phase") or phase_of(stage))
+    if phase == "finished":
+        t = hb.get("t")
+        if isinstance(t, (int, float)):
+            return "finished " + time.strftime("%Y-%m-%d %H:%M", time.localtime(float(t)))
+        return "finished"
+    if phase == "search":
+        return f"search: {stage}" if stage else "search"
+    rest = stage
+    for head in ("final grid", "final products", "starting"):
+        if rest.startswith(head):
+            rest = rest[len(head):].lstrip(": ").strip()
+    age = float(hb.get("age") or 0.0)
+    t0, now = hb.get("phase_t0"), hb.get("t")
+    if isinstance(t0, (int, float)) and isinstance(now, (int, float)):
+        return (f"{phase} ({_dur(max(float(now) - float(t0), 0.0) + age)} so far)" + (f": {rest}" if rest else ""))
+    # an older heartbeat: the time in the step alone
+    s = hb.get("stage_s")
+    tail = f" ({_dur(float(s) + age)} in this step)" if isinstance(s, (int, float)) else ""
+    return phase + (f": {rest}" if rest else "") + tail
 
 
 def describe(hb: Optional[Dict[str, Any]]) -> str:

@@ -1771,6 +1771,10 @@ the run's contrast curve there (NEAR2's note of 2026-11-16).
   paired gain, and the winners), `election.json`, `curve.txt` and `curve.json`.  Its readings go to
   `final_grid/state/readings.jsonl`, so a run resumed during the stage, or finished again after an
   `extend`, reads them back instead of reducing again.
+* **Its progress** goes to `final_grid/progress.json` after each step, each tile's calibration, each
+  annulus' election, each held-out check and each wave of the curve, and to the live display, which
+  draws `steps/final_grid.png` from it (`docs/DISPLAY.md`).  `heartbeat.json` names the step as
+  `final grid: sweep 1 of 2, annulus 5: 267 of 516 reductions (10 min)`, and `klip-tpe view` shows it.
 * `--final-grid off` skips it.  A run saved before it existed resumes without it, and so do
   `--opt-width` and k-scan runs.
 
@@ -1951,8 +1955,25 @@ klip-tpe view                                  # newest run
 klip-tpe view --run-dir <dir> --once           # status only, no window
 ```
 
-It watches the panels the run writes to `steps/` and shows whichever is newest, with the
-evaluation count, the rate and the age of the newest panel. While an annulus calibrates its
-injection contrast, before the search draws anything, the newest panel is the latest
-calibration trial's clean and injected pair. It can be attached to and detached from a run
-that is already going, and it is read-only.
+It watches the panels the run writes to `steps/` and shows whichever is newest. While an annulus
+calibrates its injection contrast, before the search draws anything, the newest panel is the latest
+calibration trial's clean and injected pair. After the search it shows the final grid's panel as
+the stage goes, and once `final_results.json` is written the finished run's, the final S/N map and
+the final contrast curve.  A run without the display, or one from before 2026-12-14, has none of
+the two, and the viewer draws them from the run's files (`final_grid/progress.json`, the products).
+It can be attached to and detached from a run that is already going, and it is read-only.
+
+Under the panel, and in `--once`, a line says what the run is doing, from `heartbeat.json`: the
+part of the run and its step, the evaluation count, the rate during the search, and the ages of
+the heartbeat and of the newest panel.  `--once` adds the final grid's progress:
+
+```
+  run_name   |   final grid (55m so far): sweep 1 of 2, annulus 5: 267 of 516 reductions (10 min)   |   eval 32609 (annulus 6), the last 1.2h ago   |   heartbeat 3s old   |   panel 2m old
+  final grid: 6 of 6 tiles calibrated  |  sweep 1 of 2: 4 of 6 annuli elected, no winner changed so far  |  the curve not begun
+```
+
+The heartbeat is stamped every few seconds by a thread of the run, so a fresh one proves the run
+alive through hours that write no evaluation and no panel, as the final grid's do.  The line says
+the run may have stopped only when the heartbeat is more than 30 s old and the run did not finish.
+Before 2026-12-14 it said so of any run whose `results.jsonl` was 5 min old, and a run in its final
+grid read as stopped (a user's note of that date).  A run without a heartbeat keeps that rule.

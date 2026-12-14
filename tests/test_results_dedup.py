@@ -76,7 +76,7 @@ def test_the_loader_drops_duplicates_at_read_time(tmp_path):
 
     src = open(os.path.join(HERE, "klip_tpe", "runner.py")).read()
     i = src.index("def _load_history_jsonl")
-    body = src[i:i + 3000]
+    body = src[i:src.index("\n    def ", i + 1)]          # the method, to the next one
     assert "seen, uniq, ndup" in body, "the read-time guard has to stay"
     assert "uniq.append(r)" in body and "ndup += 1" in body
 

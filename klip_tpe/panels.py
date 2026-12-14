@@ -673,6 +673,37 @@ class _Worker:
         out["s"] = time.time() - t0
         self.reply(out)
 
+    def _op_final_grid_panel(self, msg: Dict[str, Any]) -> None:
+        """Draw the final grid's panel and report it.
+
+        Parameters
+        ----------
+        msg : dict
+            ``id``, ``st`` (the stage's state, :meth:`klip_tpe.final_grid.FinalGrid.snapshot`), ``png``,
+            ``title`` and ``box``, the window's pixels for its copy.
+
+        Returns
+        -------
+        png : file
+            The panel (:func:`klip_tpe.final_display.render_final_grid`).
+        """
+        t0 = time.time()
+        out: Dict[str, Any] = {"op": "done", "id": msg.get("id"), "kind": "final_grid_panel", "png": msg.get("png")}
+        try:
+            from . import display as D
+            from .final_display import render_final_grid
+            from .winsize import screen_copy
+            fig = self._figure()
+            render_final_grid(msg["st"], msg.get("png"), fig=fig, title=msg.get("title"))
+            box = msg.get("box")
+            if box and not D._fills((int(fig.bbox.width), int(fig.bbox.height)), box):
+                out["screen"] = screen_copy(fig, box)
+            out["ok"] = True
+        except Exception as exc:                  # noqa: BLE001 - reported to the run
+            out.update(ok=False, error=f"{exc!r}\n" + traceback.format_exc(limit=4))
+        out["s"] = time.time() - t0
+        self.reply(out)
+
     def _op_movie(self, msg: Dict[str, Any]) -> None:
         """Make the progress movie on a thread of its own, unless one is being made, and report it.
 
