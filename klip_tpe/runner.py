@@ -259,6 +259,16 @@ class RunConfig:
         zone both are NaN.
         True for a new run.  A run saved before 2026-12-01 resumes, and is reproduced, with the full frames.
         Every request carries it.
+    bin_tail
+        what the binning does with the frames left at the end, a last bin of fewer than half ``bin`` frames
+        (:func:`klip_tpe.klip.bin_groups`).  ``"fold"`` (the default since 2026-12-15) puts them into the bin
+        before it, where their span of parallactic angle stays within the bin's limit, and else shares the
+        two bins' frames evenly between them, where each stays within it.  ``"keep"`` leaves
+        them a bin of their own, a noisier frame that enters every target's model as a reference, as the IDL
+        predecessor does.  On NOMIC's Procyon_4 frames a last bin of 4 frames beside 24 of 16 nearly doubled
+        the large-scale structure of an annulus' image (a user's note of 2026-12-14).  A run saved before
+        2026-12-15 resumes, and is reproduced, with ``"keep"``.  Every request carries it, and the guards and
+        the fold of ``k_klip`` count the bins under it.
     snr_noise
         whether the S/N maps divide each image by its expected noise before the matched filter
         (:func:`klip_tpe.reducer.expected_noise`, :func:`klip_tpe.products.snr_map`'s ``noise``), the
@@ -601,6 +611,10 @@ class RunConfig:
     #: Reduce each request on frames cropped to what its zone needs (:func:`klip_tpe.reducer.frame_crop_window`),
     #: its images put back in the full frame.  A run saved before 2026-12-01 has none and keeps the full frames.
     frame_crop: bool = True
+    #: What the binning does with a last bin of fewer than half ``bin`` frames (:func:`klip_tpe.klip.bin_groups`):
+    #: "fold" it into the bin before it, or share their frames evenly, where the angle limit allows, or "keep"
+    #: it, as the IDL predecessor does.  A run saved before 2026-12-15 has none and keeps it.
+    bin_tail: str = "fold"
     #: the library the run rotates its frames with, "scipy" | "opencv" (klip.set_rotation_backend):
     #: a new run takes KLIP_TPE_ROTATE (default auto: OpenCV 5 when installed, else scipy) and
     #: records it, and a resume keeps it.  None in a run recorded before 2026-11-10: scipy.
@@ -769,6 +783,8 @@ class RunConfig:
         d.setdefault("fold_equivalent", False)
         # and one saved before 2026-12-01 reduced on the full frames
         d.setdefault("frame_crop", False)
+        # and one saved before 2026-12-15 kept a short last bin
+        d.setdefault("bin_tail", "keep")
         return _from_dict_filtered(cls, d)
 
 
@@ -1900,6 +1916,30 @@ def _describe_edits(d: Dict[str, Any]) -> str:
     return ", ".join(bits)
 
 
+def _describe_inputs(inputs: Optional[Sequence[Dict[str, Any]]]) -> str:
+    """Name the data files a command typed that are not the run's own, for a line of the log.
+
+    Parameters
+    ----------
+    inputs : sequence of dict or None
+        The files and directories read, as :func:`klip_tpe.cli._data_inputs` lists them.
+
+    Returns
+    -------
+    text : str
+        Each file typed that the run's record does not name (``run_record`` not True), its name and the
+        first 12 digits of its SHA-1, a directory by its path.  Empty when there are none.
+    """
+    bits = []
+    for d in inputs or []:
+        if not d.get("given") or d.get("run_record") is True:
+            continue
+        path = str(d.get("path", ""))
+        bits.append(f"{d.get('option', 'file')} {os.path.basename(path)} (SHA-1 {str(d['sha1'])[:12]})"
+                    if d.get("sha1") else f"{d.get('option', 'directory')} {path}")
+    return ", ".join(bits)
+
+
 class Runner:
     """Drive the optimizer against a reducer.
 
@@ -1950,6 +1990,7 @@ class Runner:
         self._install_rotation(from_checkpoint=_from_checkpoint)
         self._install_eig_cut()
         self._install_nan_fit()
+        self._install_bin_tail()
         self._install_ee_aperture()
         self.callbacks: List[RunCallback] = list(callbacks)
         self._last_images: Dict[str, Any] = {}
@@ -4030,6 +4071,11 @@ class Runner:
         params["frame_crop"] = crop
         for dd in per.values():
             dd["frame_crop"] = crop
+        # and the binning's rule for a short last bin (RunConfig.bin_tail)
+        tail = str(getattr(self.cfg, "bin_tail", "keep") or "keep").lower()
+        params["bin_tail"] = tail
+        for dd in per.values():
+            dd["bin_tail"] = tail
         # and the stamps' normalization aperture (RunConfig.ee_aperture)
         ee = str(getattr(self.cfg, "ee_aperture", "exact") or "exact").lower()
         params["ee_aperture"] = ee
@@ -11190,7 +11236,8 @@ class Runner:
 
     def rereduce(self, out_dir: str, *, verify_sources: Optional[Sequence[Any]] = None, verify: bool = True,
                  log: Optional[Callable[[str], None]] = None, stitch_injections: Optional[str] = None,
-                 overlap_pads: Optional[bool] = None, winners: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+                 overlap_pads: Optional[bool] = None, winners: Optional[Dict[int, Any]] = None,
+                 inputs: Optional[Sequence[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Reduce a finished run's winners again on this runner's reducer, and write the final products to a directory.
 
         The point is other frames, a line subtracted or planets added (the reducer's ``data_edits``),
@@ -11225,6 +11272,12 @@ class Runner:
             A composite, a candidate (from :func:`~klip_tpe.refine.resolve_picks`) per 0-based annulus whose
             configuration is reduced in place of the annulus' final configuration.  The run's verify
             injections, weights, tiles and pads stay, so the composite's verify pairs with the run's.
+        inputs : sequence of dict or None, default None
+            The data files the reducer was built from, each ``option``, ``path``, ``sha1``, ``given`` and
+            ``run_record`` (:func:`klip_tpe.cli._data_inputs`).  Those typed that the run's record does not
+            name, or all those typed without a record, name the frames in the log, the verify report's
+            header and the record, which said "the default frames" of other files (a user's note of
+            2026-12-14).
 
         Returns
         -------
@@ -11324,6 +11377,9 @@ class Runner:
             v_from = f"{len(vs)} given source(s)"
         edits = dict(getattr(self.reducer, "data_edits", None) or {})
         frames, run_frames = _describe_edits(_core_edits(edits)), _describe_edits(_core_edits(self.cfg.data_edits))
+        named = _describe_inputs(inputs)
+        if named:
+            frames = named if not _core_edits(edits) else f"{named}, {frames}"
         log(f"rereduce {os.path.basename(src_run)}: {len(items)} annulus winner(s) on {frames} (the run was made on "
             f"{run_frames}), stitch weights from {w_from}, verify injections: {v_from}"
             + (f", pads between overlapping annuli {'on' if pads_now else 'off'} (the run's: "
@@ -11380,8 +11436,12 @@ class Runner:
             if w is None:
                 return r
             sc = w.validated_score if w.validated_score is not None else w.search_score
+            # the base run's final grid goes too, so that the final configuration, its partitions, its score and
+            # its label are the pick's, in the seam patch, the params file, the headers and the mosaic's members
+            # (a user's note of 2026-12-14)
             return replace(r, winner_config=dict(w.config), winner_index=-1 if w.eval_index is None else int(w.eval_index),
                            winner_score=float("nan") if sc is None else float(sc),
+                           validated=w.validated_score is not None, final_grid=None,
                            partitions=[str(p) for p in (w.config.get("selected") or r.partitions)])
         mod = [replace(_composite(r), winner_sources=[s.as_tuple() for s in listed[r.annulus]]) for r in results]
         keep = (self.run_dir, self._ann_images, self.results, self.cfg.stitch_overlap_pads)
@@ -11414,6 +11474,9 @@ class Runner:
                "annuli": per_ann, "files": dict((stitched or {}).get("files") or {}),
                "verify_report": None if ver is None else ver.get("report"),
                "tile_verify_report": None if not (ver or {}).get("tiles") else ver["tiles"].get("report"),
+               # the data files read, with their SHA-1, and the rule of the binning's last bin
+               "inputs": [dict(d) for d in inputs] if inputs else None,
+               "bin_tail": str(getattr(self.cfg, "bin_tail", "keep")),
                # the instrument's constants this re-reduction used (the plate scale, the PSF library)
                "provenance": getattr(self.reducer, "provenance", None),
                "seconds": round(time.time() - t0, 1)}
@@ -11751,6 +11814,7 @@ class Runner:
         self._install_partition_combine()
         self.space = SearchSpace.from_dict(
             st["space"], project=project if project is not None else getattr(self.space, "project", None))
+        self._install_bin_tail()                   # on the reducer, and on the guards of the space's projection
         self.rng.bit_generator.state = st["rng_state"]
         self.contrast = float(st["contrast"])
         self._k_default = st.get("k_default") or self.cfg.defaults.get("k_klip", 10)
@@ -11934,6 +11998,28 @@ class Runner:
         set_nw_var(self.reducer, str(getattr(self.cfg, "nw_var", "all") or "all").lower())
         # and the frames' crop to the zone (RunConfig.frame_crop), which runs saved before 2026-12-01 go without
         set_frame_crop(self.reducer, bool(getattr(self.cfg, "frame_crop", False)))
+
+    def _install_bin_tail(self) -> None:
+        """Give the reducer and the guards the run's rule for a short last bin (:attr:`RunConfig.bin_tail`).
+
+        It goes into each KLIP reducer's defaults (:func:`klip_tpe.reducer.set_bin_tail`), for a reduction
+        made in this process outside :meth:`_reduce` and for the search's fold of ``k_klip``
+        (:meth:`klip_tpe.reducer.KLIPReducer.reference_pool`), and into the guards that count the references
+        of a binning (:func:`klip_tpe.feasibility.set_bin_tail`).  Every request :meth:`_reduce` makes carries
+        it, so worker processes forked before the runner was built take it too.
+
+        Returns
+        -------
+        defaults : dict
+            Each KLIP reducer's, with the run's ``bin_tail`` set in it.
+        bin_tail : str
+            On each guard of the search space's projection that counts bins.
+        """
+        from .feasibility import set_bin_tail as guards_bin_tail
+        from .reducer import set_bin_tail
+        tail = str(getattr(self.cfg, "bin_tail", "keep") or "keep").lower()
+        set_bin_tail(self.reducer, tail)
+        guards_bin_tail(getattr(self.space, "project", None), tail)
 
     def _install_ee_aperture(self) -> List[Any]:
         """Normalize the reducer's injection models as the run does (:attr:`RunConfig.ee_aperture`).

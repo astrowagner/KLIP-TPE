@@ -43,13 +43,14 @@ class _Steps(RunCallback):
         self.states.append(state)
 
 
-@pytest.fixture(scope="module")
-def finished(tmp_path_factory):
-    """A small run with the final grid, the live display and its two new panels, drawn on the render thread."""
+@pytest.fixture(scope="module", params=["thread", pytest.param("process", marks=pytest.mark.slow)])
+def finished(request, tmp_path_factory):
+    """A small run with the final grid, the live display and its two new panels, drawn on the render thread,
+    and again by the panel process (slow, the GitHub agent's note of 2026-12-14)."""
     from klip_tpe.display import LiveDisplay
-    base = tmp_path_factory.mktemp("final_display")
+    base = tmp_path_factory.mktemp(f"final_display_{request.param}")
     mp = pytest.MonkeyPatch()
-    mp.setenv("KLIP_TPE_PANELS", "thread")
+    mp.setenv("KLIP_TPE_PANELS", request.param)
     mp.setenv("KLIP_TPE_DATA", str(base / "home"))
     try:
         red, space, obj, samp, cfg = build_synthetic_run(

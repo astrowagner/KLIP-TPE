@@ -553,6 +553,44 @@ A script that calls a reducer itself sets it before the workers start,
 `defaults={"klip_eig_cut": "absolute"}` in `generic.make_reducer`.  `klip.klip_basis(..., tol=1e-6)`
 and `KLIPParams(eig_tol=1e-6)` take the absolute cut directly.
 
+### A short last bin (`--bin-tail`)
+
+The binning (`klip.bin_groups`) closes a bin at `--bin` frames, or earlier when the next frame would
+widen its span of parallactic angle past the limit the annulus' outer radius sets.  The frames left at
+the end make a last bin of fewer frames.  Its mean is noisier than the others', and it enters every
+target's model as a reference.  On NOMIC's Procyon_4 frames as pyNOMIC preprocesses them, annulus 2's
+winner binned 388 frames by 16, 24 bins of 16 and one of 4.  The large-scale structure of its image, the
+scatter of a 25 px boxcar average in units of the star's peak, came out 3.68e-6 under the noise-weighted
+combination and 6.10e-6 under the mean, against 2.19e-6 and 2.72e-6 without the last 4 frames, and as
+low without the first 4, which puts the last 4 in a full bin (a user's note of 2026-12-14).  VIP's
+`cube_subsample` drops the frames left over.
+
+Since 2026-12-15 a new run folds a last bin of fewer than half `--bin` frames into the bin before it,
+where the two bins' frames span no more than the limit (`RunConfig.bin_tail = "fold"`).  That bin then
+holds up to one and a half times `--bin` frames.  Where the two bins' frames span more, they make two
+bins of even size, each within the limit, such as 10 and 10 in place of 16 and 4.  A last bin of half
+`--bin` frames or more stays a bin of its own, and so does one the limit keeps apart, as across a gap in
+the sequence.  The frames stay in the reduction.  On a synthetic sequence of 388 frames binned by 16,
+whose large-scale background changes from frame to frame, the image with the 4 frames folded differs from
+the image of the first 384 frames alone by 0.77 to 0.91 times as much as the image with them a bin of
+their own under the noise-weighted combination, and by 0.74 to 0.84 times as much under the mean, over
+three seeds (`tests/test_bin_tail.py`).
+
+The search's guards and its fold of `k_klip` count the bins under the run's rule, the card bins as the
+CPU does, and every request carries the rule, so worker processes forked before the run was built take
+it too.  A run saved before 2026-12-15 keeps the short bin on resume, in `reproduce` and in the commands
+that read it, and so do `--from-idl-setup`, `replay` and `compare`, since the IDL predecessor keeps it.
+`--bin-tail keep` keeps it in a new run.  `rereduce`, `elect` and `rescore` take `--bin-tail` for their
+own reductions and leave the run as it is, so an older run's winners reduce with the fold beside it:
+
+```
+klip-tpe rereduce --run-dir RUN --bin-tail fold
+```
+
+A script sets the rule on the reducer before the workers start, `klip_tpe.reducer.set_bin_tail(reducer,
+"fold")`, or with `defaults={"bin_tail": "fold"}` in `generic.make_reducer`.  The library's own default
+keeps the short bin, so a reducer used alone bins as before.
+
 ### The plate scale and the PSF library (`--pxscale`, `--psflib`)
 
 The astrometry of the 2026 cubes gives NEAR 0.04450"/px near the star, where klip-tpe used
@@ -1472,6 +1510,12 @@ and kind instead of a new search.
   gives it the new one.
 * `--known RHO PA` puts a position into the verify as a candidate, a planet added with
   `--inject-sources` say, and keeps it out of the noise apertures.
+* `rereduce.json` lists the data it read (`inputs`): each file of `--cube`, `--angles`, `--psf`
+  and `--ref-cube` with its SHA-1, each `--root`, whether this command typed it, and whether the
+  run's own command line (the run registry) names it.  Files typed that the run's command line
+  does not name, or all those typed where the registry holds none, name the frames in the log,
+  the verify report's header and `frames`, which said "the default frames" of other files until
+  2026-12-15 (a user's note of 2026-12-14).
 
 From Python, `Runner.resume(run_dir, reducer, objective, sampler, same_frames=False)` with the
 edited reducer, then `runner.rereduce(out_dir, verify_sources=..., stitch_injections=...,
@@ -1688,9 +1732,13 @@ annulus:
   base winner, and an annulus without a line scores its base winner alone.
 * `rereduce --base-winners FILE` reduces the composite with the run's verify injections,
   weights, tiles and pads, into `<run>_composite` (or `--out`).  Its stitch, S/N map and
-  verify then pair with the run's.
-* A re-score directory keeps its base winners, tiles mode and draws.  Started again with
-  others, it refuses and asks for another `--out`.
+  verify then pair with the run's.  A line's pick takes the place of the base run's final-grid
+  winner too.  Until 2026-12-15 an annulus whose winner the base run's final grid had changed
+  kept that record, so the seam patch reduced the final grid's winner and
+  `klip_stitched_params.txt` and the headers gave its score (a user's note of 2026-12-14).
+* A re-score directory keeps its base winners, tiles mode and draws, and since 2026-12-15 the
+  binning's rule for a short last bin (`--bin-tail`).  Started again with others, it refuses and
+  asks for another `--out`.
 
 ### Draws from another re-score
 

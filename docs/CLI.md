@@ -99,6 +99,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
                         [--snr-min-coverage SNR_MIN_COVERAGE]
                         [--nw-var {data,all}] [--frame-crop {on,off}]
+                        [--bin-tail {fold,keep}]
                         [--verify-position {given,peak}] [--fmmf-fm-apertures]
                         [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
                         [--pv-divmin PV_DIVMIN] [--candidates]
@@ -597,6 +598,15 @@ options:
                         to float precision under the scipy rotation. off
                         reduces on the full frames, as runs made before
                         2026-12-01 do. A resume keeps the run's own
+  --bin-tail {fold,keep}
+                        what the binning does with a last bin of fewer than
+                        half --bin frames (default fold: into the bin before
+                        it where their span of parallactic angle stays within
+                        the bin's limit, else the two bins' frames shared
+                        evenly between them). keep leaves them a bin of their
+                        own, a noisier frame in every target's model, as the
+                        IDL predecessor, --from-idl-setup and runs made before
+                        2026-12-15 do. A resume keeps the run's own
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
@@ -965,10 +975,10 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--klip-nan-fit {masked,zero}] [--snr-noise {on,off}]
                      [--snr-min-coverage SNR_MIN_COVERAGE]
                      [--nw-var {data,all}] [--frame-crop {on,off}]
-                     [--verify-position {given,peak}] [--fmmf-fm-apertures]
-                     [--n-sources N [N ...]] [--min-r-fwhm X] [--n-pv N_PV]
-                     [--pv-divmin PV_DIVMIN] [--candidates]
-                     [--write-setup-files] [--no-setup-files]
+                     [--bin-tail {fold,keep}] [--verify-position {given,peak}]
+                     [--fmmf-fm-apertures] [--n-sources N [N ...]]
+                     [--min-r-fwhm X] [--n-pv N_PV] [--pv-divmin PV_DIVMIN]
+                     [--candidates] [--write-setup-files] [--no-setup-files]
                      [--legacy-stitch] [--batch BATCH]
                      [--batch-mode {pipeline,sync}] [--score-threads N]
                      [--edge-padding {between,all}]
@@ -1462,6 +1472,15 @@ options:
                         to float precision under the scipy rotation. off
                         reduces on the full frames, as runs made before
                         2026-12-01 do. A resume keeps the run's own
+  --bin-tail {fold,keep}
+                        what the binning does with a last bin of fewer than
+                        half --bin frames (default fold: into the bin before
+                        it where their span of parallactic angle stays within
+                        the bin's limit, else the two bins' frames shared
+                        evenly between them). keep leaves them a bin of their
+                        own, a noisier frame in every target's model, as the
+                        IDL predecessor, --from-idl-setup and runs made before
+                        2026-12-15 do. A resume keeps the run's own
   --verify-position {given,peak}
                         where the verify, the final grid and the candidate
                         search read a source (default given: a known companion
@@ -3574,7 +3593,8 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--stitch-injections {all,own}] [--overlap-pads |
                          --no-overlap-pads] [--klip-nan-fit {masked,zero}]
                          [--nw-var {data,all}] [--snr-noise {on,off}]
-                         [--snr-min-coverage SNR_MIN_COVERAGE] [--no-verify]
+                         [--snr-min-coverage SNR_MIN_COVERAGE]
+                         [--bin-tail {fold,keep}] [--no-verify]
                          [--verify-snr {search,idl}]
                          [--verify-position {given,peak}]
                          [--base-winners FILE] [--out DIR] [--overwrite]
@@ -3849,6 +3869,11 @@ options:
   --snr-min-coverage SNR_MIN_COVERAGE
                         least fraction of the residual frames with data for an
                         S/N map's pixel (default: the run's)
+  --bin-tail {fold,keep}
+                        what the command's binning does with a last bin of
+                        fewer than half --bin frames, as near --bin-tail
+                        (default: the run's, keep for a run made before
+                        2026-12-15)
   --no-verify           the stitch and its S/N map only
   --verify-snr {search,idl}
                         how the verify and the S/N map measure (default: as
@@ -4077,7 +4102,7 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--klip-nan-fit {masked,zero}] [--nw-var {data,all}]
                         [--snr-noise {on,off}]
                         [--snr-min-coverage SNR_MIN_COVERAGE]
-                        [--verify-snr {search,idl}]
+                        [--bin-tail {fold,keep}] [--verify-snr {search,idl}]
                         [--verify-position {given,peak}] [--out DIR] [--card]
                         [--plan]
 
@@ -4376,6 +4401,11 @@ options:
   --snr-min-coverage SNR_MIN_COVERAGE
                         least fraction of the residual frames with data for an
                         S/N map's pixel (default: the run's)
+  --bin-tail {fold,keep}
+                        what the command's binning does with a last bin of
+                        fewer than half --bin frames, as near --bin-tail
+                        (default: the run's, keep for a run made before
+                        2026-12-15)
   --verify-snr {search,idl}
                         how each source is measured (default: as the base
                         run's verify)
@@ -4592,8 +4622,9 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--stitch-injections {all,own}] [--overlap-pads |
                       --no-overlap-pads] [--klip-nan-fit {masked,zero}]
                       [--nw-var {data,all}] [--snr-noise {on,off}]
-                      [--snr-min-coverage SNR_MIN_COVERAGE] [--window WINDOW]
-                      [--card] [--no-products] [--plan]
+                      [--snr-min-coverage SNR_MIN_COVERAGE]
+                      [--bin-tail {fold,keep}] [--window WINDOW] [--card]
+                      [--no-products] [--plan]
 
 options:
   -h, --help            show this help message and exit
@@ -4889,6 +4920,11 @@ options:
   --snr-min-coverage SNR_MIN_COVERAGE
                         least fraction of the residual frames with data for an
                         S/N map's pixel (default: the run's)
+  --bin-tail {fold,keep}
+                        what the command's binning does with a last bin of
+                        fewer than half --bin frames, as near --bin-tail
+                        (default: the run's, keep for a run made before
+                        2026-12-15)
   --window WINDOW       reductions in flight (default: enough to fill the
                         reducer's workers)
   --card                the injected reductions may go to the card workers, as

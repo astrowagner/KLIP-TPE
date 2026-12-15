@@ -21,7 +21,8 @@ from .klip import arcdist_deg, bin_angles, frame_selection_mask
 from .space import SearchSpace
 
 __all__ = ["ref_fraction", "max_feasible_angsep", "min_feasible_anglemax", "ReferenceCountGuard",
-           "FrameSelectionGuard", "MinBinGuard", "compose", "ReferenceLibraryGuard", "fold_highpass", "fold_k_klip"]
+           "FrameSelectionGuard", "MinBinGuard", "compose", "ReferenceLibraryGuard", "fold_highpass", "fold_k_klip",
+           "set_bin_tail"]
 
 
 def ref_fraction(bangles: np.ndarray, angsep: float, anglemax: float, arcdist: float, nminref: int) -> float:
@@ -106,6 +107,10 @@ class ReferenceCountGuard:
     the winners' ``angsep`` unlike what was done (a user's note of 2026-11-22).
     """
 
+    #: what the binning does with a short last bin (:func:`klip_tpe.klip.bin_groups`), the run's
+    #: ``RunConfig.bin_tail`` once the runner sets it (:func:`set_bin_tail`)
+    bin_tail = "keep"
+
     def __init__(self, angles_fn: Callable[[Any], np.ndarray], tags_fn: Optional[Callable] = None,
                  fwhm_px: float = 6.38, lam_over_d_px: float = 6.206, n_min_ref: int = 10,
                  ref_frac: float = 0.95, random_redraw: bool = True, k_max: int = 100):
@@ -143,7 +148,7 @@ class ReferenceCountGuard:
                                     params.get("coronoise_max"), int(round(params.get("bin", 1))), int(round(k)))
         a = ang[keep]
         dth = np.rad2deg(0.5 * self.fwhm_px / max(float(outrad), 1.0))
-        return bin_angles(a, int(round(params.get("bin", 1))), dth)
+        return bin_angles(a, int(round(params.get("bin", 1))), dth, params.get("bin_tail") or self.bin_tail)
 
     def feasible_pair(self, bang, angsep, anglemax, arcdist, am_hi, rng=None):
         """Project one partition's ``(angsep, anglemax)`` to a feasible pair.
@@ -504,6 +509,31 @@ class PyKLIPLibraryGuard:
     def describe(self) -> Dict[str, Any]:
         return {"name": "pyklip_library_guard", "n_alt": self.n_alt, "n_ref": self.n_ref,
                 "k_max": self.k_max}
+
+
+def set_bin_tail(project, tail: str) -> int:
+    """Give the guards of a projection the run's rule for a short last bin.
+
+    Parameters
+    ----------
+    project : callable or None
+        The projection, a guard or several composed (:func:`compose`).
+    tail : {"keep", "fold"}
+        What the binning does with a last bin of fewer than half ``bin`` frames
+        (:func:`klip_tpe.klip.bin_groups`).
+
+    Returns
+    -------
+    n : int
+        The number of guards that count bins, each with its ``bin_tail`` set.
+    """
+    from .klip import check_bin_tail
+    t, n = check_bin_tail(tail), 0
+    for g in [project] + list(getattr(project, "steps", None) or []):
+        if g is not None and hasattr(g, "bin_tail"):
+            g.bin_tail = t
+            n += 1
+    return n
 
 
 def compose(*projections):

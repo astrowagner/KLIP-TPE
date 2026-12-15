@@ -1896,7 +1896,8 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
     ValueError
         If an option is out of range or clashes with another, ``out_dir`` lies inside a run, the
         reducer's frames or a run's setup are not the base run's, an annulus has two base winners, or
-        ``out_dir`` was started with other options.
+        ``out_dir`` was started with other options or another rule for a short last bin
+        (``RunConfig.bin_tail``).
     """
     if sources_per_tile is not None and int(sources_per_tile) < 1:
         raise ValueError("sources_per_tile must be at least 1")
@@ -1975,6 +1976,11 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
             raise ValueError(f"{out_dir} was started with "
                              f"{('--draws-from ' + rec['draws_from']) if rec.get('draws_from') else 'its own draws'}: "
                              f"give the same, or another --out")
+        # the binning's rule for a short last bin (RunConfig.bin_tail), which a directory started before
+        # 2026-12-15 did not record and reduced under "keep"
+        tail_was, tail_now = str(rec.get("bin_tail") or "keep"), str(getattr(runner.cfg, "bin_tail", "keep"))
+        if tail_was != tail_now:
+            raise ValueError(f"{out_dir} was started with --bin-tail {tail_was}: give the same, or another --out")
         mode = was
     elif tiles is not None:
         mode = tiles
@@ -2044,6 +2050,7 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
     if rec is None:
         _atomic_json(os.path.join(sd, "options.json"), {
             "tiles": mode, "base_winners": bw_rec, "draws_from": draws_from,
+            "bin_tail": str(getattr(runner.cfg, "bin_tail", "keep")),
             "started": _dt.datetime.now().isoformat(timespec="seconds")})
     runner._start_workers()
     w = int(window or runner._reduction_window())

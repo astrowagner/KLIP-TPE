@@ -1114,7 +1114,8 @@ class FinalGrid:
         -------
         fingerprint : dict
             The zones, tiles, pads, FWHM, plate scale, frames, flattening, known companions, keep-out,
-            ring rules, the grid's layout, the contrast grid's settings and the fixed weights.
+            ring rules, the grid's layout, the contrast grid's settings, the fixed weights, and the
+            binning's rule where it folds a short last bin.
         """
         from .runner import _core_edits, _describe_edits
         gc = asdict(self.r.cfg.contrast_grid)
@@ -1138,7 +1139,10 @@ class FinalGrid:
                 "weights": None if self.fixed_weights is None else [float(v) for v in self.fixed_weights],
                 # a stitch whose seams the linear mosaic weights (RunConfig.stitch_blend "mosaic"); the other
                 # rules keep the fingerprint they had before the key existed, their pads telling them apart
-                **({"blend": "mosaic"} if self.sc.mosaic_on else {})}
+                **({"blend": "mosaic"} if self.sc.mosaic_on else {}),
+                # reductions that fold a short last bin (RunConfig.bin_tail), so readings made under the other
+                # rule are not taken for them, while a run saved before 2026-12-15 keeps its fingerprint
+                **({"bin_tail": "fold"} if str(getattr(self.r.cfg, "bin_tail", "keep")) == "fold" else {})}
 
     def open_state(self) -> None:
         """Read the readings kept in the state directory, or start it afresh.

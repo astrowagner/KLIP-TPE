@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased — 2026-12-15 (a short last bin folded, a composite's pick in place of the final grid's winner, the files rereduce reads)
+
+- **A new run folds a short last bin into the bin before it** (`RunConfig.bin_tail = "fold"`,
+  `klip.bin_groups(..., tail="fold")`, `--bin-tail`).  The binning left the frames at the end a bin of their
+  own, 4 frames beside 24 bins of 16 on NOMIC's Procyon_4 frames, and that noisier frame, a reference of every
+  target, nearly doubled the large-scale structure of annulus 2's image (a user's note of 2026-12-14).  A last
+  bin of fewer than half `--bin` frames now joins the bin before it, where the two bins' frames span no more
+  than the binning's angle limit, and else the two bins' frames make two bins of even size where each keeps
+  within it.  The search's guards and its fold of `k_klip` count the bins under the rule, the card bins as the
+  CPU does, and every request carries it.  A run saved before keeps the short bin on resume and in
+  `reproduce`, and so do `--from-idl-setup`, `replay` and `compare`.  `rereduce`, `elect` and `rescore` take
+  `--bin-tail`, and `rereduce.json` records the rule.  The final grid's kept readings are told apart by the
+  rule (`FinalGrid.fingerprint`), so an `elect --bin-tail fold` into a directory of readings made under the
+  short bin starts afresh, and a re-score directory refuses another rule than it started with.  The reducer's
+  own default keeps the short bin (`klip_tpe.reducer.set_bin_tail`), and the synthetic reducer leaves the rule
+  out of its seed, so synthetic runs draw as before.
+- **`rereduce --base-winners` puts each pick in place of the base run's final-grid winner.**  The composite
+  replaced the annulus' winner and kept the base run's final-grid record, so where the final grid had changed
+  the winner, the seam patch reduced the final grid's winner, and `klip_stitched_params.txt`, the headers and
+  the mosaic's members took its score (a user's note of 2026-12-14).
+- **`rereduce` names the files it reads** (`klip_tpe.cli._data_inputs`).  On a `--cube`, `--angles` or `--psf`
+  other than the run's, its log, the verify report's header and `rereduce.json`'s `frames` said "the default
+  frames" (a user's note of 2026-12-14).  `rereduce.json` now lists each file read with its SHA-1 (`inputs`),
+  and the frames are named by the files typed that the run's own command line does not name.  A run started by
+  `klip_tpe.cli.main(argv)` from a script records that command line in the run registry, rather than the
+  script's.
+- Tests: `tests/test_bin_tail.py`, `tests/test_rescore_composite.py`, `tests/test_rereduce.py`, and the
+  final display's run-level tests again with the panel process (slow, a note from the GitHub agent,
+  2026-12-14).  Docs: RUNNING.md, CLI.md.
+
 ## Unreleased — 2026-12-14 (the final grid in the live display, the run's stage in `klip-tpe view`)
 
 - **The live display draws the final grid as it runs** (`klip_tpe/final_display.py`,

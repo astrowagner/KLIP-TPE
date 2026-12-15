@@ -187,15 +187,26 @@ def test_apart_reduces_each_tile_on_its_own(runs, tmp_path, monkeypatch):
 
 
 @pytest.mark.slow
+def _resume_old(run_dir):
+    """The run as one saved before 2026-12-15 is, which keeps a short last bin, as its directories did."""
+    r = _resume(run_dir)
+    r.cfg.bin_tail = "keep"
+    r._install_bin_tail()
+    return r
+
+
 def test_a_directory_started_before_keeps_its_tiles_together(runs, tmp_path):
     a, _ = runs
     out = str(tmp_path / "old")
-    rescore(_resume(a), [], out, annuli=[1], n_draws=2, tiles="together", **FAST)
+    rescore(_resume_old(a), [], out, annuli=[1], n_draws=2, tiles="together", **FAST)
     os.remove(os.path.join(out, "state", "options.json"))           # as a directory of 2026-11-10 is
-    rep = rescore(_resume(a), [], out, annuli=[1], n_draws=2, **FAST)
+    rep = rescore(_resume_old(a), [], out, annuli=[1], n_draws=2, **FAST)
     assert rep["tiles"] == "together" and rep["reductions"] == len(EDGES) - 1, "resumed, nothing scored again"
     with pytest.raises(ValueError, match="started with --tiles together"):
-        rescore(_resume(a), [], out, annuli=[1], n_draws=2, tiles="apart", **FAST)
+        rescore(_resume_old(a), [], out, annuli=[1], n_draws=2, tiles="apart", **FAST)
+    # a directory that records no rule reduced under "keep", and refuses the fold
+    with pytest.raises(ValueError, match="started with --bin-tail keep"):
+        rescore(_resume(a), [], out, annuli=[1], n_draws=2, **FAST)
 
 
 # ---------------------------------------------------------------------------- the composite
@@ -230,6 +241,55 @@ def test_a_composite_base_reads_what_rereduce_with_its_winners_gives(runs, tmp_p
 
 
 @pytest.mark.slow
+def test_a_composite_pick_takes_the_place_of_the_base_runs_final_grid(runs, tmp_path, monkeypatch):
+    """Where the base run's final grid changed an annulus' winner, the composite kept that record, so the seam
+    patch reduced the final grid's winner and the params file and the headers gave its score and its label
+    (a user's note of 2026-12-14).  The pick takes its place in all of them."""
+    from astropy.io import fits
+    import klip_tpe.stitch as S
+    a, b = runs
+    winners = {p.annulus: e for p, e in resolve_picks(a, [Pick(1, b, _other_eval(b, a, 1))])}
+    w = winners[1]
+    # the final grid's winner, an evaluation of the base run's annulus 2 that is neither its winner nor the pick
+    avoid = {_winner_key(a, 1), config_key(w.config)}
+    with open(os.path.join(a, "results.jsonl")) as f:
+        recs = [json.loads(ln) for ln in f]
+    fg = next(r for r in recs if r["annulus"] == 1 and r.get("config") and config_key(r["config"]) not in avoid)
+    run = _resume(a)
+    for res in run.results:                     # the images, read before the record points at final_grid/
+        run._ann_images[res.annulus] = run._annulus_images(res.annulus)
+    run.results[1].final_grid = {"changed": True, "config": fg["config"], "run": "run_a", "kind": "history",
+                                 "eval_index": int(fg["index"]), "validated_score": 77.7}
+    assert run.results[1].final_config == fg["config"]
+    # a seam inside annulus 2's tile, which the stitch fills with a reduction of the annulus' final configuration
+    real = S.seam_pixels
+
+    def seam(st, lo, hi):
+        yy, xx = np.indices(st.shape)
+        rr = np.hypot(yy - (st.shape[0] - 1) / 2, xx - (st.shape[1] - 1) / 2)
+        return real(st, lo, hi) | ((rr > 25.0) & (rr < 27.0))
+    monkeypatch.setattr(S, "seam_pixels", seam)
+    seen, reduce = [], run._reduce
+
+    def spy(cfg, *args, **kw):
+        if str(kw.get("tag", "")).endswith("_seam"):
+            seen.append((kw["tag"], config_key(cfg.to_dict())))
+        return reduce(cfg, *args, **kw)
+    run._reduce = spy
+    out = str(tmp_path / "comp")
+    run.rereduce(out, log=QUIET, winners=winners, verify=False)
+    pick_key = config_key(run._config_from_dict(w.config).to_dict())
+    assert ("a2_seam", pick_key) in seen
+    with open(os.path.join(out, "klip_stitched_params.txt")) as f:
+        rows = [ln.split() for ln in f.read().split("\n\n")[0].splitlines() if ln.strip() and not ln.startswith("#")]
+    a2 = next(r for r in rows if r[0] == "2")
+    sc = w.validated_score if w.validated_score is not None else w.search_score
+    assert a2[12] == f"{sc:.3f}" and a2[13] == str(int(w.validated_score is not None)), a2
+    hist = "\n".join(str(v) for v in fits.getheader(os.path.join(out, "klip_stitched.fits")).get("HISTORY", []))
+    assert " a2 " in hist and "(final grid)" not in hist and "77.70" not in hist
+
+
+@pytest.mark.slow
 def test_a_composite_rescore_marks_its_base_and_keeps_its_options(runs, tmp_path):
     a, b = runs
     ev = _other_eval(b, a, 1)
@@ -246,6 +306,11 @@ def test_a_composite_rescore_marks_its_base_and_keeps_its_options(runs, tmp_path
     assert "# base winners: annulus 1 run_b" in text and "annulus 2 run_b" in text
     with pytest.raises(ValueError, match="other base winners"):
         rescore(_resume(a), [], out, annuli=[1], n_draws=2, **FAST)
+    keep = _resume(a)                     # the binning's rule for a short last bin, the run's own "fold"
+    keep.cfg.bin_tail = "keep"
+    with pytest.raises(ValueError, match="started with --bin-tail fold"):
+        rescore(keep, [], out, annuli=[1], n_draws=2, tiles="together",
+                base_winners=[Pick(1, b, ev), Pick(0, b, _winner_eval(b, 0))], **FAST)
     with pytest.raises(ValueError, match="--tiles together"):
         rescore(_resume(a), [], out, annuli=[1], n_draws=2, tiles="apart",
                 base_winners=[Pick(1, b, ev), Pick(0, b, _winner_eval(b, 0))], **FAST)

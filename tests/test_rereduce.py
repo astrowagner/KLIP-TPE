@@ -27,6 +27,7 @@ import pytest
 
 from klip_tpe import CalibrationConfig, MawetPeakSNR, Objective, Param, PositionSampler, RunConfig, SearchSpace
 from klip_tpe import ValidationConfig
+from klip_tpe import runner as runner_mod
 from klip_tpe.injection import GaussianPSF, inject_sources
 from klip_tpe.metrics import Source, line_mask, source_xy, star_center
 from klip_tpe.reducer import Dataset, KLIPReducer, PartitionedReducer
@@ -146,6 +147,62 @@ def test_other_frames_follow_the_frames_at_the_runs_weights(finished, tmp_path):
     assert _snap(run) == before
 
 
+def test_other_files_name_the_frames(finished, tmp_path):
+    """On files other than the run's, the log, the verify report and the record said "the default frames"
+    (a user's note of 2026-12-14).  The files typed that the run's record does not name now name the frames,
+    and the record keeps every file read with its SHA-1."""
+    run = finished["run"]
+    inputs = [{"option": "--cube", "path": "/data/other_cube.fits", "sha1": "0123456789abcdef" * 2 + "01234567",
+               "given": True, "run_record": False},
+              {"option": "--angles", "path": "/data/angles.fits", "sha1": "f" * 40, "given": True, "run_record": True},
+              {"option": "--psf", "path": "/data/psf.fits", "sha1": "e" * 40, "given": False, "run_record": True}]
+    lines = []
+    r = Runner.resume(run, _reducer(), finished["obj"], finished["samp"], log=lambda s: None, same_frames=False)
+    rec = r.rereduce(str(tmp_path / "other"), verify_sources=VERIFY, log=lines.append, inputs=inputs)
+    assert rec["frames"] == "--cube other_cube.fits (SHA-1 0123456789ab)" and rec["inputs"] == inputs
+    assert rec["run_frames"] == "the default frames" and rec["bin_tail"] == "fold"
+    assert any("on --cube other_cube.fits (SHA-1 0123456789ab) (the run was made on the default frames)" in ln
+               for ln in lines)
+    head = [ln for ln in (tmp_path / "other" / "stitched_verify_report.txt").read_text().splitlines()
+            if ln.startswith("# run:")]
+    assert head and "reduced again on --cube other_cube.fits (SHA-1 0123456789ab)" in head[0]
+    # the run's own files, typed again, are the default frames, and an edit follows the files
+    same = [dict(d, run_record=True) for d in inputs]
+    rec = Runner.resume(run, _reducer(subtract=LINE), finished["obj"], finished["samp"], log=lambda s: None,
+                        same_frames=False).rereduce(str(tmp_path / "same"), verify=False, log=lambda s: None,
+                                                    inputs=same)
+    assert rec["frames"].startswith("74 subtracted source(s)") and rec["inputs"] == same
+    assert runner_mod._describe_inputs([dict(inputs[0], run_record=None)]) == \
+        "--cube other_cube.fits (SHA-1 0123456789ab)", "without a record, a file typed is named"
+    assert runner_mod._describe_inputs([{"option": "--root", "path": "/data/elsewhere", "sha1": None,
+                                         "given": True, "run_record": False}]) == "--root /data/elsewhere"
+
+
+def test_the_command_line_lists_its_data_files_against_the_runs_record(tmp_path, monkeypatch):
+    from astropy.io import fits
+    from klip_tpe import cli
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
+    for name in ("line", "base", "angles"):
+        fits.writeto(tmp_path / f"{name}.fits", np.arange(6.0) + len(name))
+    run = tmp_path / "run"
+    run.mkdir()
+    data = ["--instrument", "generic", "--angles", str(tmp_path / "angles.fits"), "--psf", "airy"]
+    cli._register(str(run), argv=["klip-tpe", "near", *data, "--cube", str(tmp_path / "line.fits"),
+                                  "--run-dir", str(run)])
+    argv = ["rereduce", *data, "--cube", str(tmp_path / "base.fits"), "--run-dir", str(run)]
+    a = cli._build_parser().parse_args(argv)
+    a._argv = argv
+    got = {d["option"]: d for d in cli._data_inputs(a)}
+    assert set(got) == {"--cube", "--angles"}, "a word such as --psf airy is not a file"
+    assert got["--cube"]["run_record"] is False and got["--angles"]["run_record"] is True
+    assert got["--cube"]["given"] and got["--cube"]["sha1"] == hashlib.sha1(
+        (tmp_path / "base.fits").read_bytes()).hexdigest()
+    assert runner_mod._describe_inputs(cli._data_inputs(a)).startswith("--cube base.fits (SHA-1 ")
+    # without a record of the run, every file typed is named
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "elsewhere"))
+    assert all(d["run_record"] is None for d in cli._data_inputs(a))
+
+
 def test_what_it_refuses(finished, tmp_path):
     run = finished["run"]
     r = Runner.resume(run, _reducer(), finished["obj"], finished["samp"], log=lambda s: None)
@@ -201,6 +258,14 @@ def test_rereduce_on_the_command_line(tmp_path, monkeypatch):
     cli.main(["rereduce", *data, "--run-dir", str(run), "--overwrite", "--no-verify"])
     rec = json.load(open(os.path.join(out, "rereduce.json")))
     assert rec["frames"] == "the default frames" and rec["verify_report"] is None
+    assert {d["option"]: d["run_record"] for d in rec["inputs"]} == {"--cube": True, "--angles": True, "--psf": True}
     a, b = read_fits(str(run / "klip_stitched.fits")), read_fits(os.path.join(out, "klip_stitched.fits"))
     assert np.array_equal(np.asarray(a), np.asarray(b), equal_nan=True)
+    # another cube: the frames are named by it, with its SHA-1 (a user's note of 2026-12-14)
+    cli.main(["rereduce", *data, "--cube", str(tmp_path / "base.fits"), "--run-dir", str(run),
+              "--out", str(tmp_path / "other"), "--no-verify"])
+    rec = json.loads((tmp_path / "other" / "rereduce.json").read_text())
+    sha = hashlib.sha1((tmp_path / "base.fits").read_bytes()).hexdigest()
+    assert rec["frames"] == f"--cube base.fits (SHA-1 {sha[:12]})"
+    assert {d["option"]: d["run_record"] for d in rec["inputs"]} == {"--cube": False, "--angles": True, "--psf": True}
     assert _snap(run) == before

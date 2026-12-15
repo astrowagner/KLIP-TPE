@@ -205,11 +205,47 @@ def frame_selection_mask(nf: int, tags: Optional[Dict[str, np.ndarray]], corr_th
 # ----------------------------------------------------------------------------
 # angle-aware temporal binning
 # ----------------------------------------------------------------------------
-def _bin_groups(angles: np.ndarray, bin_: int, dth_max: float) -> np.ndarray:
+#: what the binning does with a last bin of fewer than half ``bin`` frames (:func:`bin_groups`): "keep" it,
+#: as the IDL predecessor does, or "fold" it into the bin before it, or share their frames evenly, where the
+#: angle limit allows
+BIN_TAILS = ("keep", "fold")
+
+
+def check_bin_tail(tail: Optional[str]) -> str:
+    """Return a rule for the last bin, checked.
+
+    Parameters
+    ----------
+    tail : str or None
+        "keep" or "fold" (:data:`BIN_TAILS`), any case.  None or empty is "keep".
+
+    Returns
+    -------
+    tail : str
+        The rule, in lower case.
+
+    Raises
+    ------
+    ValueError
+        If the rule is neither.
+    """
+    t = str(tail or "keep").strip().lower()
+    if t not in BIN_TAILS:
+        raise ValueError(f"bin_tail is one of {BIN_TAILS}, not {tail!r}")
+    return t
+
+
+def _bin_groups(angles: np.ndarray, bin_: int, dth_max: float, tail: str = "keep") -> np.ndarray:
     """Number the frames into bins of consecutive frames, the work of :func:`bin_groups`.
 
     A bin closes when it holds ``bin_`` frames or when the next frame would widen its span of
-    parallactic angle past ``dth_max``.
+    parallactic angle past ``dth_max``.  The frames left at the end make a last bin of fewer frames, a
+    noisier frame that enters every target's model as a reference.  Under ``tail="fold"`` a last bin of
+    fewer than half ``bin_`` frames joins the bin before it, where their span of parallactic angle stays
+    within ``dth_max``.  Where it does not, the two bins' frames make two bins of even size, where each
+    keeps within it, and otherwise, as across a gap in the sequence, the short bin stays.  On NOMIC's
+    Procyon_4 frames a last bin of 4 frames beside 24 of 16 nearly doubled the large-scale structure of
+    an annulus' image, as dropping 4 frames at either end showed (a user's note of 2026-12-14).
 
     Parameters
     ----------
@@ -219,6 +255,8 @@ def _bin_groups(angles: np.ndarray, bin_: int, dth_max: float) -> np.ndarray:
         Maximum number of frames in a bin.
     dth_max : float
         Maximum span of parallactic angle in a bin, in degrees.
+    tail : {"keep", "fold"}, default "keep"
+        What becomes of a last bin of fewer than half ``bin_`` frames (:data:`BIN_TAILS`).
 
     Returns
     -------
@@ -241,10 +279,20 @@ def _bin_groups(angles: np.ndarray, bin_: int, dth_max: float) -> np.ndarray:
                 amn, amx = tmn, tmx
         grp[ii] = g
         cnt += 1
+    if tail == "fold" and g > 0 and 2 * cnt < bin_:
+        # a last bin of cnt frames joins the bin before it where the angle limit allows, else the two bins'
+        # frames make two even bins where each keeps within it
+        both = np.flatnonzero(grp >= g - 1)
+        ab = angles[both]
+        h = (both.size + 1) // 2
+        if float(ab.max() - ab.min()) <= dth_max:
+            grp[both] = g - 1
+        elif float(np.ptp(ab[:h])) <= dth_max and float(np.ptp(ab[h:])) <= dth_max:
+            grp[both[:h]], grp[both[h:]] = g - 1, g
     return grp
 
 
-def bin_angles(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
+def bin_angles(angles: np.ndarray, bin_: int, dth_max_deg: float, tail: str = "keep") -> np.ndarray:
     """Compute the mean parallactic angle of each bin of the angle-aware binning.
 
     Use it to count the references a binning leaves without binning any frames.  The angles are
@@ -258,6 +306,8 @@ def bin_angles(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
         Maximum number of frames per bin.  1 or less returns a copy of ``angles``.
     dth_max_deg : float
         Maximum span of parallactic angle in a bin, in degrees.
+    tail : {"keep", "fold"}, default "keep"
+        What becomes of a last bin of fewer than half ``bin_`` frames (:func:`bin_groups`).
 
     Returns
     -------
@@ -268,17 +318,20 @@ def bin_angles(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
     b = int(round(max(bin_, 1)))
     if b <= 1 or angles.size == 0:
         return angles.copy()
-    grp = _bin_groups(angles, b, dth_max_deg)
+    grp = _bin_groups(angles, b, dth_max_deg, check_bin_tail(tail))
     ng = grp.max() + 1
     return np.bincount(grp, weights=angles, minlength=ng) / np.bincount(grp, minlength=ng)
 
 
-def bin_groups(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
+def bin_groups(angles: np.ndarray, bin_: int, dth_max_deg: float, tail: str = "keep") -> np.ndarray:
     """Assign each frame its bin number in the angle-aware binning.
 
     A bin holds at most ``bin_`` consecutive frames and closes early when the next frame would widen
-    its span of parallactic angle past ``dth_max_deg``.  Use it with :func:`bin_by_groups` to bin a
-    second cube of the same frames as :func:`bin_frames` binned the first.
+    its span of parallactic angle past ``dth_max_deg``.  Under ``tail="fold"`` a last bin of fewer than
+    half ``bin_`` frames joins the bin before it where the angle limit allows, which then holds up to one
+    and a half times ``bin_``, or else shares the two bins' frames evenly with it (:func:`_bin_groups`).  Use
+    it with :func:`bin_by_groups` to bin a second cube of the same frames as :func:`bin_frames` binned the
+    first.
 
     Parameters
     ----------
@@ -288,6 +341,8 @@ def bin_groups(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
         Maximum number of frames per bin.  1 or less puts every frame in a bin of its own.
     dth_max_deg : float
         Maximum span of parallactic angle in a bin, in degrees.
+    tail : {"keep", "fold"}, default "keep"
+        What becomes of a last bin of fewer than half ``bin_`` frames (:data:`BIN_TAILS`).
 
     Returns
     -------
@@ -298,7 +353,7 @@ def bin_groups(angles: np.ndarray, bin_: int, dth_max_deg: float) -> np.ndarray:
     b = int(round(max(bin_, 1)))
     if b <= 1:
         return np.arange(angles.size)
-    return _bin_groups(angles, b, dth_max_deg)
+    return _bin_groups(angles, b, dth_max_deg, check_bin_tail(tail))
 
 
 def group_mean(frames: np.ndarray, dtype=np.float32) -> np.ndarray:
@@ -410,7 +465,8 @@ def bins_with_data(bc: np.ndarray) -> np.ndarray:
 
 
 def bin_frames(cube: np.ndarray, angles: np.ndarray, bin_: int, dth_max_deg: float,
-               return_groups: bool = False, threads: int = 1, then=None, dtype=np.float32, bkeep=None):
+               return_groups: bool = False, threads: int = 1, then=None, dtype=np.float32, bkeep=None,
+               tail: str = "keep"):
     """Average consecutive frames into bins, then drop the bins without data.
 
     A bin holds at most ``bin_`` frames and closes early when the next frame would widen its span of
@@ -439,6 +495,8 @@ def bin_frames(cube: np.ndarray, angles: np.ndarray, bin_: int, dth_max_deg: flo
     bkeep : ndarray of bool or None, default None
         Bins to keep in place of the test for data, such as those another cube of the same frames
         kept.  None keeps the bins with data (:func:`bins_with_data`).
+    tail : {"keep", "fold"}, default "keep"
+        What becomes of a last bin of fewer than half ``bin_`` frames (:func:`bin_groups`).
 
     Returns
     -------
@@ -457,7 +515,7 @@ def bin_frames(cube: np.ndarray, angles: np.ndarray, bin_: int, dth_max_deg: flo
         If ``bkeep`` does not have one value per bin.
     """
     angles = np.asarray(angles, float)
-    grp = bin_groups(angles, bin_, dth_max_deg)
+    grp = bin_groups(angles, bin_, dth_max_deg, tail)
     if int(round(max(bin_, 1))) <= 1:
         bc, ba = np.asarray(cube, np.float32), angles.copy()
     else:

@@ -292,7 +292,7 @@ class GPUKLIPReducer(KLIPReducer):
                              self.truenorth if n_ is None else n_, self.angle_convention, fallback=self.fallback,
                              interp=p.get("inject_interp", "linear"), origin=None if crop is None else crop[::2])
         lap("inject")
-        grp = bin_groups(a_, bin_, dth) if bin_ > 1 else np.arange(a_.size)
+        grp = bin_groups(a_, bin_, dth, p.get("bin_tail") or "keep") if bin_ > 1 else np.arange(a_.size)
         if bin_ > 1:
             ng = int(grp.max()) + 1
             bang = np.bincount(grp, weights=a_, minlength=ng) / np.bincount(grp, minlength=ng)

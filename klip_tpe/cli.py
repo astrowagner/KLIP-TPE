@@ -959,10 +959,11 @@ def _stitch_blend_for_run(a, r) -> None:
 
 
 def _nan_rule_args(p) -> None:
-    """Add the NaN rules of a user's note of 2026-11-27 to a command that reads a finished run.
+    """Add the NaN rules of a user's note of 2026-11-27, and the binning's rule for a short last bin, to a command
+    that reads a finished run.
 
-    They are ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise`` and ``--snr-min-coverage``; ``--partition-combine``
-    comes with the data arguments.  Each defaults to the run's own.
+    They are ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise``, ``--snr-min-coverage`` and ``--bin-tail``.
+    ``--partition-combine`` comes with the data arguments.  Each defaults to the run's own.
 
     Parameters
     ----------
@@ -980,14 +981,18 @@ def _nan_rule_args(p) -> None:
                         "(default: the run's, off for a run made before 2026-11-28)")
     p.add_argument("--snr-min-coverage", type=float, default=None,
                    help="least fraction of the residual frames with data for an S/N map's pixel (default: the run's)")
+    p.add_argument("--bin-tail", default=None, choices=["fold", "keep"],
+                   help="what the command's binning does with a last bin of fewer than half --bin frames, as near "
+                        "--bin-tail (default: the run's, keep for a run made before 2026-12-15)")
 
 
 def _nan_rules_for_run(a, r) -> None:
     """Apply the NaN rules given to a resumed run's configuration, for a command that only reads the run.
 
-    They are ``--partition-combine``, ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise`` and ``--snr-min-coverage``.
-    Without them the run keeps its own, so a run made before 2026-11-28 reduces as it did.  With any, the
-    reducer takes the new rules at once (``Runner._install_partition_combine``, ``Runner._install_nan_fit``).
+    They are ``--partition-combine``, ``--klip-nan-fit``, ``--nw-var``, ``--snr-noise``, ``--snr-min-coverage``
+    and ``--bin-tail``.  Without them the run keeps its own, so a run made before 2026-11-28 reduces as it did.
+    With any, the reducer takes the new rules at once (``Runner._install_partition_combine``,
+    ``Runner._install_nan_fit``, ``Runner._install_bin_tail``).
 
     Parameters
     ----------
@@ -999,7 +1004,7 @@ def _nan_rules_for_run(a, r) -> None:
     changed = False
     for opt, key, conv in (("partition_combine", "partition_combine", str), ("klip_nan_fit", "klip_nan_fit", str),
                            ("nw_var", "nw_var", str), ("snr_noise", "snr_noise", lambda v: str(v) == "on"),
-                           ("snr_min_coverage", "snr_min_coverage", float)):
+                           ("snr_min_coverage", "snr_min_coverage", float), ("bin_tail", "bin_tail", str)):
         v = getattr(a, opt, None)
         if v is None:
             continue
@@ -1011,6 +1016,7 @@ def _nan_rules_for_run(a, r) -> None:
     if changed:
         r._install_partition_combine()
         r._install_nan_fit()
+        r._install_bin_tail()
 
 
 def _verify_position_for_run(a, r) -> None:
@@ -2264,6 +2270,12 @@ def _protocol_args(p):
                         "star by whole pixels, and puts its images back in the full frame (default on). Inside the "
                         "zone the images are the full frames' to float precision under the scipy rotation. off "
                         "reduces on the full frames, as runs made before 2026-12-01 do. A resume keeps the run's own")
+    p.add_argument("--bin-tail", default=None, choices=["fold", "keep"],
+                   help="what the binning does with a last bin of fewer than half --bin frames (default fold: into "
+                        "the bin before it where their span of parallactic angle stays within the bin's limit, else "
+                        "the two bins' frames shared evenly between them). keep leaves them a bin of their own, a "
+                        "noisier frame in every target's model, as the IDL predecessor, --from-idl-setup and runs "
+                        "made before 2026-12-15 do. A resume keeps the run's own")
     p.add_argument("--verify-position", default=None, choices=["given", "peak"],
                    help="where the verify, the final grid and the candidate search read a source (default given: a "
                         "known companion or an injection at its given position, so its FAP holds, and a candidate "
@@ -2612,6 +2624,7 @@ def _protocol_config(a) -> dict:
                 **({"klip_nan_fit": a.klip_nan_fit} if getattr(a, "klip_nan_fit", None) else {}),
                 **({"nw_var": a.nw_var} if getattr(a, "nw_var", None) else {}),
                 **({"frame_crop": a.frame_crop == "on"} if getattr(a, "frame_crop", None) else {}),
+                **({"bin_tail": a.bin_tail} if getattr(a, "bin_tail", None) else {}),
                 **({"snr_noise": a.snr_noise == "on"} if getattr(a, "snr_noise", None) else {}),
                 **({"snr_min_coverage": float(a.snr_min_coverage)} if getattr(a, "snr_min_coverage", None) is not None
                    else {}),
@@ -2724,7 +2737,8 @@ def cmd_near(a):
     if not a.run_dir:
         a.run_dir = _default_run_dir(a)
         print(f"run directory: {a.run_dir}")
-    _register(a.run_dir)
+    # the command line given to main(), where a script gave one, rather than the script's own
+    _register(a.run_dir, None if getattr(a, "_argv", None) is None else [sys.argv[0]] + [str(t) for t in a._argv])
     _klip_gram_for_run(a)
     _card_for_run(a)
     _data_edits_for_run(a)                 # a near command on a check-pointed directory resumes it
@@ -2965,6 +2979,135 @@ def _subcommands() -> set:
     return {n for act in _build_parser()._actions if isinstance(act, _ap._SubParsersAction) for n in act.choices}
 
 
+def _without_run_dir(tokens) -> List[str]:
+    """Return a recorded command line's arguments without its ``--run-dir``.
+
+    Parameters
+    ----------
+    tokens : sequence of str
+        The arguments after the subcommand.
+
+    Returns
+    -------
+    rest : list of str
+        The same arguments, less ``--run-dir DIR`` and ``--run-dir=DIR``.
+    """
+    rest, skip = [], False
+    for tok in tokens:
+        if skip:
+            skip = False
+            continue
+        if tok == "--run-dir":
+            skip = True
+            continue
+        if tok.startswith("--run-dir="):
+            continue
+        rest.append(tok)
+    return rest
+
+
+def _recorded_data_args(run_dir):
+    """Return the command line that made a run, as the parser reads it, from the run registry.
+
+    The newest entry of the run that names its data (``--root`` or ``--cube``) is read again as the
+    subcommand that wrote it, as :func:`_fill_from_registry` reads it.
+
+    Parameters
+    ----------
+    run_dir : str
+        The run directory.
+
+    Returns
+    -------
+    args : argparse.Namespace or None
+        The recorded command line, None when the registry holds none that names the data.
+    """
+    import contextlib
+    import io
+    from .registry import records_for
+    names = _subcommands()
+    for rec in records_for(os.path.abspath(str(run_dir))):
+        found = _record_command(rec.get("argv") or [], names)
+        if found is None:
+            continue
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                ns, _ = _build_parser().parse_known_args([found[0], "--run-dir", str(run_dir)]
+                                                         + _without_run_dir(found[1]))
+        except SystemExit:                         # a line this version's parser refuses
+            continue
+        if getattr(ns, "root", None) or getattr(ns, "cube", None):
+            return ns
+    return None
+
+
+def _file_sha1(path: str) -> str:
+    """Return the SHA-1 of a file's bytes, read 4 MB at a time.
+
+    Parameters
+    ----------
+    path : str
+        Path of the file.
+
+    Returns
+    -------
+    digest : str
+        The hex digest.
+    """
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+#: the options that name a run's data, files or directories (:func:`_data_inputs`)
+DATA_INPUT_OPTIONS = ("root", "cube", "angles", "psf", "ref_cube")
+
+
+def _data_inputs(a) -> List[Dict[str, Any]]:
+    """Return the data a command that reads a finished run reduces, each file with its SHA-1.
+
+    ``klip-tpe rereduce`` on files other than the run's said it reduced "the default frames", the words for
+    frames without edits, whatever files they came from (a user's note of 2026-12-14).  The run's own
+    command line, where the registry holds it (:func:`_recorded_data_args`), tells the files that are the
+    run's from those that are not.  A NEAR night's north file goes into the reducer's provenance on its own.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed command line, its run directory resolved.
+
+    Returns
+    -------
+    inputs : list of dict
+        One per file or directory of :data:`DATA_INPUT_OPTIONS`: ``option``, ``path``, ``sha1`` (None
+        for a directory), ``given`` (typed on this command line, rather than restored from the run's
+        record) and ``run_record`` (True when the run's command line names the same path under that
+        option, False when it names others, None without a record).  A word such as ``--psf airy`` is
+        not a file and is left out.
+    """
+    given = _explicit_dests(getattr(a, "_argv", None))
+    rec = _recorded_data_args(a.run_dir) if getattr(a, "run_dir", None) else None
+
+    def paths(v) -> List[str]:
+        return [os.path.abspath(os.path.expanduser(str(x))) for x in ([v] if isinstance(v, str) else (v or []))]
+    out: List[Dict[str, Any]] = []
+    for dest in DATA_INPUT_OPTIONS:
+        ran = set(paths(getattr(rec, dest, None))) if rec is not None else None
+        for path in paths(getattr(a, dest, None)):
+            if os.path.isfile(path):
+                sha = _file_sha1(path)
+            elif os.path.isdir(path):
+                sha = None
+            else:
+                continue
+            out.append({"option": "--" + dest.replace("_", "-"), "path": path, "sha1": sha, "given": dest in given,
+                        "run_record": None if ran is None else path in ran})
+    return out
+
+
 def _fill_from_registry(a, argv=None) -> None:
     """Make ``klip-tpe resume`` work with no arguments, from the command line the run recorded when it started.
 
@@ -3036,17 +3179,7 @@ def _fill_from_registry(a, argv=None) -> None:
         if found is None:
             continue
         try:
-            rest, skip = [], False
-            for tok in found[1]:                       # the subcommand's arguments, less the run directory
-                if skip:
-                    skip = False
-                    continue
-                if tok == "--run-dir":
-                    skip = True
-                    continue
-                if tok.startswith("--run-dir="):
-                    continue
-                rest.append(tok)
+            rest = _without_run_dir(found[1])          # the subcommand's arguments, less the run directory
             # re-read it as the subcommand that created the run: a `near` command line
             # carries options `resume` does not define, and parse_known_args tolerates
             # flags that have since been renamed or removed.  A line that still fails says
@@ -3324,7 +3457,7 @@ def cmd_rereduce(a):
     The frames may have a line subtracted or planets added (:func:`_data_edits_for_rereduce`).  The
     final stitch at the run's weights, its S/N map and the final verify follow
     (:meth:`klip_tpe.runner.Runner.rereduce`), and ``--base-winners`` takes other configurations as the
-    winners of some annuli.
+    winners of some annuli.  The data files read go on the record with their SHA-1 (:func:`_data_inputs`).
 
     Parameters
     ----------
@@ -3374,7 +3507,7 @@ def cmd_rereduce(a):
     try:
         r.rereduce(out, verify_sources=vs, verify=not a.no_verify,
                    stitch_injections=getattr(a, "stitch_injections", None),
-                   overlap_pads=getattr(a, "overlap_pads", None), winners=winners)
+                   overlap_pads=getattr(a, "overlap_pads", None), winners=winners, inputs=_data_inputs(a))
     except ValueError as exc:
         raise SystemExit(f"rereduce: {exc}")
 
@@ -3701,7 +3834,8 @@ def cmd_replay(a):
     if space.names != log.names:
         print("WARNING: space names differ from the IDL log header; mapping by name where possible")
     cfg = RunConfig(ann_edges=a.ann_edges, n_iter=1, n_init=1, seed=a.seed, contrast0=a.contrast,
-                    calibration=CalibrationConfig(forced=[a.contrast]), edge_padding="all")   # the IDL predecessor's zones
+                    calibration=CalibrationConfig(forced=[a.contrast]),
+                    edge_padding="all", bin_tail="keep")      # the IDL predecessor's zones and bins
     r = Runner(red, space, objective, sampler, cfg, a.run_dir, throughput_fn=thr, log=lambda s: None)
     r.contrast = a.contrast
     fin = np.flatnonzero(np.isfinite(log.score))
@@ -3941,7 +4075,7 @@ def cmd_compare(a):
     cfg = RunConfig(ann_edges=list(a.ann_edges), n_iter=1, n_init=1, seed=a.seed, contrast0=a.contrast,
                     calibration=CalibrationConfig(forced=[a.contrast]), validation=ValidationConfig(n_top=1, n_valid=1),
                     fm_curve=False, save_fits=False, write_setup_files=False, param_verify=False,
-                    edge_padding="all")                  # the IDL predecessor pads every zone edge
+                    edge_padding="all", bin_tail="keep")  # the IDL predecessor pads every zone edge, keeps a short bin
     r = Runner(red, space, objective, sampler, cfg, os.path.join(a.out, "_runner"), throughput_fn=thr,
                log=lambda s: None)
     r.contrast = a.contrast

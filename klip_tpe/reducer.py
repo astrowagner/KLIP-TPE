@@ -29,14 +29,15 @@ import numpy as np
 from .injection import (InjectionModel, _check_float32_headroom, add_crop, cube_peak, inject_frames,
                         interp_order, place_source, prepare_sources)
 from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_angles, bin_by_groups,
-                   bin_frames,
+                   bin_frames, check_bin_tail,
                    bin_groups, bin_values, bins_with_data, coverage_map, derotate, destripe, frame_blocks,
                    frame_selection_mask, group_bounds, group_mean, highpass_stack, klip_annular, nw_ang_comb,
                    residual_masks, residual_noise, run_blocks, zone_indices)
 from .metrics import Source
 from .space import Config
 
-__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_nan_fit", "set_nw_var", "set_zone_center",
+__all__ = ["reducer_class", "set_klip_gram", "set_eig_cut", "set_nan_fit", "set_nw_var", "set_bin_tail",
+           "set_zone_center",
            "KLIP_GRAM_MODES", "EIG_CUT_MODES", "NAN_FIT_MODES", "NW_VAR_MODES",
            "ReductionRequest", "ReductionResult", "Reducer", "Dataset", "KLIPReducer",
            "PartitionedReducer", "EvalImages"]
@@ -891,6 +892,28 @@ def _nan_fit(p: Dict[str, Any]) -> str:
     return mode
 
 
+def _bin_tail(p: Dict[str, Any]) -> str:
+    """Return what the binning does with a short last bin under a request (:func:`klip_tpe.klip.bin_groups`).
+
+    Parameters
+    ----------
+    p : dict
+        The request's parameters, the reducer's defaults filling the rest, whose ``bin_tail`` is "keep",
+        the IDL predecessor's rule and the default, or "fold".
+
+    Returns
+    -------
+    tail : str
+        "keep" or "fold".
+
+    Raises
+    ------
+    ValueError
+        If ``bin_tail`` is neither.
+    """
+    return check_bin_tail(p.get("bin_tail"))
+
+
 def _nw_var(p: Dict[str, Any], has_nan: bool) -> bool:
     """Return whether a request's noise-weighted combination takes each pixel's variance over the frames with data.
 
@@ -1139,7 +1162,7 @@ class KLIPReducer(Reducer):
                          "use_rdi": False, "rdi_mode": "ardi", "do_destripe": False, "destripe_clip": 0.0,
                          "fm_selfsub": True, "hp_nan_aware": False, "prep_fused": True,
                          "klip_gram": "target", "inject_interp": "linear", "klip_eig_cut": "relative",
-                         "klip_nan_fit": "masked", "nw_var": "data", "frame_crop": False}
+                         "klip_nan_fit": "masked", "nw_var": "data", "frame_crop": False, "bin_tail": "keep"}
         self.defaults.update(defaults or {})
         #: whether the frames hold NaN, pixels without data beyond a detector's or a registration's edge
         self.has_nan = _holds_nan(data.cube)
@@ -1207,7 +1230,7 @@ class KLIPReducer(Reducer):
         """
         bin_ = int(max(round(float(p.get("bin", 1) or 1)), 1))
         ann_out = min(float(outrad) + float(self.zone_pad), float(self.outrad_cap))
-        return bin_angles(np.asarray(self.data.angles, float), bin_, self.dth_max_deg(ann_out))
+        return bin_angles(np.asarray(self.data.angles, float), bin_, self.dth_max_deg(ann_out), _bin_tail(p))
 
     def reference_pool(self, params: Dict[str, Any], outrad: float) -> Optional[int]:
         """Return the most references any target can have under a configuration, None where it is not known.
@@ -1378,7 +1401,7 @@ class KLIPReducer(Reducer):
             key = (k, bin_, filt > 1, n_ang, round(inrad, 2), round(outrad, 2), p["corr_thresh"], p["noise_max"],
                    p["coronoise_max"], round(float(p["angsep"]), 3), round(float(p["anglemax"]), 2),
                    bool(p["fast"]), bool(k_scan), int(n_inject), bool(fm), int(extra), int(n_sdi),
-                   round(zin, 2), round(zout, 2), crop)
+                   round(zin, 2), round(zout, 2), crop, _bin_tail(p))
             hit = self._cost_cache.get(key)
             if hit is not None:
                 return hit
@@ -1387,7 +1410,7 @@ class KLIPReducer(Reducer):
                                         p["coronoise_max"], bin_, k)
             ang = np.asarray(ds.angles, float)[keep]
             n_kept = int(ang.size)
-            m = int(bin_groups(ang, bin_, self.dth_max_deg(outrad)).max()) + 1 if n_kept else 0
+            m = int(bin_groups(ang, bin_, self.dth_max_deg(outrad), _bin_tail(p)).max()) + 1 if n_kept else 0
             # the pixels the frame-sized steps run on: the crop under frame_crop (frame_crop_window)
             npix = int(np.prod(ds.cube.shape[1:])) if crop is None else (crop[1] - crop[0]) * (crop[3] - crop[2])
             zone = np.pi * max(zout ** 2 - zin ** 2, 1.0)
@@ -2467,7 +2490,7 @@ class KLIPReducer(Reducer):
         ds = self.data
         kidx = np.flatnonzero(keep)
         a_ = np.asarray(ds.angles, float)[kidx]
-        grp = bin_groups(a_, bin_, dth)
+        grp = bin_groups(a_, bin_, dth, _bin_tail(p))
         bounds = group_bounds(grp)
         ng = bounds.size - 1
         if bin_ <= 1:
@@ -2746,14 +2769,15 @@ class KLIPReducer(Reducer):
                 c = c[keep]
         if hp_binned:
             return bin_frames(c, a_, bin_, dth, return_groups=True, threads=nth, dtype=np.float64,
-                              then=lambda bc: highpass_stack(bc, filt, nan_aware=hp_nan, threads=nth), bkeep=bkeep)
+                              then=lambda bc: highpass_stack(bc, filt, nan_aware=hp_nan, threads=nth), bkeep=bkeep,
+                              tail=_bin_tail(p))
         if filt > 1:
             c = highpass_stack(c, filt, nan_aware=hp_nan, threads=nth)
         if p["do_destripe"]:
             # reduce_near_2 L1672-1677: 90 deg (columns) then 0 deg (rows); science only
             clip = float(p["destripe_clip"])
             c = np.stack([destripe(destripe(f, 90.0, clip), 0.0, clip) for f in c])
-        return bin_frames(c, a_, bin_, dth, return_groups=True, threads=nth, bkeep=bkeep)
+        return bin_frames(c, a_, bin_, dth, return_groups=True, threads=nth, bkeep=bkeep, tail=_bin_tail(p))
 
     def reduce(self, req: ReductionRequest) -> ReductionResult:
         """Reduce the data under one request.
@@ -4832,6 +4856,36 @@ def set_frame_crop(reducer: Reducer, on: bool) -> List[Any]:
         Each KLIP reducer's, with ``frame_crop`` set.
     """
     return _set_klip_default(reducer, "frame_crop", bool(on))
+
+
+def set_bin_tail(reducer: Reducer, tail: str) -> List[Any]:
+    """Set ``bin_tail`` as the default of every KLIP reducer in a reducer.
+
+    Set it before the worker pool starts, since the workers keep the reducers they were forked with.  The
+    search's fold of ``k_klip`` counts the bins under it too (:meth:`KLIPReducer.reference_pool`), and
+    :func:`klip_tpe.feasibility.set_bin_tail` gives it to the guards.
+
+    Parameters
+    ----------
+    reducer : Reducer
+        A :class:`PartitionedReducer`, whose partitions are set, or a single reducer.
+    tail : {"keep", "fold"}
+        What the binning does with a last bin of fewer than half ``bin`` frames
+        (:func:`klip_tpe.klip.bin_groups`).
+
+    Returns
+    -------
+    done : list
+        The partitions it was set on, or ``[None]`` for a single reducer.
+    defaults : dict
+        Each KLIP reducer's, with ``bin_tail`` set.
+
+    Raises
+    ------
+    ValueError
+        If ``tail`` is neither.
+    """
+    return _set_klip_default(reducer, "bin_tail", check_bin_tail(tail))
 
 
 def set_nw_var(reducer: Reducer, mode: str) -> List[Any]:
