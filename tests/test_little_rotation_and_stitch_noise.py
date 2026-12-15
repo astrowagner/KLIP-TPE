@@ -56,7 +56,7 @@ def test_the_radial_gain_makes_the_stitch_s_noise_fall_continuously():
     law = np.array([((e + FW / 2) / (e - FW / 2)) ** prof_d["index"] for e in EDGES[1:-1]])
     tile, _, _, _ = D._stitch_cells(img, img, EDGES, "tile", _ad())
     radial, _, kw, label = D._stitch_cells(img, img, EDGES, "radial", _ad())
-    assert kw == {"vrange": (-1.0, 5.0)} and "radially scaled" in label
+    assert kw == {"vrange": (-1.0, 5.0)} and "radially scaled" in label.lower()
     assert np.abs(_band_ratio(radial, rr, keep) / law - 1).max() < 0.06
     assert _band_ratio(tile, rr, keep).max() > 1.15                 # the sawtooth
     # the displayed noise in 2 FWHM rings falls at every step
@@ -89,7 +89,7 @@ def test_the_stitch_scale_is_checked_and_set_for_a_run(monkeypatch, tmp_path):
         D.check_stitch_scale("sawtooth")
     img, _ = _stitch()
     c, i, kw, label = D._stitch_cells(img, None, None, "radial", _ad())          # no edges: one stretch
-    assert c is img and i is None and kw == {} and label == "KLIP image stretch (sigma)"
+    assert c is img and i is None and kw == {} and label == "KLIP Image Stretch (sigma)"
     monkeypatch.setattr(D, "STITCH_SCALE", "radial")
     LiveDisplay = D.LiveDisplay
     try:

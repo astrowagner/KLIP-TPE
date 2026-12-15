@@ -51,7 +51,7 @@ from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec, GridSpecFromSubplotSpec
 
 from .metrics import radprof, source_xy, star_center
-from .plots import (PHASE_COLORS, PHASE_ORDER, SEARCH_LABEL, VALID_LABEL, _annulus_records, _bins_for,
+from .plots import (PHASE_COLORS, PHASE_ORDER, VALID_LABEL, _annulus_records, _bins_for,
                     _config, _locked_rc, _metric_name, _space, load_run)
 from .runner import RunCallback
 from .winsize import (keep_window_size, open_panel_window, panel_box, prefer_x11_on_wayland,
@@ -272,6 +272,59 @@ def _fmt_hms(s: float) -> str:
 
 def _fnum(v, nd=2) -> str:
     return "--" if v is None or not np.isfinite(v) else f"{v:.{nd}f}"
+
+
+#: words title case leaves lowercase, unless they come first or right after a colon
+TITLE_MINOR = frozenset(("a", "an", "the", "and", "or", "of", "at", "in", "on", "per", "to", "vs", "by", "for",
+                         "with", "from"))
+#: the search score's axis title, as :data:`klip_tpe.plots.SEARCH_LABEL` in title case
+SEARCH_TITLE = "Search Score (Upward-Biased)"
+
+
+def _title_word(s: Any) -> str:
+    """Return a word with its first letter raised, as a title shows a label held in a variable.
+
+    ``str.title`` and ``str.capitalize`` change other letters too: ``"grid's".title()`` gives
+    ``"Grid'S"`` and ``"S/N".capitalize()`` gives ``"S/n"``.
+
+    Parameters
+    ----------
+    s : object
+        The word, or a label such as the partitions' name ("night" by default).
+
+    Returns
+    -------
+    word : str
+        The same text, its first letter in upper case.
+    """
+    s = str(s)
+    return s[:1].upper() + s[1:]
+
+
+def _title_case(s: Any) -> str:
+    """Return a label of several words in title case, as the display's titles are written.
+
+    Each word, and each part of a hyphenated word, gets its first letter raised, except the words of
+    :data:`TITLE_MINOR` where they neither come first nor follow a colon.
+
+    Parameters
+    ----------
+    s : object
+        The label, such as a validation trial's name or a subset's.
+
+    Returns
+    -------
+    title : str
+        The label in title case.
+    """
+    out, first = [], True
+    for w in str(s).split(" "):
+        if w and (first or w.lower() not in TITLE_MINOR):
+            w = "-".join(_title_word(part) for part in w.split("-"))
+        out.append(w)
+        if w:
+            first = w.endswith(":")
+    return " ".join(out)
 
 
 def _is_random_phase(p: str) -> bool:
@@ -1131,12 +1184,12 @@ def _stitch_cells(clean: Optional[np.ndarray], inj: Optional[np.ndarray], edges:
         If ``scale`` is not one of :data:`STITCH_SCALES`.
     """
     scale = check_stitch_scale(scale) or STITCH_SCALE
-    one = (clean, inj, {}, "KLIP image stretch (sigma)")
+    one = (clean, inj, {}, "KLIP Image Stretch (sigma)")
     if not edges or len(edges) < 2 or scale == "one":
         return one
     if scale == "tile":
         return (_per_tile_sigma(clean, edges), _per_tile_sigma(inj, edges), {"vrange": (-1.0, 5.0)},
-                "KLIP image stretch (each annulus' sigma)")
+                "KLIP Image Stretch (Each Annulus' sigma)")
     if clean is None or np.ndim(clean) != 2:
         return one
     kxy: List[Tuple[float, float]] = []
@@ -1148,11 +1201,11 @@ def _stitch_cells(clean: Optional[np.ndarray], inj: Optional[np.ndarray], edges:
     gain, _ = _radial_gain(clean, edges, float(ad.fwhm), kxy)
     if gain is None:
         return (_per_tile_sigma(clean, edges), _per_tile_sigma(inj, edges), {"vrange": (-1.0, 5.0)},
-                "KLIP image stretch (each annulus' sigma)")
+                "KLIP Image Stretch (Each Annulus' sigma)")
     prod = np.asarray(clean, float) * gain
     s = _robust_sigma(prod)
     out_inj = None if inj is None or np.shape(inj) != np.shape(clean) else np.asarray(inj, float) * gain / s
-    return prod / s, out_inj, {"vrange": (-1.0, 5.0)}, "KLIP image stretch (sigma, the stitch radially scaled)"
+    return prod / s, out_inj, {"vrange": (-1.0, 5.0)}, "KLIP Image Stretch (sigma, the Stitch Radially Scaled)"
 
 
 def _header_edges(path: str) -> Optional[List[float]]:
@@ -1393,7 +1446,7 @@ def panel_trace(ax, ad: AnnulusData, current: Optional[int] = None, compact: boo
     """near2m_show convergence trace: score vs evaluation colored by phase, running
     best (search), seeded default level, validated winner if known, failed as x."""
     n = ad.n
-    ax.set_title(f"search score vs evaluation  [{ad.metric_name}]", loc="left")
+    ax.set_title(f"Search Score vs Evaluation  [{ad.metric_name}]", loc="left")
     if n == 0:
         ax.text(0.5, 0.5, "collecting...", ha="center", va="center", transform=ax.transAxes)
         return
@@ -1457,15 +1510,15 @@ def panel_trace(ax, ad: AnnulusData, current: Optional[int] = None, compact: boo
         if dlo < lo:
             from matplotlib.lines import Line2D
             ax.add_line(Line2D([], [], marker="v", ls="none", ms=4, color="#8a8a8a", label="draw below the axis"))
-    ax.set_xlabel("evaluation")
-    ax.set_ylabel(SEARCH_LABEL if not compact else "score (upward-biased)")
+    ax.set_xlabel("Evaluation")
+    ax.set_ylabel(SEARCH_TITLE if not compact else "Score (Upward-Biased)")
     ax.legend(loc="lower right", ncol=3 if compact else 4, handletextpad=0.2, columnspacing=0.8)
 
 
 def panel_score_hist(ax, ad: AnnulusData):
     """near2m_snrhist: score distribution per phase group (random / guided / local) as
     fractions with Gaussian fits and means."""
-    ax.set_title("score distribution by phase", loc="left")
+    ax.set_title("Score Distribution by Phase", loc="left")
     v = ad.valid
     if v.sum() < 2:
         ax.text(0.5, 0.5, "collecting...", ha="center", va="center", transform=ax.transAxes)
@@ -1496,8 +1549,8 @@ def panel_score_hist(ax, ad: AnnulusData):
                 xg = np.linspace(lo, hi, 120)
                 ax.plot(xg, bw / (sd * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((xg - mu) / sd) ** 2), color=col, lw=1.0)
         k += 1
-    ax.set_xlabel("search score (upward-biased)")
-    ax.set_ylabel("fraction of evals")
+    ax.set_xlabel(SEARCH_TITLE)
+    ax.set_ylabel("Fraction of Evals")
     ax.legend(loc="upper left")
 
 
@@ -1563,7 +1616,7 @@ def panel_marginals(fig, spec, ad: AnnulusData, current: Optional[int] = None, n
 def panel_k(ax, ad: AnnulusData, current: Optional[int] = None):
     """near2m_kpanel: search score vs k_klip (per partition when k is per-partition),
     the running best marked; 'k not searched' when the space has no k."""
-    ax.set_title("score vs k_klip", loc="left")
+    ax.set_title("Score vs k_klip", loc="left")
     if not ad.has_k():
         ax.text(0.5, 0.5, "k_klip not searched\n(single k, no scan)", ha="center", va="center", transform=ax.transAxes)
         ax.set_xticks([])
@@ -1586,7 +1639,7 @@ def panel_k(ax, ad: AnnulusData, current: Optional[int] = None):
             jit = (j - (len(ad.partitions) - 1) / 2) * 0.12
             ax.scatter(ks[m & ~rnd] + jit, ad.y[m & ~rnd], s=12, color=cmap(j % 10), label=f"{pid}", zorder=3)
             ax.scatter(ks[m & rnd] + jit, ad.y[m & rnd], s=12, facecolor="none", edgecolor=cmap(j % 10), lw=0.8, zorder=3)
-        ax.legend(loc="best", title="partition", ncol=2, handletextpad=0.1)
+        ax.legend(loc="best", title="Partition", ncol=2, handletextpad=0.1)
     else:
         ks = np.array([ad.k_scalar(i) for i in range(ad.n)])
         m = v & np.isfinite(ks)
@@ -1602,9 +1655,9 @@ def panel_k(ax, ad: AnnulusData, current: Optional[int] = None):
         kc = ad.k_scalar(current)
         if np.isfinite(kc):
             ax.scatter([kc], [ad.y[current]], s=70, marker="s", facecolor="none", edgecolor=CUR_COLOR, lw=1.2, zorder=4)
-    ax.set_xlabel("k_klip (# PCs)" + ("  [median over selected partitions]"
+    ax.set_xlabel("k_klip (# PCs)" + ("  [Median Over Selected Partitions]"
                                      if not per_part and any(isinstance(k, dict) for k in ad.k_used) else ""))
-    ax.set_ylabel("search score")
+    ax.set_ylabel("Search Score")
     ax.set_xlim(0.5, ad.k_hi() + 0.5)
 
 
@@ -1622,7 +1675,7 @@ def _evtick(n: int) -> int:
 def panel_inclusion(ax, ad: AnnulusData, colorbar: bool = True):
     """near2m_nspanel / nightmap top: inclusion matrix eval x partition, cells colored
     by the eval's search score (failed = hatched)."""
-    ax.set_title("partition inclusion (color = search score)", loc="left")
+    ax.set_title("Partition Inclusion (Color = Search Score)", loc="left")
     ax.grid(False)
     if not ad.multi:
         ax.text(0.5, 0.5, "single partition -- selection not searched", ha="center", va="center", transform=ax.transAxes)
@@ -1651,20 +1704,20 @@ def panel_inclusion(ax, ad: AnnulusData, colorbar: bool = True):
         ax.axvline(ad.n_init + 0.5, color=_fg(), ls="--", lw=0.8)
     ax.set_yticks(range(1, npart + 1))
     ax.set_yticklabels(ad.partitions)
-    ax.set_xlabel("evaluation")
+    ax.set_xlabel("Evaluation")
     # IDL near2m_nspanel: xrange=[0.5, nev+0.5] with near2m_evtick(nev) -- the axis grows with the
     # evaluations done in THIS annulus (so it starts over at each new annulus)
     ax.set_xlim(0.5, max(n, 1) + 0.5)
     ax.xaxis.set_major_locator(matplotlib.ticker.MultipleLocator(_evtick(n)))
     ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     if colorbar:
-        ax.figure.colorbar(im, ax=ax, pad=0.01, fraction=0.05).set_label("search score", fontsize=7)
+        ax.figure.colorbar(im, ax=ax, pad=0.01, fraction=0.05).set_label("Search Score", fontsize=7)
 
 
 def panel_partition_snr(ax, ad: AnnulusData):
     """Each partition's raw S/N (score of its own image) at the evals that included it,
     with the combined raw score for reference."""
-    ax.set_title("per-partition raw S/N of included partitions", loc="left")
+    ax.set_title("Per-Partition Raw S/N of Included Partitions", loc="left")
     if not ad.multi:
         panel_score_hist(ax, ad)
         return
@@ -1682,8 +1735,8 @@ def panel_partition_snr(ax, ad: AnnulusData):
         # runs made since 2026-10-25 score the combined image only (EvalRecord.partition_snr)
         ax.text(0.5, 0.5, "per-partition S/N not computed", ha="center", va="center", transform=ax.transAxes,
                 fontsize=7, color="#666666")
-    ax.set_xlabel("evaluation")
-    ax.set_ylabel("raw S/N")
+    ax.set_xlabel("Evaluation")
+    ax.set_ylabel("Raw S/N")
     ax.set_xlim(0.5, max(n, 1) + 0.5)
     ax.legend(loc="lower right", ncol=3, handletextpad=0.2, columnspacing=0.6)
 
@@ -1692,7 +1745,7 @@ def panel_importance_live(ax, ad: AnnulusData, cs: Optional[Dict[str, Any]] = No
     """IDL ``mwcm_pimppanel`` (single-night optimizer, in place of the night-inclusion
     panel): horizontal bars of |corr(parameter, S/N)| over the finite evaluations,
     strongest first, value printed at the bar end."""
-    ax.set_title("parameter importance", fontsize=7.5)
+    ax.set_title("Parameter Importance", fontsize=7.5)
     ax.grid(False)
     cs = cs or ad.corner(None)
     y = np.asarray(cs["y"], float)
@@ -1747,7 +1800,7 @@ def panel_partition_effect(ax, ad: AnnulusData):
     outlined, so that the means stay visible on the clouds.  The tick labels drop the prefix
     all partitions share (named in the axis label) and stand on end past 10 partitions:
     20 wavelength groups' full names ran into each other."""
-    ax.set_title("partition effect (dark = included, gray = excluded)", loc="left")
+    ax.set_title("Partition Effect (Dark = Included, Gray = Excluded)", loc="left")
     v = ad.valid
     if not ad.multi or not v.any():
         ax.text(0.5, 0.5, "n/a", ha="center", va="center", transform=ax.transAxes)
@@ -1772,13 +1825,13 @@ def panel_partition_effect(ax, ad: AnnulusData):
     else:
         ax.set_xticklabels(labels)
     ax.set_xlim(0.4, len(ad.partitions) + 0.6)
-    ax.set_xlabel(f"partition ({prefix}\u2026)" if prefix else "partition")
-    ax.set_ylabel("search score")
+    ax.set_xlabel(f"Partition ({prefix}\u2026)" if prefix else "Partition")
+    ax.set_ylabel("Search Score")
 
 
 def panel_partition_count(ax, ad: AnnulusData):
     """near2m_nnpanel: score vs number of included partitions."""
-    ax.set_title("score vs # partitions included", loc="left")
+    ax.set_title("Score vs # Partitions Included", loc="left")
     v = ad.valid
     if not ad.multi or not v.any():
         ax.text(0.5, 0.5, "n/a", ha="center", va="center", transform=ax.transAxes)
@@ -1791,8 +1844,8 @@ def panel_partition_count(ax, ad: AnnulusData):
     m = v & ~rnd
     ax.scatter(cnt[m] + jit[m], ad.y[m], s=12, color=PHASE_COLORS["tpe"], label="guided")
     ax.set_xticks(range(1, len(ad.partitions) + 1))
-    ax.set_xlabel("# partitions")
-    ax.set_ylabel("search score")
+    ax.set_xlabel("# Partitions")
+    ax.set_ylabel("Search Score")
     ax.legend(loc="best")
 
 
@@ -1809,7 +1862,7 @@ def panel_contrast(ax, curves: Sequence[Tuple[str, Dict[str, Any], Dict[str, Any
     generic waiting text when there is nothing to draw."""
     has_fm = any("KLIP-FM" in lab for lab, cc, _ in curves if cc)
     if title is None:
-        title = "5-sigma contrast (injection-calibrated" + (" vs KLIP-FM)" if has_fm else ")")
+        title = "5-Sigma Contrast (Injection-Calibrated" + (" vs KLIP-FM)" if has_fm else ")")
     ax.set_title(title, loc="left")
     any_c = False
     for lab, cc, st in curves:
@@ -1839,8 +1892,8 @@ def panel_contrast(ax, curves: Sequence[Tuple[str, Dict[str, Any], Dict[str, Any
             msg = f"no preview yet:\n{placeholder}\n\n(validated curve after the annulus)"
         ax.text(0.5, 0.5, msg, ha="center", va="center", transform=ax.transAxes, fontsize=7.5, color="#555555",
                 wrap=True)
-    ax.set_xlabel("separation (arcsec)")
-    ax.set_ylabel("5-sigma contrast")
+    ax.set_xlabel("Separation (arcsec)")
+    ax.set_ylabel("5-Sigma Contrast")
 
 
 def panel_text(ax, lines: Sequence[str], fontsize: float = 7.2, family: str = "monospace", fit: bool = True,
@@ -2184,7 +2237,7 @@ def draw_kde_corner(fig, cs: Dict[str, Any], title: str, rect=(0.06, 0.06, 0.90,
             ax.set_ylabel(names[i], fontsize=7.5)
     if im is not None:
         cax = fig.add_axes([x0 + 0.45 * w, y0 + h + 0.035, 0.55 * w, 0.014])
-        fig.colorbar(im, cax=cax, orientation="horizontal").set_label("kernel-averaged search score", fontsize=7)
+        fig.colorbar(im, cax=cax, orientation="horizontal").set_label("Kernel-Averaged Search Score", fontsize=7)
         cax.tick_params(labelsize=6)
     fig.text(x0, y0 + h + 0.06, title, fontsize=9, va="bottom")
     fig.text(x0, y0 + h + 0.015,
@@ -2268,9 +2321,9 @@ def render_corner(ad: AnnulusData, out_pdf: str, current: Optional[int] = None) 
     """Multi-page corner book: page 1 = per-base corner (per-partition slots pooled);
     then one page per partition with its own block (near2m_corner / pnlandscapes)."""
     with _rc(), PdfPages(out_pdf) as pdf:
-        pages = [(None, "per-base view (per-partition slots pooled)")]
+        pages = [(None, "Per-Base View (Per-Partition Slots Pooled)")]
         if ad.replicated:
-            pages += [(pid, f"partition {pid}") for pid in ad.partitions]
+            pages += [(pid, f"Partition {pid}") for pid in ad.partitions]
         for pid, lab in pages:
             cs = ad.corner(pid)
             fig = Figure(figsize=(8.0, 9.0))
@@ -2280,7 +2333,7 @@ def render_corner(ad: AnnulusData, out_pdf: str, current: Optional[int] = None) 
             for r, e in enumerate(cs["eval"]):
                 top_rows[r] = tm[e]
             warm = np.array([_is_random_phase(ad.phases[e]) for e in cs["eval"]], bool)
-            ttl = f"{ad.run_name}  annulus {ad.annulus + 1}: search-score landscape -- {lab}"
+            ttl = f"{ad.run_name}  Annulus {ad.annulus + 1}: Search-Score Landscape -- {lab}"
             draw_corner(fig, cs, ad, ttl, warm=warm, best_pt=_best_pt(ad, cs, pid),
                         cur_pt=None if current is None else ad.eval_point(current, cs, pid),
                         cands=_cands(ad, cs, pid), top_mask=top_rows)
@@ -2292,17 +2345,17 @@ def render_landscapes(ad: AnnulusData, out_pdf: str) -> str:
     """Per-partition landscape book: kernel-smoothed score landscape and the parameter
     walk for each partition (or the whole space when not replicated)."""
     with _rc(), PdfPages(out_pdf) as pdf:
-        pages = [(pid, f"partition {pid}") for pid in ad.partitions] if ad.replicated else [(None, "all parameters")]
+        pages = [(pid, f"Partition {pid}") for pid in ad.partitions] if ad.replicated else [(None, "All Parameters")]
         for pid, lab in pages:
             cs = ad.corner(pid)
             for kind in ("kde", "walk"):
                 fig = Figure(figsize=(8.0, 9.0))
                 FigureCanvasAgg(fig)
                 if kind == "kde":
-                    draw_kde_corner(fig, cs, f"{ad.run_name} annulus {ad.annulus + 1}: kernel-smoothed landscape -- {lab}",
+                    draw_kde_corner(fig, cs, f"{ad.run_name} Annulus {ad.annulus + 1}: Kernel-Smoothed Landscape -- {lab}",
                                     best_pt=_best_pt(ad, cs, pid))
                 else:
-                    draw_walk(fig, cs, ad, f"{ad.run_name} annulus {ad.annulus + 1}: parameter walk -- {lab}")
+                    draw_walk(fig, cs, ad, f"{ad.run_name} Annulus {ad.annulus + 1}: Parameter Walk -- {lab}")
                 pdf.savefig(fig)
     return out_pdf
 
@@ -2355,39 +2408,39 @@ def _parhist_page(fig, ad: AnnulusData, cs: Dict[str, Any], title: str, current:
         a1.set_ylim(lo[k], hi[k])
         a1.set_xlim(0.5, ad.n + 0.5)
         a1.set_ylabel(names[k])
-        a1.set_xlabel("evaluation")
+        a1.set_xlabel("Evaluation")
         a2 = fig.add_subplot(gs[r, 1])
         g = np.isfinite(v)
         if g.sum() >= 2:
             a2.hist(v[g], bins=np.linspace(lo[k], hi[k], 13), color="#555555")
         a2.set_xlim(lo[k], hi[k])
         a2.set_xlabel(names[k])
-        a2.set_ylabel("N evals")
+        a2.set_ylabel("N Evals")
         a3 = fig.add_subplot(gs[r, 2])
         a3.scatter(v[rnd], y[rnd], s=8, facecolor="none", edgecolor="#999999", lw=0.7)
         a3.scatter(v[~rnd], y[~rnd], s=8, color=PHASE_COLORS["tpe"])
         a3.set_xlim(lo[k], hi[k])
         a3.set_xlabel(names[k])
-        a3.set_ylabel("search score")
+        a3.set_ylabel("Search Score")
         for ax_, hv in ((a1, "h"), (a2, "v"), (a3, "v")):
             if bp is not None and np.isfinite(bp[k]):
                 (ax_.axhline if hv == "h" else ax_.axvline)(bp[k], color="#d62728", lw=1.1)
             if cp is not None and np.isfinite(cp[k]):
                 (ax_.axhline if hv == "h" else ax_.axvline)(cp[k], color=CUR_COLOR, lw=0.9, ls="--")
         if r == 0:
-            a1.set_title("history")
-            a2.set_title("distribution")
-            a3.set_title("score vs value")
+            a1.set_title("History")
+            a2.set_title("Distribution")
+            a3.set_title("Score vs Value")
 
 
 def render_parhist_book(ad: AnnulusData, out_pdf: str, current: Optional[int] = None) -> str:
     with _rc(), PdfPages(out_pdf) as pdf:
-        pages = [(pid, f"partition {pid}") for pid in ad.partitions] if ad.replicated else [(None, "all parameters")]
+        pages = [(pid, f"Partition {pid}") for pid in ad.partitions] if ad.replicated else [(None, "All Parameters")]
         for pid, lab in pages:
             cs = ad.corner(pid)
             fig = Figure(figsize=parhist_figsize(len(cs["names"])))
             FigureCanvasAgg(fig)
-            _parhist_page(fig, ad, cs, f"{ad.run_name} annulus {ad.annulus + 1}: parameter histories -- {lab}", current)
+            _parhist_page(fig, ad, cs, f"{ad.run_name} Annulus {ad.annulus + 1}: Parameter Histories -- {lab}", current)
             pdf.savefig(fig)
     return out_pdf
 
@@ -2407,9 +2460,9 @@ def draw_edf(ax, ad: AnnulusData):
         ws = float(ad.winner["winner_score"])
         ax.axvline(ws, color=VALID_COLOR if ad.winner.get("validated") else "#444444", ls="--", lw=1.0,
                    label=("validated winner" if ad.winner.get("validated") else "winner (search score, NOT validated)") + f" {ws:.2f}")
-    ax.set_xlabel(f"search score (upward-biased)  [{ad.metric_name}]")
-    ax.set_ylabel("cumulative fraction of evaluations")
-    ax.set_title(f"{ad.run_name} annulus {ad.annulus + 1}: objective EDF", loc="left")
+    ax.set_xlabel(f"{SEARCH_TITLE}  [{ad.metric_name}]")
+    ax.set_ylabel("Cumulative Fraction of Evaluations")
+    ax.set_title(f"{ad.run_name} Annulus {ad.annulus + 1}: Objective EDF", loc="left")
     ax.legend(loc="lower right")
 
 
@@ -2454,7 +2507,7 @@ def render_nightmap(ad: AnnulusData, out: str) -> str:
     with _rc():
         fig = Figure(figsize=(8.0, sum(heights) + 2 * gap + foot + 0.9) if wide else (8.0, 7.0))
         FigureCanvasAgg(fig)
-        t = _fit_suptitle(fig, ad.run_name, f"annulus {ad.annulus + 1}: partition inclusion history")
+        t = _fit_suptitle(fig, ad.run_name, f"Annulus {ad.annulus + 1}: Partition Inclusion History")
         H = fig.bbox.height
         top = min(0.93, 0.98 - (t.get_window_extent(fig.canvas.get_renderer()).height + 0.3 * fig.dpi) / H)
         if wide:
@@ -2482,7 +2535,7 @@ def render_kbook(ad: AnnulusData, out_pdf: str) -> str:
         fig = Figure(figsize=(7.0, 5.0))
         FigureCanvasAgg(fig)
         panel_k(fig.add_subplot(111), ad)
-        fig.suptitle(f"{ad.run_name} annulus {ad.annulus + 1}: score vs k_klip", fontsize=9)
+        fig.suptitle(f"{ad.run_name} Annulus {ad.annulus + 1}: Score vs k_klip", fontsize=9)
         pdf.savefig(fig)
         if ad.has_k():
             fig = Figure(figsize=(7.0, 5.0))
@@ -2501,10 +2554,10 @@ def render_kbook(ad: AnnulusData, out_pdf: str) -> str:
                 ax.axvline(bi + 1, color="#009E73", lw=1.0, ls="--", label="best eval")
             if ad.n_init and ad.n > ad.n_init:
                 ax.axvline(ad.n_init + 0.5, color="#999999", ls=":", lw=0.8)
-            ax.set_xlabel("evaluation")
+            ax.set_xlabel("Evaluation")
             ax.set_ylabel("k_klip")
             ax.legend(loc="best", ncol=3)
-            ax.set_title(f"{ad.run_name} annulus {ad.annulus + 1}: k history per partition", loc="left")
+            ax.set_title(f"{ad.run_name} Annulus {ad.annulus + 1}: k History per Partition", loc="left")
             pdf.savefig(fig)
     return out_pdf
 
@@ -2523,9 +2576,9 @@ def render_calibration(ad: AnnulusData, info: Dict[str, Any], out: str, clean: O
         gs = GridSpec(2, 4, figure=fig, width_ratios=[1.2, 1.2, 1, 1.1], left=0.05, right=0.98, top=0.86, bottom=0.12,
                       wspace=0.35, hspace=0.6)
         note = None if inj is not None else "no images (seed eval not run)"
-        draw_image(fig.add_subplot(gs[:, 0]), clean, ad, "default config -- clean (no injection)", cmap,
+        draw_image(fig.add_subplot(gs[:, 0]), clean, ad, "Default Config -- Clean (No Injection)", cmap,
                    sources=sources, labels=clean_per_source, note=note)
-        draw_image(fig.add_subplot(gs[:, 1]), inj, ad, "default config -- injected (per-source metric)", cmap,
+        draw_image(fig.add_subplot(gs[:, 1]), inj, ad, "Default Config -- Injected (Per-Source Metric)", cmap,
                    sources=sources, labels=per_source, note=note)
         ax = fig.add_subplot(gs[0, 2:])
         ks = info.get("kscan")
@@ -2538,8 +2591,8 @@ def render_calibration(ad: AnnulusData, info: Dict[str, Any], out: str, clean: O
                 ax.axvline(kd, color=VALID_COLOR, ls="--", lw=1.0, label=f"chosen k = {kd}")
                 ax.legend(loc="lower right")
             ax.set_xlabel("k_klip")
-            ax.set_ylabel("raw score")
-            ax.set_title("k-scan of the default config", loc="left")
+            ax.set_ylabel("Raw Score")
+            ax.set_title("k-Scan of the Default Config", loc="left")
         else:
             ax.text(0.5, 0.5, "no k-scan (k fixed or scan disabled)", ha="center", va="center", transform=ax.transAxes)
             ax.set_xticks([])
@@ -2554,9 +2607,9 @@ def render_calibration(ad: AnnulusData, info: Dict[str, Any], out: str, clean: O
         lines.append(f"target window {target[0]:.1f} - {target[1]:.1f}   forced = {info.get('forced', 0) or 0:g}")
         lines.append(f"final contrast {info.get('contrast', np.nan):.3e}   median S/N {_fnum(info.get('snr'))}")
         panel_text(ax, lines, fontsize=7.5)
-        ax.set_title("contrast-targeting trials", loc="left")
-        fig.suptitle(f"{ad.run_name}: injection-contrast calibration -- annulus {ad.annulus + 1}/{ad.nann}  "
-                     f"[{ad.inrad:.1f}, {ad.outrad:.1f}] px   metric: {ad.metric_name}", fontsize=10)
+        ax.set_title("Contrast-Targeting Trials", loc="left")
+        fig.suptitle(f"{ad.run_name}: Injection-Contrast Calibration -- Annulus {ad.annulus + 1}/{ad.nann}  "
+                     f"[{ad.inrad:.1f}, {ad.outrad:.1f}] px   Metric: {ad.metric_name}", fontsize=10)
         fig.savefig(out)
     return out
 
@@ -2611,8 +2664,8 @@ def render_validation(ad: AnnulusData, table: List[Dict[str, Any]], out: str, in
                             + ("\n(winner)" if winner_eval is not None and int(r.get("eval_index", -1)) == winner_eval else "")
                             for c, r in enumerate(table)])
         ax.set_xlim(-0.6, max(len(table) - 1, 0) + 0.6)
-        ax.set_ylabel(f"score  [{ad.metric_name}]")
-        ax.set_title("search vs validated score per candidate", loc="left")
+        ax.set_ylabel(f"Score  [{ad.metric_name}]")
+        ax.set_title("Search vs Validated Score per Candidate", loc="left")
         ax.legend(loc="best")
         ax2 = fig.add_subplot(gs[0, 1])
         lines = ["cand  eval   search   valid    trials"]
@@ -2636,18 +2689,18 @@ def render_validation(ad: AnnulusData, table: List[Dict[str, Any]], out: str, in
             lines.append(f"(elected at {_fnum(fresh[1])}, the largest of the")
             lines.append("medians, so high on its own draws)")
         panel_text(ax2, lines, fontsize=7)
-        draw_image(fig.add_subplot(gs[0, 2]), inj, ad, "winner: committed injected trial (raw S/N)", cmap,
+        draw_image(fig.add_subplot(gs[0, 2]), inj, ad, "Winner: Committed Injected Trial (Raw S/N)", cmap,
                    sources=sources, labels=per_source, note=None if inj is not None else "no committed image")
         if fm is not None:
             sub = GridSpecFromSubplotSpec(2, 1, subplot_spec=gs[0, 3], hspace=0.5)
-            draw_image(fig.add_subplot(sub[0]), clean, ad, "winner: clean reduction", cmap,
+            draw_image(fig.add_subplot(sub[0]), clean, ad, "Winner: Clean Reduction", cmap,
                        note=None if clean is not None else "no clean image")
-            draw_image(fig.add_subplot(sub[1]), fm, ad, "winner: KLIP-FM response (test spiral)", cmap,
+            draw_image(fig.add_subplot(sub[1]), fm, ad, "Winner: KLIP-FM Response (Test Spiral)", cmap,
                        flatten=False, vrange=_fm_range(fm))
         else:
-            draw_image(fig.add_subplot(gs[0, 3]), clean, ad, "winner: clean reduction", cmap,
+            draw_image(fig.add_subplot(gs[0, 3]), clean, ad, "Winner: Clean Reduction", cmap,
                        note=None if clean is not None else "no clean image")
-        fig.suptitle(f"{ad.run_name}: validation -- annulus {ad.annulus + 1}/{ad.nann}", fontsize=10)
+        fig.suptitle(f"{ad.run_name}: Validation -- Annulus {ad.annulus + 1}/{ad.nann}", fontsize=10)
         fig.savefig(out)
     return out
 
@@ -2742,8 +2795,8 @@ class StepImages:
         How the stitched image cells are scaled (:func:`_stitch_cells`): the noise put on one power
         law in radius, each tile over its own sigma, or one stretch.  None takes
         :data:`STITCH_SCALE`.  The S/N cells are the stitch's own in every case.
-    stitch_label : str, default "Stitched best"
-        Name of the stitched cells, "Final stitch" on the run's last frame.
+    stitch_label : str, default "Stitched Best"
+        Name of the stitched cells, "Final Stitch" on the run's last frame.
     inj_model : ndarray or None, default None
         The injected-PSF model of the best evaluation's sources, the IDL predecessor's ``disp_injmdl``.
     inj_model_note : str or None, default None
@@ -2787,8 +2840,8 @@ class StepImages:
     #: cell can say so instead of promising a model "(after 1st best)" that never comes
     fm_unavailable: Optional[str] = None
     fm_sources: Optional[List[Tuple[float, float, float]]] = None
-    fm_label: str = "KLIP-FM response"
-    cur_label: Optional[str] = None                # title prefix of the current cells (default "eval N")
+    fm_label: str = "KLIP-FM Response"
+    cur_label: Optional[str] = None                # title prefix of the current cells (default "Eval N")
     stitch_clean: Optional[np.ndarray] = None      # running stitch (multi-annulus); None = the best images (annulus 1)
     stitch_inj: Optional[np.ndarray] = None
     stitch_sources: Optional[List[Tuple[float, float, float]]] = None
@@ -2797,9 +2850,9 @@ class StepImages:
     stitch_edges: Optional[List[float]] = None
     #: how the stitched image cells are scaled (:func:`_stitch_cells`); None takes STITCH_SCALE
     stitch_scale: Optional[str] = None
-    #: what the stitched cells are called: "Stitched best" (the running stitch, the IDL
-    #: predecessor's name) or "Final stitch" (the run's last frame, :meth:`LiveDisplay.on_finish`)
-    stitch_label: str = "Stitched best"
+    #: what the stitched cells are called: "Stitched Best" (the running stitch, the IDL
+    #: predecessor's name) or "Final Stitch" (the run's last frame, :meth:`LiveDisplay.on_finish`)
+    stitch_label: str = "Stitched Best"
     inj_model: Optional[np.ndarray] = None         # injected-PSF model image of the best eval (IDL disp_injmdl)
     inj_model_note: Optional[str] = None           # what the injected-PSF cell says without one
     cur_override: Optional[Dict[str, Any]] = None  # validation trials: sources / per_source / raw_per_source /
@@ -2933,39 +2986,39 @@ def render_step_classic(ad: AnnulusData, i: int, images: StepImages, out_png: Op
         best_ps = ad.per_source[bi] if 0 <= bi < ad.n else []
         y_i = ad.y[i] if 0 <= i < ad.n else np.nan
         y_b = ad.y[bi] if 0 <= bi < ad.n else np.nan
-        b_who = f"best (eval {bi + 1})"
+        b_who = f"Best (Eval {bi + 1})"
         if images.best_sources is not None:        # the image's own injections; see StepImages
             other = not _same_sources(images.best_sources, best_src)
             best_src = list(images.best_sources)
             best_ps = list(images.best_labels or [])
             if other and images.best_trial:        # another trial's picture, with its own values
-                b_who = f"best (eval {bi + 1}, {images.best_trial})"
+                b_who = f"Best (Eval {bi + 1}, {_title_case(images.best_trial)})"
                 y_b = _label_stat(best_ps)
         note = images.note
-        cl = images.cur_label or f"eval {i + 1}"
+        cl = images.cur_label or f"Eval {i + 1}"
         # row 1: images.  A known companion is measured on the CLEAN reductions -- the ones
         # with no injected sources anywhere near it -- so those two cells carry its S/N and
         # the injected cells only circle it.
         k_cur = known_snr(ad, images.cur_clean)
         k_best = known_snr(ad, images.best_clean)
-        draw_image(fig.add_subplot(gs[0, 0]), images.cur_clean, ad, f"{cl}: clean (no injection)", cmap,
+        draw_image(fig.add_subplot(gs[0, 0]), images.cur_clean, ad, f"{cl}: Clean (No Injection)", cmap,
                    sources=cur_src, labels=cur_cps, note=note, known_labels=k_cur)
         d_i = _eval_draws(ad, i) if 0 <= i < ad.n else None
         d_b = _eval_draws(ad, bi) if (0 <= bi < ad.n and images.best_sources is None) else None
-        mean_i = f" (mean of {d_i[0]} draws, last shown)" if d_i else ""
-        mean_b = f" (mean of {d_b[0]} draws, last shown)" if d_b else ""
+        mean_i = f" (Mean of {d_i[0]} Draws, Last Shown)" if d_i else ""
+        mean_b = f" (Mean of {d_b[0]} Draws, Last Shown)" if d_b else ""
         draw_image(fig.add_subplot(gs[0, 1]), images.cur_inj, ad,
-                   f"{cl}: injected  score {_fnum(y_i)}{mean_i}", cmap, sources=cur_src, labels=cur_ps, note=note)
+                   f"{cl}: Injected  Score {_fnum(y_i)}{mean_i}", cmap, sources=cur_src, labels=cur_ps, note=note)
         draw_image(fig.add_subplot(gs[0, 2]), images.best_inj, ad,
-                   f"{b_who}: injected  score {_fnum(y_b)}{mean_b}", cmap, sources=best_src, labels=best_ps,
+                   f"{b_who}: Injected  Score {_fnum(y_b)}{mean_b}", cmap, sources=best_src, labels=best_ps,
                    note=note)
-        draw_image(fig.add_subplot(gs[0, 3]), images.best_clean, ad, f"best (eval {bi + 1}): clean", cmap,
+        draw_image(fig.add_subplot(gs[0, 3]), images.best_clean, ad, f"Best (Eval {bi + 1}): Clean", cmap,
                    note=note, known_labels=k_best)
         # row 2: S/N maps + trace
         draw_image(fig.add_subplot(gs[1, 0]), _snr_map(images.cur_inj, ad, cur_src, noise=images.cur_noise), ad,
-                   f"{cl}: S/N map (injected)", cmap, sources=cur_src, snr=True, note=note)
+                   f"{cl}: S/N Map (Injected)", cmap, sources=cur_src, snr=True, note=note)
         draw_image(fig.add_subplot(gs[1, 1]), _snr_map(images.best_inj, ad, best_src, noise=images.best_noise), ad,
-                   "best: S/N map (injected)", cmap, sources=best_src, snr=True, note=note)
+                   "Best: S/N Map (Injected)", cmap, sources=best_src, snr=True, note=note)
         panel_trace(fig.add_subplot(gs[1, 2:4]), ad, current=i)
         # row 3
         panel_marginals(fig, gs[2, 0:2], ad, current=i)
@@ -2985,8 +3038,8 @@ def render_step_classic(ad: AnnulusData, i: int, images: StepImages, out_png: Op
         else:
             ax_t = fig.add_subplot(gs[0:2, 4])
         panel_text(ax_t, _step_text(ad, i, bi, elapsed_s, eta_s, timing))
-        ttl = (f"{ad.run_name}   annulus {ad.annulus + 1}/{ad.nann}  [{ad.inrad:.1f}, {ad.outrad:.1f}] px "
-               f"({ad.inrad * ad.pxscale:.2f}-{ad.outrad * ad.pxscale:.2f}\")   eval {i + 1}/{ad.n_iter}   {step_label}")
+        ttl = (f"{ad.run_name}   Annulus {ad.annulus + 1}/{ad.nann}  [{ad.inrad:.1f}, {ad.outrad:.1f}] px "
+               f"({ad.inrad * ad.pxscale:.2f}-{ad.outrad * ad.pxscale:.2f}\")   Eval {i + 1}/{ad.n_iter}   {step_label}")
         fig.suptitle(ttl, fontsize=11, x=0.035, ha="left")
         fig.text(0.99, 0.965, f"metric: {ad.metric_name}  --  scores are SEARCH scores (upward-biased); validated = raw metric on fresh injections",
                  ha="right", fontsize=7.5, color="#555555")
@@ -3046,14 +3099,14 @@ def _snr_title(who: str, raw: float, y: float, nsrc: int, draws) -> str:
     two), and an evaluation of several draws (:func:`_eval_draws`) scores the mean of its
     draws' scores, so the title says which, the values on a second line.  The images are the
     last draw's, which :func:`_draw_caption` names in the cell."""
-    stat = ("mean" if nsrc == 2 else "median") if nsrc > 1 else ""
+    stat = ("Mean" if nsrc == 2 else "Median") if nsrc > 1 else ""
     both = np.isfinite(raw) and np.isfinite(y)
     if draws is None:
         head = f"{who} {stat} S/N" if stat else f"{who} S/N"
         if both:
             return f"{head}  orig {raw:.2f} / corr {y:.2f}"
         return f"{head} = {y:.2f}" if np.isfinite(y) else f"{who} SNR"
-    head = f"{who} S/N, mean of {draws[0]} draws" + (f"' {stat}s" if stat else "")
+    head = f"{who} S/N, Mean of {draws[0]} Draws" + (f"' {stat}s" if stat else "")
     if both:
         return f"{head}\norig {raw:.2f} / corr {y:.2f}"
     return f"{head}\n{y:.2f}" if np.isfinite(y) else head
@@ -3129,7 +3182,7 @@ def panel_convergence_idl(ax, ad: AnnulusData, current: Optional[int] = None):
             idx = np.where(g)[0][-20:]
             slope = np.polyfit(ev[idx], sma20[idx], 1)[0]
         sstr = "n/a" if not np.isfinite(slope) else f"{slope:+.3f}"
-        ax.set_title(f"TPE convergence  (SMA20 slope {sstr}/eval)  [{ad.metric_name}]", fontsize=7.5)
+        ax.set_title(f"TPE Convergence  (SMA20 Slope {sstr}/eval)  [{ad.metric_name}]", fontsize=7.5)
         # unclipped: a floored trial sits on the bottom edge
         if rnd.any():
             ax.scatter(ev[rnd], y[rnd], s=12, facecolor="none", edgecolor="#9a9a9a", lw=0.7, clip_on=False)
@@ -3157,12 +3210,12 @@ def panel_convergence_idl(ax, ad: AnnulusData, current: Optional[int] = None):
         if ad.n_init and n > ad.n_init:
             ax.axvline(ad.n_init - 0.5, color="#777777", ls=":", lw=0.7)
     else:
-        ax.set_title("TPE convergence", fontsize=7.5)
+        ax.set_title("TPE Convergence", fontsize=7.5)
         lo, hi = 0.0, 1.0
     ax.set_xlim(-0.5, max(n - 1, 0) + 0.5 if n < 2 else n - 0.5)
-    ax.set_xlabel("evaluation")
+    ax.set_xlabel("Evaluation")
     nsrc = len(ad.sources[-1]) if (n and ad.sources and ad.sources[-1]) else 0
-    ax.set_ylabel(f"{'mean' if nsrc == 2 else 'median'} S/N")
+    ax.set_ylabel(f"{'Mean' if nsrc == 2 else 'Median'} S/N")
     # color-coded flowing legend (IDL): one word per series
     x = 0.01
     series = [("warm-up/explore ", "#9a9a9a"), ("TPE ", c_tpe), ("local ", c_loc), ("SMA20 ", c_s20),
@@ -3185,11 +3238,11 @@ def panel_convergence_idl(ax, ad: AnnulusData, current: Optional[int] = None):
 def panel_snrhist_h(ax, ad: AnnulusData, yr):
     """IDL ``near2m_snrhist_h``: rotated marginal score histogram sharing the convergence
     panel's y-range; gray = random, color = TPE / local, Gaussian fits."""
-    ax.set_title("S/N dist", fontsize=7.5)
+    ax.set_title("S/N Dist", fontsize=7.5)
     v = ad.valid
     ax.set_ylim(*yr)
     ax.set_yticklabels([])
-    ax.set_xlabel("fraction of evals")
+    ax.set_xlabel("Fraction of Evals")
     if v.sum() < 2:
         return
     y = ad.y[v]
@@ -3231,7 +3284,7 @@ def panel_contrast_idl(ax, curves, contrast: float, placeholder: Optional[str] =
     points of every annulus in order of separation.  A narrow annulus' grid has one separation,
     which a line and a band alone do not draw (a user's note of 2026-11-10)."""
     grid = any(lab.startswith("injection grid") for lab, cc, _ in curves if cc)
-    ax.set_title("SNR=5 contrast (injection grid)" if grid else "SNR=5 contrast (inj-calibrated)", fontsize=7.5)
+    ax.set_title("SNR=5 Contrast (Injection Grid)" if grid else "SNR=5 Contrast (Inj-Calibrated)", fontsize=7.5)
     any_c = False
     pts = []                                # the injection grid's points: (r, median, p16, p84)
     for lab, cc, st in curves:
@@ -3301,8 +3354,8 @@ def panel_contrast_idl(ax, curves, contrast: float, placeholder: Optional[str] =
     else:
         msg = placeholder or "after first best..."
         ax.text(0.5, 0.5, msg, ha="center", va="center", transform=ax.transAxes, fontsize=6.5, color="#888888", wrap=True)
-    ax.set_xlabel('separation (")')
-    ax.set_ylabel("SNR=5 contrast")
+    ax.set_xlabel('Separation (")')
+    ax.set_ylabel("SNR=5 Contrast")
 
 
 #: decimals a BEST / TEST line gives a parameter that two significant digits cannot tell apart:
@@ -3856,7 +3909,7 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         y_i, y_b = (ad.y[i] if n_ok else np.nan), (ad.y[bi] if b_ok else np.nan)
         raw_i, raw_b = (ad.raw[i] if n_ok else np.nan), (ad.raw[bi] if b_ok else np.nan)
         who_b = "Best"
-        t_best = f"Best (eval {bi + 1})" if b_ok else "Best"
+        t_best = f"Best (Eval {bi + 1})" if b_ok else "Best"
         if images.best_sources is not None:        # the image's own injections; see StepImages
             other = not _same_sources(images.best_sources, best_src)
             best_src = list(images.best_sources)
@@ -3865,9 +3918,9 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
             if other:                              # another trial than the history's at bi
                 y_b, raw_b = _label_stat(best_ps), np.nan
                 if images.best_trial:
-                    who_b = f"Best ({images.best_trial})"
+                    who_b = f"Best ({_title_case(images.best_trial)})"
                     # the picture is that trial's, with its injections, not eval bi's search draw
-                    t_best = f"Best (eval {bi + 1}, {images.best_trial})" if b_ok else who_b
+                    t_best = f"Best (Eval {bi + 1}, {_title_case(images.best_trial)})" if b_ok else who_b
         if images.cur_override:                    # validation trial in the current cells
             ov = images.cur_override
             cur_src = list(ov.get("sources") or [])
@@ -3899,8 +3952,8 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         # stretch (stitch_scale); the S/N cells below are the stitch's own
         st_e = images.stitch_edges if images.stitch_clean is not None else None
         st_c, st_i, st_kw, st_cb = _stitch_cells(st_clean, st_inj, st_e, images.stitch_scale, ad)
-        st_name = images.stitch_label or "Stitched best"
-        st_snr = "Stitched SNR" if st_name == "Stitched best" else f"{st_name} SNR"
+        st_name = images.stitch_label or "Stitched Best"
+        st_snr = "Stitched SNR" if st_name == "Stitched Best" else f"{st_name} SNR"
 
         def cell(x0, y0, y1, img, title, **kw):
             ax = _sq_box(fig, x0, y0, x0 + colw, y1)
@@ -3917,10 +3970,10 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         # ---- row 1: images ---------------------------------------------------------
         t0 = images.cur_label or f"Ann {ad.annulus + 1}/{ad.nann}  Eval {i + 1}/{ad.n_iter}"
         cell(xs[0], img_y0, img_y1, images.cur_inj, t0)
-        cell(xs[1], img_y0, img_y1, images.cur_clean, "Test (no inj)")
+        cell(xs[1], img_y0, img_y1, images.cur_clean, "Test (No Inj)")
         cell(xs[2], img_y0, img_y1, images.best_inj, t_best)
-        cell(xs[3], img_y0, img_y1, st_c, f"{st_name} (no inj)", **st_kw)
-        cell(xs[4], img_y0, img_y1, st_i, f"{st_name} (with inj)", **st_kw)
+        cell(xs[3], img_y0, img_y1, st_c, f"{st_name} (No Inj)", **st_kw)
+        cell(xs[4], img_y0, img_y1, st_i, f"{st_name} (With Inj)", **st_kw)
         cax = _box(fig, cbx0, img_y0 + 0.012, cbx0 + cbw, img_y1 - 0.012)
         fig.colorbar(matplotlib.cm.ScalarMappable(norm=mcolors.Normalize(-1, 5), cmap=cmap), cax=cax)
         cax.set_ylabel(st_cb, fontsize=6.5)
@@ -3941,10 +3994,10 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
             cap = _draw_caption(d)
             if cap and img_ is not None:
                 ax_.text(0.03, 0.97, cap, transform=ax_.transAxes, fontsize=6, color=SRC_COLOR, va="top", ha="left")
-        cell(xs[1], st_y0, st_y1, _snr_map(images.cur_clean, ad, cur_src, noise=images.cur_noise), "Test S/N (no inj)",
+        cell(xs[1], st_y0, st_y1, _snr_map(images.cur_clean, ad, cur_src, noise=images.cur_noise), "Test S/N (No Inj)",
              sources=cur_src, labels=[_lbl(None if c is None else float(c)) for c in cur_cps] or None, snr=True)
-        cell(xs[3], st_y0, st_y1, _snr_map(st_clean, ad, None, noise=st_noise), f"{st_snr} (no inj)", snr=True)
-        cell(xs[4], st_y0, st_y1, _snr_map(st_inj, ad, st_src, noise=st_noise), f"{st_snr} (with inj)", sources=st_src,
+        cell(xs[3], st_y0, st_y1, _snr_map(st_clean, ad, None, noise=st_noise), f"{st_snr} (No Inj)", snr=True)
+        cell(xs[4], st_y0, st_y1, _snr_map(st_inj, ad, st_src, noise=st_noise), f"{st_snr} (With Inj)", sources=st_src,
              labels=st_lab, snr=True)
         cax = _box(fig, cbx0, st_y0 + 0.012, cbx0 + cbw, st_y1 - 0.012)
         fig.colorbar(matplotlib.cm.ScalarMappable(norm=mcolors.Normalize(*SNR_RANGE), cmap=cmap), cax=cax)
@@ -3960,36 +4013,36 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         ax = _box(fig, xf0, chA0, xf0 + sqw, chA1)
         fm_ok = images.fm_image is not None and np.ndim(images.fm_image) == 2 and np.isfinite(images.fm_image).any()
         if fm_ok:
-            draw_image(ax, images.fm_image, ad, "KLIP-FM model (best)", cmap, flatten=False, scale="symlog")
+            draw_image(ax, images.fm_image, ad, "KLIP-FM Model (Best)", cmap, flatten=False, scale="symlog")
         else:
             ax.set_xticks([]); ax.set_yticks([])
             ax.text(0.5, 0.5, getattr(images, "fm_unavailable", None) or "(after 1st best)",
                     ha="center", va="center", transform=ax.transAxes, fontsize=6.5)
-        ax.set_title("KLIP-FM model (best)  [symlog]", fontsize=7.5)
+        ax.set_title("KLIP-FM Model (Best)  [symlog]", fontsize=7.5)
         ax = _box(fig, xi0, chA0, xi0 + sqw, chA1)
         im_ok = images.inj_model is not None and np.ndim(images.inj_model) == 2 and np.isfinite(images.inj_model).any()
         if im_ok:
-            draw_image(ax, images.inj_model, ad, "injected PSF (best)", cmap, flatten=False,
+            draw_image(ax, images.inj_model, ad, "Injected PSF (Best)", cmap, flatten=False,
                        vrange=(0.0, float(np.nanmax(images.inj_model)) or 1.0))
         else:
             ax.set_xticks([]); ax.set_yticks([])
             ax.text(0.5, 0.5, getattr(images, "inj_model_note", None) or "(after 1st best)", ha="center",
                     va="center", transform=ax.transAxes, fontsize=6.5, wrap=True)
-        ax.set_title("injected PSF (best)", fontsize=7.5)
+        ax.set_title("Injected PSF (Best)", fontsize=7.5)
         # ---- row B: partition inclusion | contrast -------------------------------------
         plabel = str(getattr(ad, "partition_label", None) or "night")
         ax = _box(fig, cxa0, chB0, cxa1, chB1)
         if ad.multi:
             panel_inclusion(ax, ad, colorbar=False)
             ax.set_title("", loc="left")
-            ax.set_title(f"{plabel} inclusion (color=SNR)", fontsize=7.5)
-            ax.set_ylabel(plabel)
+            ax.set_title(f"{_title_word(plabel)} Inclusion (Color=SNR)", fontsize=7.5)
+            ax.set_ylabel(_title_word(plabel))
         else:                                   # single night: IDL mwcm_pimppanel instead
             panel_importance_live(ax, ad)
         panel_contrast_idl(_box(fig, cxb0, chB0, cxb1, chB1), curves, float(ad.contrast[i]) if n_ok else np.nan,
                            placeholder=contrast_note)
         # ---- right column: title, BEST / TEST blocks -------------------------------------
-        fig.text((hx0 + hx1) / 2 - 0.02, 0.982, f"{ad.run_name}  --  annulus {ad.annulus + 1}/{ad.nann}  TPE optimization",
+        fig.text((hx0 + hx1) / 2 - 0.02, 0.982, f"{ad.run_name}  --  Annulus {ad.annulus + 1}/{ad.nann}  TPE Optimization",
                  ha="center", va="top", fontsize=10.5)
         if step_label:
             fig.text(lx0, 0.985, step_label, fontsize=8, va="top", color="#00d000")
@@ -4031,11 +4084,11 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
         npart = len(ad.partitions)
         if pid is not None:
             j = [str(p) for p in ad.partitions].index(str(pid)) + 1
-            scope = f"   ({plabel} {j} of {npart}: {pid}, {len(cs['y'])} evals incl. it)"
+            scope = f"   ({_title_word(plabel)} {j} of {npart}: {pid}, {len(cs['y'])} Evals Incl. It)"
         else:
-            scope = (f"   ({npart} {plabel}s pooled, 1 point per {plabel} per eval)"
+            scope = (f"   ({npart} {_title_word(plabel)}s Pooled, 1 Point per {_title_word(plabel)} per Eval)"
                      if ad.replicated and npart > 1 else "")
-        cells = draw_corner(fig, cs, ad, f"S/N landscape -- {stat} S/N{scope}",
+        cells = draw_corner(fig, cs, ad, f"S/N Landscape -- {_title_word(stat)} S/N{scope}",
                             rect=crect, warm=warm,
                             best_pt=_best_pt(ad, cs, pid), cur_pt=cur_pt, cands=_cands(ad, cs, pid),
                             top_mask=top_rows, compact=True, max_points=CORNER_MAX_POINTS) or {}
@@ -4066,8 +4119,8 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
             ax = _box(fig, *prov)
             panel_partition_effect(ax, ad)
             ax.set_title("", loc="left")
-            ax.set_title(f"{plabel} effect ({'black' if white else 'white'}=in, gray=out)", fontsize=7)
-            ax.set_xlabel(plabel); ax.set_ylabel(f"{stat} S/N", fontsize=6.5)
+            ax.set_title(f"{_title_word(plabel)} Effect ({'Black' if white else 'White'}=In, Gray=Out)", fontsize=7)
+            ax.set_xlabel(_title_word(plabel)); ax.set_ylabel(f"{_title_word(stat)} S/N", fontsize=6.5)
             ax.tick_params(labelsize=6)
             if npart > 10:
                 ax.set_xticklabels([t.get_text() for t in ax.get_xticklabels()], rotation=90, fontsize=6)
@@ -4078,8 +4131,8 @@ def render_step(ad: AnnulusData, i: int, images: StepImages, out_png: Optional[s
             if ax.get_legend():
                 ax.get_legend().remove()
             ax.set_title("", loc="left")
-            ax.set_title(f"S/N vs # {plabel}s", fontsize=7)
-            ax.set_xlabel(f"# {plabel}s"); ax.set_ylabel(f"{stat} S/N", fontsize=6.5)
+            ax.set_title(f"S/N vs # {_title_word(plabel)}s", fontsize=7)
+            ax.set_xlabel(f"# {_title_word(plabel)}s"); ax.set_ylabel(f"{_title_word(stat)} S/N", fontsize=6.5)
             ax.tick_params(labelsize=6)
             ax_cnt = ax
             panels.append(_RhsAxes(ax, rend, pref_w=min(npart, 10) * _tick_pitch(ax, rend, 2.2)))
@@ -4257,7 +4310,7 @@ def _pages(ad: AnnulusData):
     """(label, corner-set) per page: one page per partition (IDL 'Night N') or one global page."""
     if ad.replicated and ad.partitions:
         return [(f"{pid}", ad.corner(pid)) for pid in ad.partitions]
-    return [("all", ad.corner(None))]
+    return [("All", ad.corner(None))]
 
 
 def _subplots(nrow, ncol, figsize=(8, 6), squeeze=True):
@@ -4281,8 +4334,8 @@ def render_importance(ad: AnnulusData, out_pdf: str) -> str:
             for k, j in enumerate(order):
                 if np.isfinite(eta[j]):
                     ax.text(eta[j] + 0.002, k, f"{eta[j]:.2f}", va="center", fontsize=7)
-            ax.set_xlabel("main-effect variance fraction (eta^2)")
-            ax.set_title(f"{ad.run_name}  annulus {ad.annulus + 1}  {label}: parameter importance  (n={cs['y'].size})", fontsize=9)
+            ax.set_xlabel("Main-Effect Variance Fraction (eta^2)")
+            ax.set_title(f"{ad.run_name}  Annulus {ad.annulus + 1}  {label}: Parameter Importance  (n={cs['y'].size})", fontsize=9)
             fig.tight_layout()
             pdf.savefig(fig)
             pass
@@ -4314,10 +4367,10 @@ def render_paracoord(ad: AnnulusData, out_pdf: str, max_lines: int = 3000) -> st
                 ax.axvline(j, color="k", lw=0.5, alpha=0.4)
             ax.set_xticks(xs)
             ax.set_xticklabels(cs["names"], rotation=45, ha="right", fontsize=8)
-            ax.set_ylim(-0.02, 1.02); ax.set_ylabel("normalized parameter value")
+            ax.set_ylim(-0.02, 1.02); ax.set_ylabel("Normalized Parameter Value")
             sm = cm.ScalarMappable(norm=norm, cmap="viridis"); sm.set_array([])
-            fig.colorbar(sm, ax=ax, pad=0.01).set_label("search score")
-            ax.set_title(f"{ad.run_name}  annulus {ad.annulus + 1}  {label}: parallel coordinates (color = score)", fontsize=9)
+            fig.colorbar(sm, ax=ax, pad=0.01).set_label("Search Score")
+            ax.set_title(f"{ad.run_name}  Annulus {ad.annulus + 1}  {label}: Parallel Coordinates (Color = Score)", fontsize=9)
             ax.legend(loc="upper right", fontsize=8)
             fig.tight_layout()
             pdf.savefig(fig)
@@ -4343,8 +4396,8 @@ def render_rank(ad: AnnulusData, out_pdf: str) -> str:
             b = np.nanargmax(y)
             ax.scatter([X[b, j1]], [X[b, j2]], marker="*", s=160, facecolor="none", edgecolor="red", lw=1.5, label="best")
             ax.set_xlabel(f"{cs['names'][j1]}  (eta^2 {eta[j1]:.2f})"); ax.set_ylabel(f"{cs['names'][j2]}  (eta^2 {eta[j2]:.2f})")
-            fig.colorbar(sc, ax=ax).set_label("score rank (high = better)")
-            ax.set_title(f"{ad.run_name}  annulus {ad.annulus + 1}  {label}: rank (top-2 eta^2 parameters)", fontsize=9)
+            fig.colorbar(sc, ax=ax).set_label("Score Rank (High = Better)")
+            ax.set_title(f"{ad.run_name}  Annulus {ad.annulus + 1}  {label}: Rank (Top-2 eta^2 Parameters)", fontsize=9)
             ax.legend(fontsize=8)
             fig.tight_layout()
             pdf.savefig(fig)
@@ -4380,9 +4433,9 @@ def render_slice(ad: AnnulusData, out_pdf: str) -> str:
                             mids.append(np.median(x[m])); meds.append(np.median(y[m]))
                     ax.plot(mids, meds, color="k", lw=1.2)
                 ax.axvline(x[b], color="red", lw=1.0)
-                ax.set_xlabel(cs["names"][j], fontsize=8); ax.set_ylabel("score", fontsize=8)
+                ax.set_xlabel(cs["names"][j], fontsize=8); ax.set_ylabel("Score", fontsize=8)
                 ax.tick_params(labelsize=7)
-            fig.suptitle(f"{ad.run_name}  annulus {ad.annulus + 1}  {label}: objective vs parameter (slices); red = best", fontsize=9)
+            fig.suptitle(f"{ad.run_name}  Annulus {ad.annulus + 1}  {label}: Objective vs Parameter (Slices), Red = Best", fontsize=9)
             fig.tight_layout(rect=(0, 0, 1, 0.97))
             pdf.savefig(fig)
             pass
@@ -4396,11 +4449,11 @@ def render_products_sheet(run_dir: str, ia: int, out_pdf: str, run: Optional[Dic
     from matplotlib.backends.backend_pdf import PdfPages
     ad = annulus_from_run(run_dir, ia, run)
     d = os.path.join(run_dir, f"annulus{ia + 1:02d}")
-    items = [("winner: injected", os.path.join(d, "best_inj.fits")), ("winner: clean (no injection)", os.path.join(d, "best_clean.fits")),
-             ("KLIP-FM response (test spiral)", os.path.join(d, "best_fm.fits")),
-             ("KLIP-FM: the winner's injections", os.path.join(d, "best_fm_inj.fits")),
-             ("stitch: clean", os.path.join(run_dir, "klip_stitched.fits")), ("stitch: injected", os.path.join(run_dir, "klip_stitched_inj.fits")),
-             ("stitch: S/N (clean)", os.path.join(run_dir, "klip_stitched_snr.fits")), ("stitch: S/N (injected)", os.path.join(run_dir, "klip_stitched_snr_inj.fits"))]
+    items = [("Winner: Injected", os.path.join(d, "best_inj.fits")), ("Winner: Clean (No Injection)", os.path.join(d, "best_clean.fits")),
+             ("KLIP-FM Response (Test Spiral)", os.path.join(d, "best_fm.fits")),
+             ("KLIP-FM: The Winner's Injections", os.path.join(d, "best_fm_inj.fits")),
+             ("Stitch: Clean", os.path.join(run_dir, "klip_stitched.fits")), ("Stitch: Injected", os.path.join(run_dir, "klip_stitched_inj.fits")),
+             ("Stitch: S/N (Clean)", os.path.join(run_dir, "klip_stitched_snr.fits")), ("Stitch: S/N (Injected)", os.path.join(run_dir, "klip_stitched_snr_inj.fits"))]
     src = ad.winner.get("winner_sources") if ad.winner else None
     with _rc(), PdfPages(out_pdf) as pdf:
         fig, axes = _subplots(2, 4, figsize=(15, 7.6))
@@ -4412,15 +4465,15 @@ def render_products_sheet(run_dir: str, ia: int, out_pdf: str, run: Optional[Dic
             if k >= 8:
                 break
             ax = axes.flat[k]; k += 1
-            draw_image(ax, img, ad, title, sources=src if "inj" in title else None,
+            draw_image(ax, img, ad, title, sources=src if "inj" in title.lower() else None,
                        snr="S/N" in title)
         for ax in axes.flat[k:]:
             ax.axis("off")
-        fig.suptitle(f"{ad.run_name}  annulus {ia + 1}: final products", fontsize=10)
+        fig.suptitle(f"{ad.run_name}  Annulus {ia + 1}: Final Products", fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, 0.96))
         pdf.savefig(fig); pass
         # per-partition stacks
-        for key, title in (("best_inj_partitions.fits", "winner per partition: injected"), ("best_clean_partitions.fits", "winner per partition: clean")):
+        for key, title in (("best_inj_partitions.fits", "Winner per Partition: Injected"), ("best_clean_partitions.fits", "Winner per Partition: Clean")):
             st = _fits(os.path.join(d, key))
             if st is None or st.ndim != 3:
                 continue
@@ -4430,7 +4483,7 @@ def render_products_sheet(run_dir: str, ia: int, out_pdf: str, run: Optional[Dic
             for j in range(n):
                 draw_image(axes[0][j], st[j], ad, f"{title.split(':')[1].strip()} {parts[j] if j < len(parts) else j}",
                            sources=src if "inj" in key else None)
-            fig.suptitle(f"{ad.run_name}  annulus {ia + 1}: {title}", fontsize=10)
+            fig.suptitle(f"{ad.run_name}  Annulus {ia + 1}: {title}", fontsize=10)
             fig.tight_layout(rect=(0, 0, 1, 0.94))
             pdf.savefig(fig); pass
     return out_pdf
@@ -4493,7 +4546,7 @@ def render_verify_books(run_dir: str, ia: int, out_dir: Optional[str] = None,
     cols = ["#3b8fd8", "#2e8b57", "#f5a623", "#d0021b", "#9013fe"]
     path1 = os.path.join(out_dir, "verify_limits.pdf")
     with _rc(), PdfPages(path1) as pdf:
-        for label, lim in (("winner injections", maps.get("limits")), ("all search-eval injections", lim_ev)):
+        for label, lim in (("Winner Injections", maps.get("limits")), ("All Search-Eval Injections", lim_ev)):
             if lim is None:
                 continue
             smp = lim["samples"]
@@ -4509,9 +4562,9 @@ def render_verify_books(run_dir: str, ia: int, out_dir: Optional[str] = None,
                     ax.plot(xs, ys, "o-", ms=4, color=c, label=f"FAP = {fa*100:.0f}%/img")
                 ax.set_yscale("log"); ax.set_xlim(0, max(ad.outrad * px * 1.1, 0.1))
                 ax.set_title(f"TAP = {tap*100:.1f}%".replace(".0%", "%"))
-                ax.set_xlabel("separation (arcsec)"); ax.set_ylabel("contrast (companion/star)")
+                ax.set_xlabel("Separation (arcsec)"); ax.set_ylabel("Contrast (Companion/Star)")
             axes.flat[0].legend(fontsize=7, frameon=False)
-            fig.suptitle(f"{ad.run_name}  annulus {ia + 1}: detection limits ({label}, n={lim['n_inj']})", fontsize=10)
+            fig.suptitle(f"{ad.run_name}  Annulus {ia + 1}: Detection Limits ({label}, n={lim['n_inj']})", fontsize=10)
             fig.tight_layout(rect=(0, 0, 1, 0.95))
             pdf.savefig(fig)
     out["verify_limits"] = path1
@@ -4523,8 +4576,8 @@ def render_verify_books(run_dir: str, ia: int, out_dir: Optional[str] = None,
         nsrc = len(rows)
         fig = Figure(figsize=(11, 3.4 + 2.4 * nsrc))
         gs = GridSpec(1 + nsrc, 5, figure=fig, height_ratios=[1.6] + [1.0] * nsrc)
-        ax = fig.add_subplot(gs[0, 0:2]); draw_image(ax, cmaps["subsets"]["combined"], ad, "combined (clean)", sources=src)
-        ax = fig.add_subplot(gs[0, 2:4]); draw_image(ax, cmaps["stim"], ad, "night-STIM", cmap="inferno", sources=src, flatten=False)
+        ax = fig.add_subplot(gs[0, 0:2]); draw_image(ax, cmaps["subsets"]["combined"], ad, "Combined (Clean)", sources=src)
+        ax = fig.add_subplot(gs[0, 2:4]); draw_image(ax, cmaps["stim"], ad, "Night-STIM", cmap="inferno", sources=src, flatten=False)
         ax = fig.add_subplot(gs[0, 4]); ax.axis("off")
         ax.text(0, 1, "\n".join([f"inj{r['index']}: rho={r['rho']:.2f}\"  PA={r['theta']:.0f}  c={r['contrast']:.1E}\n"
                                  f"   S/N={r['snr']:.2f}  FAP={r['fap']:.1E}\n   STIM={r['stim']:.2f}  STIM-FAP={r['stim_fap']:.1E}"
@@ -4535,7 +4588,7 @@ def render_verify_books(run_dir: str, ia: int, out_dir: Optional[str] = None,
             for j, name in enumerate(SUBSET_NAMES):
                 ax = fig.add_subplot(gs[1 + m, j])
                 img = maps["subsets"][name]
-                ax.set_title(name, fontsize=8)
+                ax.set_title(_title_case(name), fontsize=8)
                 if img is None or not np.isfinite(img).any():
                     ax.axis("off"); continue
                 cut = img[max(y0 - half, 0):y0 + half + 1, max(x0 - half, 0):x0 + half + 1]
@@ -4546,7 +4599,7 @@ def render_verify_books(run_dir: str, ia: int, out_dir: Optional[str] = None,
                                                        fill=False, ec="lime", lw=0.8))
                 ax.set_xticks([]); ax.set_yticks([])
                 ax.set_xlabel(f"S/N {r['subsets'].get(name, float('nan')):.1f}", fontsize=8)
-        fig.suptitle(f"{ad.run_name}  annulus {ia + 1}: winner injections, night subsets + STIM", fontsize=10)
+        fig.suptitle(f"{ad.run_name}  Annulus {ia + 1}: Winner Injections, Night Subsets + STIM", fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, 0.96))
         pdf.savefig(fig)
     out["verify_subsets_inj"] = path2
@@ -4739,9 +4792,9 @@ def _redrawn_final_frame(run_dir: str, ia: int, full: "AnnulusData", i: int, c_i
                       best_index=wi, best_sources=b_src, best_labels=b_lab,
                       best_trial="validation trial" if w.get("validated") else None,
                       note="annulus complete", fm_image=fm_img, fm_sources=fm_src,
-                      fm_label=("KLIP-FM model (winner's injections)" if fm_inj is not None
-                                else "KLIP-FM cross-check (winner, test spiral)"),
-                      cur_label=f"Ann {ia + 1}/{full.nann}  last eval {i + 1}", inj_model=inj_model,
+                      fm_label=("KLIP-FM Model (Winner's Injections)" if fm_inj is not None
+                                else "KLIP-FM Cross-Check (Winner, Test Spiral)"),
+                      cur_label=f"Ann {ia + 1}/{full.nann}  Last Eval {i + 1}", inj_model=inj_model,
                       inj_model_note=inj_note, **stitch)
     el = annulus_end_elapsed(run_dir, ia)
     lab = "annulus done -- " + ("VALIDATED winner" if w.get("validated") else "winner NOT validated") + \
@@ -4767,7 +4820,7 @@ def _final_stitch_cells(run_dir: str, imgs: "StepImages") -> Optional["StepImage
     -------
     cells : StepImages or None
         A copy with ``klip_stitched.fits``, its injected stitch and their sources and tile edges in the
-        stitched cells, named "Final stitch", None without a final stitch.
+        stitched cells, named "Final Stitch", None without a final stitch.
     """
     import dataclasses
     path = os.path.join(run_dir, "klip_stitched.fits")
@@ -4780,7 +4833,7 @@ def _final_stitch_cells(run_dir: str, imgs: "StepImages") -> Optional["StepImage
     nz = _fits(os.path.join(run_dir, "klip_stitched_noise.fits"))
     return dataclasses.replace(imgs, stitch_clean=clean, stitch_inj=inj,
                                stitch_sources=_header_sources(ipath) if inj is not None else None,
-                               stitch_edges=_header_edges(path), stitch_label="Final stitch", note="run complete",
+                               stitch_edges=_header_edges(path), stitch_label="Final Stitch", note="run complete",
                                stitch_noise=nz if nz is not None and np.shape(nz) == np.shape(clean) else None)
 
 
@@ -6123,7 +6176,7 @@ class LiveDisplay(RunCallback):
                          (None if brec is None else int(brec.index), len(b_src)),
                          "fm_image": (bimg.get("fm") or {}).get("fm_image"),
                          "cur_label": f"Ann {ia + 1}/{runner.cfg.nann}  Valid {ci + 1}/{n_cand} "
-                                      f"trial {t + 1}/{n_valid} (eval {e + 1})",
+                                      f"Trial {t + 1}/{n_valid} (Eval {e + 1})",
                          "cur_override": {"sources": src, "per_source": ps, "raw_per_source": rps,
                                           "clean_per_source": cps, "score": float(getattr(r, "score", np.nan)),
                                           "raw": np.nan}},
@@ -6729,7 +6782,7 @@ class LiveDisplay(RunCallback):
         imgs = StepImages(fm_unavailable=getattr(self, "_fm_note", None) or _fm_wait_note(runner), cur_clean=cur_clean,
                           cur_inj=cur_inj, best_inj=bimg.get("inj"), best_clean=bimg.get("clean"),
                           best_index=int(bi), fm_image=fm_img, fm_sources=fm_src,
-                          fm_label=f"KLIP-FM preview (best, eval {int(bi) + 1})", inj_model=self._inj_model,
+                          fm_label=f"KLIP-FM Preview (Best, Eval {int(bi) + 1})", inj_model=self._inj_model,
                           cur_noise=self._noise(runner, clean), best_noise=self._best_noise(runner),
                           **self._running_stitch(runner))
         elapsed = time.time() - runner.wall0 + runner.wall_prev
@@ -6905,7 +6958,7 @@ class LiveDisplay(RunCallback):
                                         if bimg.get("record") is not None
                                         and 0 <= bimg["record"].index < ad.n else [None] * len(b_src))),
                           fm_image=(bimg.get("fm") or {}).get("fm_image"), inj_model=self._inj_model,
-                          cur_label=f"Ann {ia + 1}/{ad.nann}  Valid {ci + 1}/{n_cand} trial {t + 1}/{n_valid} (eval {e + 1})",
+                          cur_label=f"Ann {ia + 1}/{ad.nann}  Valid {ci + 1}/{n_cand} Trial {t + 1}/{n_valid} (Eval {e + 1})",
                           cur_override={"sources": src, "per_source": ps, "raw_per_source": rps, "clean_per_source": cps,
                                         "score": float(getattr(r, "score", np.nan)), "raw": np.nan},
                           **self._running_stitch(runner))
@@ -7040,9 +7093,9 @@ class LiveDisplay(RunCallback):
                               best_sources=b_src, best_labels=b_lab,
                               best_trial="validation trial" if result.validated else None,
                               note="annulus complete", fm_image=fm.get("fm_image"), fm_sources=fm_src,
-                              fm_label=("KLIP-FM model (winner's injections)" if winner.get("fm_inj")
-                                        else "KLIP-FM cross-check (winner, test spiral)"),
-                              cur_label=f"Ann {result.annulus + 1}/{ad.nann}  last eval {i + 1}",
+                              fm_label=("KLIP-FM Model (Winner's Injections)" if winner.get("fm_inj")
+                                        else "KLIP-FM Cross-Check (Winner, Test Spiral)"),
+                              cur_label=f"Ann {result.annulus + 1}/{ad.nann}  Last Eval {i + 1}",
                               inj_model=inj_mdl, **self._running_stitch(runner))
             curves = self._curves(runner, ad, None, done=True)
             png = os.path.join(self.run_dir, "steps", f"step{self._step:04d}.png")
@@ -7110,7 +7163,7 @@ class LiveDisplay(RunCallback):
     def _final_frame(self, runner) -> None:
         """Draw the run's last frame, the last annulus-done frame with the final stitch.
 
-        The stitched cells show ``klip_stitched.fits`` and ``klip_stitched_inj.fits``, named "Final stitch"
+        The stitched cells show ``klip_stitched.fits`` and ``klip_stitched_inj.fits``, named "Final Stitch"
         (:func:`_final_stitch_cells`), and the frame goes to ``steps/`` and into the movie.  Nothing is drawn
         without PNGs, an annulus-done frame or a final stitch.
 

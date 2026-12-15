@@ -240,7 +240,7 @@ def test_the_runs_last_frame_shows_the_final_stitch(live_frames, tmp_path):
     assert last["label"] == "run complete -- final stitch", [f["label"] for f in frames[-3:]]
     done = [f for f in frames if str(f["label"]).startswith("annulus done")][-1]
     a, b = last["images"], done["images"]
-    assert a.stitch_label == "Final stitch" and b.stitch_label == "Stitched best"
+    assert a.stitch_label == "Final Stitch" and b.stitch_label == "Stitched Best"
     assert _same(a.stitch_clean, read_fits(os.path.join(d, "klip_stitched.fits")))
     assert _same(a.stitch_inj, read_fits(os.path.join(d, "klip_stitched_inj.fits")))
     assert a.stitch_sources == D._header_sources(os.path.join(d, "klip_stitched_inj.fits"))
@@ -258,7 +258,7 @@ def test_the_runs_last_frame_shows_the_final_stitch(live_frames, tmp_path):
     c = got[-1]["images"]
     assert _same(c.stitch_clean, a.stitch_clean) and _same(c.stitch_inj, a.stitch_inj)
     assert c.stitch_sources == a.stitch_sources and c.stitch_edges == a.stitch_edges
-    assert c.stitch_label == "Final stitch" and c.best_index == a.best_index
+    assert c.stitch_label == "Final Stitch" and c.best_index == a.best_index
     assert got[-1]["elapsed"] == pytest.approx(last["elapsed"], abs=5.0)
     # one annulus drawn alone, not the last, gets no final frame
     got = []

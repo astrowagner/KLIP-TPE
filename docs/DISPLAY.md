@@ -37,9 +37,9 @@ so the evaluation loop never waits for it.
 | cell | content |
 |---|---|
 | Ann *i*/*n* Eval *e*/*N* | this evaluation's reduction *with* the injected companions (the "test") |
-| Test (no inj) | the same configuration on the clean cube |
-| Best (eval *b*) | the incumbent's injected reduction.  On an annulus' last frame, the winner's validation trial, its fresh injections circled, titled `Best (eval b, validation trial)` |
-| Stitched best (no inj) / (with inj) | the running stitch over annuli done so far + the incumbent, scaled so its noise falls continuously away from the star.  On the run's last frame, the final stitch, `Final stitch (no inj)` / `(with inj)` |
+| Test (No Inj) | the same configuration on the clean cube |
+| Best (Eval *b*) | the incumbent's injected reduction.  On an annulus' last frame, the winner's validation trial, its fresh injections circled, titled `Best (Eval b, Validation Trial)` |
+| Stitched Best (No Inj) / (With Inj) | the running stitch over annuli done so far + the incumbent, scaled so its noise falls continuously away from the star.  On the run's last frame, the final stitch, `Final Stitch (No Inj)` / `(With Inj)` |
 
 Each cell is stretched from −1 to 5 σ of its own image, the robust σ (1.4826 × the median
 absolute deviation).  A stitch puts together annuli whose noise differs severalfold, each from its
@@ -58,10 +58,10 @@ and 1.7 on the S/N map.  The stitched cells are therefore scaled, three ways
   noise just outside each inner edge over just inside it came out at 0.93 to 0.98, where the power
   law gives 0.90 to 0.96.
   The gain changes the relative brightness across radii, so the color bar reads
-  `sigma, the stitch radially scaled`.
+  `sigma, the Stitch Radially Scaled`.
 * `tile`: each annulus' tile over its own σ, the default from 2026-11-15.  The noise then falls
   within each tile and jumps back up at the next edge, a sawtooth (up by 15 to 40 % at three of that
-  stitch's four inner edges).  The color bar reads `each annulus' sigma`.
+  stitch's four inner edges).  The color bar reads `Each Annulus' sigma`.
 * `one`: one stretch for the whole stitch, which shows the real jumps between annuli.
 
 The S/N cells below are the unscaled stitch's in every case.  The tiles' edges come from the
@@ -79,43 +79,53 @@ corner.  Circles mark the injected positions
 with `raw/corr` S/N: *raw* is the S/N in the injected image, *corr* the clean-subtracted
 score (`s_inj − max(s_clean, 0)`) the optimizer maximizes.  The panel title carries the
 evaluation's score, `orig / corr`.  A draw scores the median of its sources' values (the mean
-of two), and the title names that statistic when a draw has more than one source (`Best median
+of two), and the title names that statistic when a draw has more than one source (`Best Median
 S/N`).  Under `--n-remeasure` an evaluation scores the mean of its draws, and the images and
-their labels are the last draw's.  The title then says so on two lines (`Test S/N, mean of 3
-draws` above `orig 6.33 / corr 3.62`), and the cell's top left names the draw shown with its
+their labels are the last draw's.  The title then says so on two lines (`Test S/N, Mean of 3
+Draws` above `orig 6.33 / corr 3.62`), and the cell's top left names the draw shown with its
 own score in the labels' `raw/corr` form (`shown: draw 3 of 3, 2.8/1.5`).
 
 **Third row**
 
 | cell | content |
 |---|---|
-| TPE convergence | score per evaluation: warm-up / explore gray, TPE blue, local white; SMA20 (green) and SMA50 (yellow) moving averages, dashed = the random-phase SMA20 baseline, the incumbent circled, the vertical dotted line = end of warm-up. The axis starts at 0, or at the lowest score when one is below 0, and a draw bar that reaches below it is cut there and ends in a small triangle |
-| S/N dist | histogram of scores (rotated, shares the y axis) |
-| KLIP-FM model (best) | the forward-modelled response of the incumbent to its injected companions, and on the finished annulus's frame of the winner to the injections in its best cells (built-in engine only; symlog) |
-| injected PSF (best) | the injected PSF model of the same injections, derotated to North-up at the data's roll angles, 90 of them at most, on the part of the frame the stamps reach (`injection.injected_model`) |
+| TPE Convergence | score per evaluation: warm-up / explore gray, TPE blue, local white; SMA20 (green) and SMA50 (yellow) moving averages, dashed = the random-phase SMA20 baseline, the incumbent circled, the vertical dotted line = end of warm-up. The axis starts at 0, or at the lowest score when one is below 0, and a draw bar that reaches below it is cut there and ends in a small triangle |
+| S/N Dist | histogram of scores (rotated, shares the y axis) |
+| KLIP-FM Model (Best) | the forward-modelled response of the incumbent to its injected companions, and on the finished annulus's frame of the winner to the injections in its best cells (built-in engine only; symlog) |
+| Injected PSF (Best) | the injected PSF model of the same injections, derotated to North-up at the data's roll angles, 90 of them at most, on the part of the frame the stamps reach (`injection.injected_model`) |
 
 **Fourth row**
 
 | cell | content |
 |---|---|
-| night inclusion (color = SNR) | one column per evaluation, one row per partition; a filled cell = partition included, color = that evaluation's score; the axis grows with the evaluations done (single-partition runs show **parameter importance**, \|corr\| of each parameter with the score, instead) |
-| SNR = 5 contrast (inj-calibrated) | the 5σ contrast curve of the incumbent (white), of this evaluation (gray dashed) and the KLIP-FM cross-check (green dashed); validated winners of earlier annuli stay on the plot |
+| Night Inclusion (Color=SNR) | one column per evaluation, one row per partition; a filled cell = partition included, color = that evaluation's score; the axis grows with the evaluations done (single-partition runs show **Parameter Importance**, \|corr\| of each parameter with the score, instead) |
+| SNR=5 Contrast (Inj-Calibrated) | the 5σ contrast curve of the incumbent (white), of this evaluation (gray dashed) and the KLIP-FM cross-check (green dashed); validated winners of earlier annuli stay on the plot |
 
 **Right column**
 
 | block | content |
 |---|---|
 | BEST / TEST | the incumbent's and this evaluation's parameter vectors: separation / PA / contrast of the injections, then each searched parameter, one value when it is global and a value per partition when it has a slot per partition (`[k1 k2 …]`, and past 8 partitions each value once with its count, `14 x11, - x9`), to two significant digits and the correlation cut to 4 decimals (`corr 0.9933`, since the search's cuts lie within 0.990-0.997), the k each partition used (`k used`), and `parts`, the partitions kept without the prefix they share, runs merged, with how many of how many (`g00 g02 g10 g12-g19 (11/20)`). Each line is fitted to its column as measured and cut with `...` when it does not fit. When two columns do not hold the lines, each takes a line of its own |
-| S/N landscape | the corner plot of everything sampled so far (color = score, gray = warm-up, best boxed, current circled); the marginals share the row's axis. With a slot per partition for some reduction parameter it shows one partition at a time, cycling. With global reduction parameters it pools the one landscape (a partition's selection flag alone does not count) |
+| S/N Landscape | the corner plot of everything sampled so far (color = score, gray = warm-up, best boxed, current circled); the marginals share the row's axis. With a slot per partition for some reduction parameter it shows one partition at a time, cycling. With global reduction parameters it pools the one landscape (a partition's selection flag alone does not count) |
 | Elapsed / ETA(ann) / ETA(full) / Est. total / done / avg / last / 1 done every | wall time so far; time left for this annulus and for the run (remaining evaluations at the current completion rate + measured calibration and validation time per annulus + a reserve for pending re-calibrations); elapsed + remaining; the projected wall-clock finish; a trial's own time over the last 50 trials (`avg`) and for the newest (`last`), `eval` from its dispatch until it was processed and `reduce` until its last reduction was back; the interval between two finished evaluations and the trials in flight (`--batch`), which is the throughput and sets both ETAs |
-| night effect | per partition: median score with it included (white) vs excluded (gray) |
-| S/N vs # nights | score against the number of partitions kept |
+| Night Effect | per partition: median score with it included (white) vs excluded (gray) |
+| S/N vs # Nights | score against the number of partitions kept |
 | legend | warm-up / TPE / best / valid / final markers |
 
 The elapsed / ETA text, the two partition panels and the legend are laid out from the corner's
 diagonal cells as drawn, each by its whole box (title, ticks and labels included), and shrink to
 fit, for 2 to 20 and more partitions and 2 to 9 corner parameters.  The partition panels thin
 their tick labels to their widths.  Only the first image cell of each row carries the y axis.
+
+Since 2026-12-15 the titles, axis titles, color bar labels, legend titles and headings of the live
+window, the step books and the final grid's and finished run's panels are in title case (a user's
+note of 2026-12-14).  Each main word starts with a capital, and a, an, the, and, or, of, at, in, on,
+per, to, vs, by, for, with and from stay lowercase unless they come first or right after a colon.
+Units (arcsec, px), symbols (S/N, SNR, PSF, KLIP-FM, TPE, eta^2), code names (k_klip, a parameter's
+name) and read-outs (`orig 6.33 / corr 3.62`, `n=40`, `TAP = 50%`) stay as they are, and so do
+legend entries and the notes inside a panel.  A label held in a variable, such as the partitions'
+name, has only its first letter raised (`display._title_word`).  `docs/img/step_display.png` shows
+the titles as they were until it is drawn again.
 
 The green header line announces phase changes: `NEW BEST`, `VALIDATION cand c/n trial t/n
 median so far …`, `annulus done — VALIDATED winner`, and on the run's last frame `run complete

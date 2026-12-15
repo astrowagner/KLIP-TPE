@@ -80,14 +80,14 @@ def test_the_snr_titles_say_what_each_number_is(tmp_path):
     ad = types.SimpleNamespace(extra=ex)
     assert _eval_draws(ad, 0) == (3, 2.8, 1.54) and _eval_draws(ad, 1) is None and _eval_draws(ad, 7) is None
     d = _eval_draws(ad, 0)
-    assert _snr_title("Test", 6.33, 3.62, 1, d) == "Test S/N, mean of 3 draws\norig 6.33 / corr 3.62"
-    assert _snr_title("Best", 6.33, 3.62, 3, d) == "Best S/N, mean of 3 draws' medians\norig 6.33 / corr 3.62"
-    assert _snr_title("Best", 6.33, 3.62, 2, d).startswith("Best S/N, mean of 3 draws' means")
+    assert _snr_title("Test", 6.33, 3.62, 1, d) == "Test S/N, Mean of 3 Draws\norig 6.33 / corr 3.62"
+    assert _snr_title("Best", 6.33, 3.62, 3, d) == "Best S/N, Mean of 3 Draws' Medians\norig 6.33 / corr 3.62"
+    assert _snr_title("Best", 6.33, 3.62, 2, d).startswith("Best S/N, Mean of 3 Draws' Means")
     assert _draw_caption(d) == "shown: draw 3 of 3, 2.8/1.5"
     # one draw: the one-line titles, the statistic named only over more than one source
     assert _snr_title("Best", 6.33, 3.62, 1, None) == "Best S/N  orig 6.33 / corr 3.62"
-    assert _snr_title("Best", 6.33, 3.62, 3, None) == "Best median S/N  orig 6.33 / corr 3.62"
-    assert _snr_title("Test", np.nan, 3.62, 2, None) == "Test mean S/N = 3.62" and _draw_caption(None) is None
+    assert _snr_title("Best", 6.33, 3.62, 3, None) == "Best Median S/N  orig 6.33 / corr 3.62"
+    assert _snr_title("Test", np.nan, 3.62, 2, None) == "Test Mean S/N = 3.62" and _draw_caption(None) is None
     # through a record and a rendered panel
     space = {"params": [{"name": "bin", "base": "bin", "lo": 5, "hi": 30, "kind": "int"}], "partitions": []}
     cfg = {"ann_edges": [10, 40], "n_iter": 5, "n_init": 1, "gamma": 0.25, "search_mode": "tpe"}

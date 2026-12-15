@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2026-12-15 (a short last bin folded, a composite's pick in place of the final grid's winner, the files rereduce reads)
+## Unreleased — 2026-12-15 (a short last bin folded, a composite's pick in place of the final grid's winner, the files rereduce reads, the live display's titles in title case)
 
 - **A new run folds a short last bin into the bin before it** (`RunConfig.bin_tail = "fold"`,
   `klip.bin_groups(..., tail="fold")`, `--bin-tail`).  The binning left the frames at the end a bin of their
@@ -26,9 +26,18 @@
   and the frames are named by the files typed that the run's own command line does not name.  A run started by
   `klip_tpe.cli.main(argv)` from a script records that command line in the run registry, rather than the
   script's.
+- **The live display's titles are in title case** (a user's note of 2026-12-14).  The titles, axis titles, color
+  bar labels, legend titles and headings of the live window, the classic layout, the step books and the final
+  grid's and finished run's panels capitalize each main word, such as `Search Score vs Evaluation`,
+  `Separation (arcsec)` and `Injected PSF (Best)`.  Units, symbols (S/N, SNR, PSF, KLIP-FM, TPE), code names
+  (k_klip) and read-outs (`orig 6.33 / corr 3.62`) stay as they are, and so do legend entries, the notes inside
+  the panels and the stage labels the heartbeat and `klip-tpe view` match.  A label held in a variable, such as
+  the partitions' name, has only its first letter raised (`display._title_word`).  The plots outside the live
+  display, `plots.py`'s among them, keep their titles, so `plots.SEARCH_LABEL` is unchanged and the display
+  takes `display.SEARCH_TITLE`.
 - Tests: `tests/test_bin_tail.py`, `tests/test_rescore_composite.py`, `tests/test_rereduce.py`, and the
   final display's run-level tests again with the panel process (slow, a note from the GitHub agent,
-  2026-12-14).  Docs: RUNNING.md, CLI.md.
+  2026-12-14).  The display's tests read the new titles.  Docs: RUNNING.md, DISPLAY.md, CLI.md.
 
 ## Unreleased — 2026-12-14 (the final grid in the live display, the run's stage in `klip-tpe view`)
 

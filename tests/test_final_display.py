@@ -250,11 +250,11 @@ def test_the_final_grids_panel_draws_every_step(tmp_path, step):
     assert os.path.exists(png) and not os.path.exists(png + ".part")
     if step in ("election", "held_out", "curve", "done"):
         assert "(changed)" in texts and "+0.60±0.25 on 11" in texts, "the changed winner and its held-out check"
-        assert "replaced it: validation eval 12" in texts
+        assert "Replaced It: validation eval 12" in texts
     if step == "curve":
         assert "wave 3: 3 of 5 points settled, 1 iterating, 1 blocked" in texts
     if step == "calibration":
-        assert "the tiles' calibration" in texts
+        assert "The Tiles' Calibration" in texts
 
 
 def test_the_progress_line_says_how_far_the_final_grid_is():
@@ -322,7 +322,7 @@ def test_the_finished_panel_draws_from_what_the_run_left(tmp_path):
     assert st["curve"] is None and st["curve_from"] == "annuli" and st["snr"] is None
     fig = FD.render_final_results(st, str(tmp_path / "final.png"))
     texts = " ".join(t.get_text() for t in fig.findobj(lambda o: hasattr(o, "get_text")))
-    assert "no klip_stitched_snr.fits" in texts and "each annulus' own" in texts
+    assert "no klip_stitched_snr.fits" in texts and "Each Annulus' Own" in texts
     assert "1h 30m in all" in texts and "no final grid" in texts
 
 

@@ -578,9 +578,9 @@ def test_the_panel_plots_that_partitions_rows_not_the_pooled_ones(tmp_path):
             D.draw_corner = real
         assert seen["n"] == want, f"{pid}: drew {seen['n']} rows, expected {want}"
         if pid:
-            assert pid in seen["title"] and "pooled" not in seen["title"], seen["title"]
+            assert pid in seen["title"] and "pooled" not in seen["title"].lower(), seen["title"]
         else:
-            assert "pooled" in seen["title"], seen["title"]
+            assert "pooled" in seen["title"].lower(), seen["title"]
 
 
 # ------------------------------------------------- what the landscape's colors mean

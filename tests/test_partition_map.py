@@ -40,13 +40,13 @@ def test_partition_tick_labels_drop_the_shared_prefix_only_when_safe():
 def test_a_long_run_name_title_fits_the_figure_and_a_short_one_stays_on_one_line():
     fig = Figure(figsize=(8.0, 7.0))
     FigureCanvasAgg(fig)
-    t = _fit_suptitle(fig, LONG, "annulus 1: partition inclusion history")
-    assert t.get_text() == LONG + "\nannulus 1: partition inclusion history"
+    t = _fit_suptitle(fig, LONG, "Annulus 1: Partition Inclusion History")
+    assert t.get_text() == LONG + "\nAnnulus 1: Partition Inclusion History"
     assert t.get_window_extent(fig.canvas.get_renderer()).width <= 0.98 * fig.bbox.width
     fig = Figure(figsize=(8.0, 7.0))
     FigureCanvasAgg(fig)
-    t = _fit_suptitle(fig, "run_20261031", "annulus 1: partition inclusion history")
-    assert t.get_text() == "run_20261031 annulus 1: partition inclusion history" and t.get_fontsize() == 9.0
+    t = _fit_suptitle(fig, "run_20261031", "Annulus 1: Partition Inclusion History")
+    assert t.get_text() == "run_20261031 Annulus 1: Partition Inclusion History" and t.get_fontsize() == 9.0
 
 
 def test_partition_effect_labels_lose_the_prefix_and_stand_on_end_past_ten_partitions():
@@ -58,13 +58,13 @@ def test_partition_effect_labels_lose_the_prefix_and_stand_on_end_past_ten_parti
         labels = ax.get_xticklabels()
         assert [lab.get_text() for lab in labels] == [g[3:] for g in GROUPS20]
         assert all(lab.get_rotation() == 90 for lab in labels)
-        assert ax.get_xlabel() == "partition (n2_…)"
+        assert ax.get_xlabel() == "Partition (n2_…)"
         fig = Figure(figsize=(8.0, 3.0))
         FigureCanvasAgg(fig)
         ax = fig.add_subplot(111)
         display.panel_partition_effect(ax, _annulus(["n1", "n2"]))
         assert [lab.get_text() for lab in ax.get_xticklabels()] == ["n1", "n2"]
-        assert ax.get_xlabel() == "partition" and ax.get_xticklabels()[0].get_rotation() == 0
+        assert ax.get_xlabel() == "Partition" and ax.get_xticklabels()[0].get_rotation() == 0
 
 
 @pytest.mark.parametrize("names, tall", [(["n1", "n2"], False), (GROUPS20, True),

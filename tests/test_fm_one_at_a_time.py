@@ -96,7 +96,7 @@ def test_the_finished_fm_panel_models_the_winners_injections(finished):
         "best_fm.fits is still the test spiral's model"
     last = [f for f in frames if getattr(f, "note", None) == "annulus complete"][-1]
     assert np.array_equal(np.nan_to_num(last.fm_image), np.nan_to_num(winner["fm_inj"]["fm_image"]))
-    assert "winner's injections" in last.fm_label
+    assert "winner's injections" in last.fm_label.lower()
     # the injected-PSF square: the model of the best cells' injections, which the runner keeps
     # beside best_inj.fits (best_inj_model.fits, its header listing them) and the frame shows
     from astropy.io import fits

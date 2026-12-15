@@ -170,8 +170,8 @@ def test_global_parameters_pool_the_corner():
     """One landscape, one corner: no cycling through the groups' subsets of it."""
     ad = _ad(20, 5)
     fig = _render(ad)
-    titles = [t.get_text() for t in fig.texts if t.get_text().startswith("S/N landscape")]
-    assert titles and all("of 20" not in t and "pooled" not in t for t in titles)
+    titles = [t.get_text() for t in fig.texts if t.get_text().startswith("S/N Landscape")]
+    assert titles and all("of 20" not in t and "pooled" not in t.lower() for t in titles)
     live = types.SimpleNamespace(corner_mode="cycle", _corner_i=0)
     assert D.LiveDisplay._next_corner_partition(live, ad) is None
     rep = _ad(6, 3, per_partition=True, prefix="n")

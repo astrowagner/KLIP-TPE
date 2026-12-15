@@ -95,7 +95,7 @@ def test_the_redrawn_done_frame_names_the_validation_trial(two_annuli, tmp_path)
         D.draw_image = orig
     best = [t for t in seen if t.startswith("Best") and ("S/N" in t or "SNR" in t)]
     assert best, seen
-    assert best[-1].startswith("Best (validation trial) "), best[-1]
+    assert best[-1].startswith("Best (Validation Trial) "), best[-1]
     assert "orig" not in best[-1], best[-1]
 
 
@@ -147,18 +147,18 @@ def _best_snr_title(**kw):
 
 def test_the_validated_frames_best_title_gives_the_circled_trial():
     t = _best_snr_title(best_sources=T_VALID, best_labels=[10.0, 10.5], best_trial="validation trial")
-    assert t == "Best (validation trial) mean S/N = 10.25", t
+    assert t == "Best (Validation Trial) Mean S/N = 10.25", t
 
 
 def test_a_picture_of_the_search_trial_keeps_its_scores():
     t = _best_snr_title(best_sources=list(reversed(T_SEARCH)), best_labels=[12.24, 12.0],
                         best_trial="validation trial")
-    assert t == "Best mean S/N  orig 12.12 / corr 11.41", t
+    assert t == "Best Mean S/N  orig 12.12 / corr 11.41", t
 
 
 def test_another_trial_without_a_name_still_gives_its_circled_values():
     t = _best_snr_title(best_sources=T_VALID, best_labels=[10.0, 10.5])
-    assert t == "Best mean S/N = 10.25", t
+    assert t == "Best Mean S/N = 10.25", t
 
 
 # ------------------------------------------------------------------ the image cells' titles and stretch
@@ -181,7 +181,7 @@ def _titles(images, i=2):
         D.render_step(_ad(), i, images, None, None, fig=fig)
     finally:
         D.draw_image = orig
-    labels = [ax.get_ylabel() for ax in fig.axes if "stretch" in ax.get_ylabel()]
+    labels = [ax.get_ylabel() for ax in fig.axes if "stretch" in ax.get_ylabel().lower()]
     return seen, labels
 
 
@@ -192,10 +192,10 @@ def test_the_best_image_cell_names_the_validation_trial():
     base = dict(cur_inj=img, cur_clean=img, best_inj=img, best_clean=img, best_index=1)
     seen, _ = _titles(D.StepImages(best_sources=T_VALID, best_labels=[10.0, 10.5], best_trial="validation trial",
                                    **base))
-    assert "Best (eval 2, validation trial)" in [t for t, _, _ in seen], seen
+    assert "Best (Eval 2, Validation Trial)" in [t for t, _, _ in seen], seen
     seen, _ = _titles(D.StepImages(best_sources=list(reversed(T_SEARCH)), best_labels=[12.24, 12.0],
                                    best_trial="validation trial", **base))
-    assert "Best (eval 2)" in [t for t, _, _ in seen], "the search trial's own picture keeps its name"
+    assert "Best (Eval 2)" in [t for t, _, _ in seen], "the search trial's own picture keeps its name"
 
 
 def test_each_tile_of_a_stitch_is_stretched_by_its_own_sigma():
@@ -212,15 +212,15 @@ def test_each_tile_of_a_stitch_is_stretched_by_its_own_sigma():
         assert D._robust_sigma(out[m]) == pytest.approx(1.0, rel=1e-6)
     assert D._per_tile_sigma(img, None) is img and D._per_tile_sigma(None, [1.0, 2.0]) is None
     stitch = dict(stitch_clean=img, stitch_inj=img, stitch_sources=[], stitch_edges=[8.0, 20.0, 30.0],
-                  stitch_label="Final stitch", stitch_scale="tile")
+                  stitch_label="Final Stitch", stitch_scale="tile")
     seen, labels = _titles(D.StepImages(cur_inj=img, cur_clean=img, best_inj=img, best_clean=img, best_index=1,
                                         **stitch))
     by = {t: (im, vr) for t, im, vr in seen}
-    for t in ("Final stitch (no inj)", "Final stitch (with inj)"):
+    for t in ("Final Stitch (No Inj)", "Final Stitch (With Inj)"):
         im, vr = by[t]
         assert vr == (-1.0, 5.0) and np.allclose(im, out, equal_nan=True), t
-    assert "Final stitch SNR (no inj)" in by and "Final stitch SNR (with inj)" in by
-    assert labels == ["KLIP image stretch (each annulus' sigma)"], labels
+    assert "Final Stitch SNR (No Inj)" in by and "Final Stitch SNR (With Inj)" in by
+    assert labels == ["KLIP Image Stretch (Each Annulus' sigma)"], labels
     # the default since 2026-11-23: the noise put on one power law in radius
     stitch["stitch_scale"] = None
     seen, labels = _titles(D.StepImages(cur_inj=img, cur_clean=img, best_inj=img, best_clean=img, best_index=1,
@@ -228,22 +228,22 @@ def test_each_tile_of_a_stitch_is_stretched_by_its_own_sigma():
     by = {t: (im, vr) for t, im, vr in seen}
     gain, _ = D._radial_gain(img, [8.0, 20.0, 30.0], _ad().fwhm)
     want = img * gain / D._robust_sigma(img * gain)
-    for t in ("Final stitch (no inj)", "Final stitch (with inj)"):
+    for t in ("Final Stitch (No Inj)", "Final Stitch (With Inj)"):
         im, vr = by[t]
         assert vr == (-1.0, 5.0) and np.allclose(im, want, equal_nan=True), t
-    assert labels == ["KLIP image stretch (sigma, the stitch radially scaled)"], labels
+    assert labels == ["KLIP Image Stretch (sigma, the Stitch Radially Scaled)"], labels
     # one stretch: the stitch as it is, at its own sigma
     stitch["stitch_scale"] = "one"
     seen, labels = _titles(D.StepImages(cur_inj=img, cur_clean=img, best_inj=img, best_clean=img, best_index=1,
                                         **stitch))
     by = {t: (im, vr) for t, im, vr in seen}
-    assert by["Final stitch (no inj)"][1] is None and by["Final stitch (no inj)"][0] is img
-    assert labels == ["KLIP image stretch (sigma)"], labels
+    assert by["Final Stitch (No Inj)"][1] is None and by["Final Stitch (No Inj)"][0] is img
+    assert labels == ["KLIP Image Stretch (sigma)"], labels
     # without the tiles' edges (annulus 1, the best images) the cells keep one sigma
     seen, labels = _titles(D.StepImages(cur_inj=img, cur_clean=img, best_inj=img, best_clean=img, best_index=1))
     by = {t: (im, vr) for t, im, vr in seen}
-    assert by["Stitched best (no inj)"][1] is None and labels == ["KLIP image stretch (sigma)"]
-    assert "Stitched SNR (no inj)" in by
+    assert by["Stitched Best (No Inj)"][1] is None and labels == ["KLIP Image Stretch (sigma)"]
+    assert "Stitched SNR (No Inj)" in by
 
 
 def test_a_stitch_header_gives_its_tiles(tmp_path):

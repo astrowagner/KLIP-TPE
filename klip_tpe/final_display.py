@@ -506,10 +506,10 @@ def _forest(ax, st: Dict[str, Any]) -> None:
     ax.set_yticks(ys)
     ax.set_yticklabels([("winner going in: " if x.get("current") else "") + _who(x, run) for x in fins], fontsize=6.5)
     ax.set_ylim(-0.7, len(fins) - 0.3)
-    ax.set_xlabel("mean paired gain over the winner going in (S/N)")
-    what = ("replaced it: " + _who(after, run)) if row.get("changed") else "the winner stays"
-    ax.set_title(f"sweep {row.get('sweep')}, annulus {row.get('annulus')}: {len(row.get('finalists') or [])} "
-                 f"finalists on {row.get('n_points')} points, {what}", fontsize=8.5, color="white")
+    ax.set_xlabel("Mean Paired Gain Over the Winner Going In (S/N)")
+    what = ("Replaced It: " + _who(after, run)) if row.get("changed") else "the Winner Stays"
+    ax.set_title(f"Sweep {row.get('sweep')}, Annulus {row.get('annulus')}: {len(row.get('finalists') or [])} "
+                 f"Finalists on {row.get('n_points')} Points, {what}", fontsize=8.5, color="white")
     ax.text(0.99, 0.02, f"green: past {z:g} standard errors", transform=ax.transAxes, ha="right", va="bottom",
             fontsize=6.5, color=PASSES)
 
@@ -542,9 +542,9 @@ def _calibration(ax, st: Dict[str, Any]) -> None:
     else:
         ax.text(0.5, 0.5, "the starting winners' clean images first", transform=ax.transAxes, ha="center",
                 va="center", fontsize=8, color=DIM)
-    ax.set_xlabel("contrast")
-    ax.set_ylabel("median S/N on the tile's calibration points")
-    ax.set_title(f"the tiles' calibration: the contrast at which the starting winners read S/N {lo:g}-{hi:g}",
+    ax.set_xlabel("Contrast")
+    ax.set_ylabel("Median S/N on the Tile's Calibration Points")
+    ax.set_title(f"The Tiles' Calibration: The Contrast at Which the Starting Winners Read S/N {lo:g}-{hi:g}",
                  fontsize=8.5, color="white")
 
 
@@ -629,9 +629,9 @@ def _curve(ax, st: Dict[str, Any]) -> str:
             t0, t1 = (a.get("tile_as") or [np.nan, np.nan])[:2]
             ax.text(0.5 * (float(t0) + float(t1)), 0.985, str(a["annulus"]), transform=ax.get_xaxis_transform(),
                     ha="center", va="top", fontsize=7, color=DIM)
-    ax.set_xlabel('separation (arcsec)')
-    ax.set_ylabel("contrast at S/N 5")
-    ax.set_title("the final grid's contrast curve: one injected source per reduction, each point stepped to S/N 5",
+    ax.set_xlabel('Separation (arcsec)')
+    ax.set_ylabel("Contrast at S/N 5")
+    ax.set_title("The Final Grid's Contrast Curve: One Injected Source per Reduction, Each Point Stepped to S/N 5",
                  fontsize=8.5, color="white")
     if ax.get_legend_handles_labels()[0]:
         ax.legend(loc="upper right", fontsize=6.8, frameon=False, bbox_to_anchor=(1.0, 0.95))
@@ -679,7 +679,7 @@ def render_final_grid(st: Dict[str, Any], path: Optional[str] = None, fig=None, 
         if step == "done":
             right.append("next: the final stitch and verify")
         label = str(st.get("label") or "")
-        _header(fig, title or str(st.get("run") or ""), "final-image grid",
+        _header(fig, title or str(st.get("run") or ""), "Final-Image Grid",
                 label if step in ("held_out", "curve") else f"{STEP_NAMES.get(step, step)}: {label}", right)
         _table(fig.add_axes((0.035, 0.60, 0.46, 0.27)), st)
         # the lower plot starts under the table's last line and its note
@@ -717,7 +717,7 @@ def _snr_cell(ax, st: Dict[str, Any]) -> List[Tuple[str, str]]:
 
     from .display import SNR_RANGE
     snr = st.get("snr")
-    ax.set_title("final S/N map (klip_stitched_snr.fits)", fontsize=9, color="white")
+    ax.set_title("Final S/N Map (klip_stitched_snr.fits)", fontsize=9, color="white")
     if snr is None:
         ax.set_xticks([])
         ax.set_yticks([])
@@ -800,7 +800,7 @@ def _final_curve(ax, st: Dict[str, Any]) -> None:
         good = np.isfinite(r) & np.isfinite(c) & (c > 0)
         ax.plot(r[good], c[good], "-o", ms=3.5, lw=1.6, color="white", label="median over PA")
         ys += list(c[good])
-        ax.set_title("final contrast curve, the final grid's: one injected source per reduction, stepped to S/N 5",
+        ax.set_title("Final Contrast Curve, the Final Grid's: One Injected Source per Reduction, Stepped to S/N 5",
                      fontsize=9, color="white")
     else:
         for k, a in enumerate(st.get("annuli_curves") or []):
@@ -810,7 +810,7 @@ def _final_curve(ax, st: Dict[str, Any]) -> None:
                 ax.plot(r[good], c[good], "-o", ms=3.0, lw=1.2, color="white",
                         label="each annulus' own curve" if k == 0 else None)
                 ys += list(c[good])
-        ax.set_title("contrast curve, each annulus' own (no final grid's)", fontsize=9, color="white")
+        ax.set_title("Contrast Curve, Each Annulus' Own (No Final Grid's)", fontsize=9, color="white")
     edges = st.get("edges") or []
     px = st.get("pxscale")
     if px:
@@ -823,8 +823,8 @@ def _final_curve(ax, st: Dict[str, Any]) -> None:
     else:
         ax.text(0.5, 0.5, "no contrast curve in the run's files", transform=ax.transAxes, ha="center", va="center",
                 color=DIM, fontsize=8)
-    ax.set_xlabel("separation (arcsec)")
-    ax.set_ylabel("contrast at S/N 5")
+    ax.set_xlabel("Separation (arcsec)")
+    ax.set_ylabel("Contrast at S/N 5")
 
 
 def _annulus_lines(st: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -898,7 +898,7 @@ def render_final_results(st: Dict[str, Any], path: Optional[str] = None, fig=Non
             right.append(f"finished {_fmt_clock(float(t1))}"
                          + (f", {_fmt_dur(float(el))} in all" if isinstance(el, (int, float)) else ""))
         right.append(f"{len(ann)} annuli" + (f", {st['n_eval']} evaluations" if st.get("n_eval") else ""))
-        _header(fig, str(st.get("title") or ""), "run complete", line2, right)
+        _header(fig, str(st.get("title") or ""), "Run Complete", line2, right)
         ax = fig.add_axes((0.035, 0.20, 0.40, 0.66))
         peaks = _snr_cell(ax, st)
         _final_curve(fig.add_axes((0.535, 0.20, 0.445, 0.66)), st)
