@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased — 2026-12-17 (the KLIP's mean setting searched, the target centered as its references under both means, the forward model and the card under every mean, a cap on a job's threads, an elect's own rules told apart, the suite's own run registry)
+
+- **The KLIP's mean subtraction is a setting a run searches or fixes** (`mean_sub`, `--mean-sub`,
+  `klip.MEAN_SUBS`): `none`, `spatial` (each frame's mean over the zone), `temporal` (the references' mean
+  frame) or `both`.  On NOMIC's Procyon_4 frames as pyNOMIC preprocesses them, the temporal mean took the rms
+  of annuli 3 and 4's rings down 7 to 13 times (a user's note of 2026-12-16).  `--mean-sub search` adds a
+  categorical `mean_sub` to each partition's block, a setting's name fixes it, and the default reduces with
+  none, as every run before.  The two orders of both give the same frames, so one value stands for them (a
+  user's note of 2026-12-17).  The setting is in `run_setup.json`, in the evaluations' and the winners'
+  parameters, in a `mean` column of `klip_stitched_params.txt` and after each partition's block there, and in
+  the FITS history, so `rereduce`, `reproduce`, `elect` and `rescore` reduce each winner under its own.
+  `spat_mean` and `temp_mean` still work where a request names no `mean_sub`, and a run saved before reduces
+  with none.  A run with `--backend pyklip` or `vip` refuses it.
+- **Under both means the target is centered as its references are** (`klip._center_target`).  The
+  references were centered on each frame's own mean and then on the mean frame of those, the target on its
+  own mean and then on the raw references' mean frame.  Each residual kept minus the references' grand mean
+  over the zone, which no mode can take out, and with pyNOMIC's winners in annuli 1 to 3 the S/N of the
+  injected sources fell to between −0.2 and 0.6 (a user's note of 2026-12-16).  The four paths of
+  `klip_annular` now subtract `R.mean(axis=0) - R.mean()` after the target's own mean.  Either mean alone is
+  unchanged.
+- **KLIP-FM follows the mean setting** (`klip_fm_zone(..., spat_mean=, temp_mean=)`).  Under either mean it
+  decomposed the raw frames, and so modeled KLIP without the means, 2 to 100 % off the response to a faint
+  injection on a synthetic sequence.  It now centers the references, the target and the planet model in each
+  as KLIP does, and matches that response to within 0.8 % on every path.  With no mean it is unchanged to the
+  bit.
+- **The card reduces under every mean setting** (`klip_gpu.center_problems`, `center_rows`,
+  `center_weights`), where `gpu_reducer.refusal` sent every trial with a mean to the CPU workers.  The Gram
+  formulation centers the references' Gram matrix, the target's products with them and the final weights,
+  and the spatial mean centers each frame first.  On two synthetic nights the card's images match the CPU's
+  to 3e-5 of the annulus noise under each setting, compact or not, batched or sector by sector, and with no
+  mode, and to 2e-6 of the image's scatter on frames whose edge moves, under either NaN rule.
+- **A cap on a job's threads** (`--job-thread-scale`, `PartitionedReducer.job_thread_scale`).  A job expected
+  to take long got up to four times `--threads-per-job` threads, so the jobs running together held well over
+  `--workers`, which slowed other users' jobs on a shared machine (a user's note of 2026-12-16).
+  `--job-thread-scale 2` or `1` caps a job at twice or once the average.  The default stays 4, and the images
+  do not depend on it.
+- **An `elect` or `rescore` under another reduction rule no longer takes up readings made under the run's own**
+  (`Runner.rules_given`, `refine.RESCORE_RULES`).  The final grid's fingerprint takes the rules a command gives
+  other than the run's own (`--klip-nan-fit`, `--nw-var`, `--partition-combine`, `--snr-noise`,
+  `--snr-min-coverage` and `--bin-tail`), so its directory starts afresh for them, while the run's own stage
+  keeps its fingerprint.  A re-score directory records the first five and refuses to go on under others, as it
+  does for `--bin-tail` (a review of 2026-12-15).
+- **The test suite keeps its runs out of the machine's run registry** (`tests/conftest.py`).  A test that set
+  no `KLIP_TPE_DATA` registered its runs in `~/.klip_tpe/runs.jsonl`, which `klip-tpe runs` and `klip-tpe
+  resume` read, and a review of 2026-12-15 counted 2,948 entries there.  They now register in a directory of
+  the session's own.
+- Tests: `tests/test_mean_sub.py`, the mean settings among `tests/test_gpu_reducer.py`'s cases,
+  `tests/test_job_threads.py`, `tests/test_registry.py`, `tests/test_final_grid.py`,
+  `tests/test_rescore_composite.py`.  Docs: RUNNING.md, CLI.md.
+
 ## Unreleased — 2026-12-15 (a short last bin folded, a composite's pick in place of the final grid's winner, the files rereduce reads, the live display's titles in title case)
 
 - **A new run folds a short last bin into the bin before it** (`RunConfig.bin_tail = "fold"`,

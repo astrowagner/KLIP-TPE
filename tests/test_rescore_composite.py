@@ -311,6 +311,17 @@ def test_a_composite_rescore_marks_its_base_and_keeps_its_options(runs, tmp_path
     with pytest.raises(ValueError, match="started with --bin-tail fold"):
         rescore(keep, [], out, annuli=[1], n_draws=2, tiles="together",
                 base_winners=[Pick(1, b, ev), Pick(0, b, _winner_eval(b, 0))], **FAST)
+    # and the other reduction rules (a review of 2026-12-15)
+    with open(os.path.join(out, "state", "options.json")) as f:
+        opts = json.load(f)
+    assert (opts["klip_nan_fit"], opts["nw_var"], opts["snr_noise"]) == ("masked", "data", True)
+    for key, value, said in (("klip_nan_fit", "zero", "--klip-nan-fit masked"), ("snr_noise", False, "--snr-noise on"),
+                             ("partition_combine", "scalar", "--partition-combine coverage")):
+        other = _resume(a)
+        setattr(other.cfg, key, value)
+        with pytest.raises(ValueError, match=f"started with {said}"):
+            rescore(other, [], out, annuli=[1], n_draws=2, tiles="together",
+                    base_winners=[Pick(1, b, ev), Pick(0, b, _winner_eval(b, 0))], **FAST)
     with pytest.raises(ValueError, match="--tiles together"):
         rescore(_resume(a), [], out, annuli=[1], n_draws=2, tiles="apart",
                 base_winners=[Pick(1, b, ev), Pick(0, b, _winner_eval(b, 0))], **FAST)

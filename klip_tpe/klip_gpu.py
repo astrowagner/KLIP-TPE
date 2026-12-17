@@ -57,6 +57,93 @@ def kept_modes(xp, lam, nref, eig_tol: Optional[float] = None):
     return lam > xp.maximum(lam[:, :1], 0.0) * n * float(np.finfo(np.float64).eps)
 
 
+def center_problems(xp, A, x):
+    """Center each eigenproblem on its references' mean frame, the KLIP's ``temp_mean``, in place.
+
+    Problem p holds the Gram matrix of its references, ``A_p = G * x_p x_p^T`` with ``x_p`` its 0/1 mask
+    of the M frames.  The references less their mean frame have the Gram matrix ``H_p A_p H_p``, with
+    ``H_p = diag(x_p) - x_p x_p^T / m_p`` and ``m_p`` the number of references.
+
+    Parameters
+    ----------
+    xp : module
+        The array module, NumPy or CuPy.
+    A : array, shape (P, M, M)
+        The problems' matrices, zero outside each one's references, float64.  Changed in place.
+    x : array, shape (P, M)
+        Each problem's references, 1 or 0, float64.
+
+    Returns
+    -------
+    A : array, shape (P, M, M)
+        The same array, centered.
+    a : array, shape (P, M)
+        ``A_p x_p`` before the centering, which :func:`center_rows` takes.
+    s : array, shape (P,)
+        ``x_p^T A_p x_p``, likewise.
+    """
+    mi = 1.0 / xp.maximum(x.sum(axis=1), 1.0)
+    a = xp.einsum("pij,pj->pi", A, x)
+    s = (a * x).sum(axis=1)
+    am = a * mi[:, None]
+    A -= am[:, :, None] * x[:, None, :]
+    A -= x[:, :, None] * am[:, None, :]
+    A += ((s * mi * mi)[:, None] * x)[:, :, None] * x[:, None, :]
+    return A, a, s
+
+
+def center_rows(xp, g, x, a, s):
+    """Center the targets' products with their references as :func:`center_problems` centers the references.
+
+    Target t, a frame less the mean frame of its references, has the products ``H (G[t] - G x / m)`` with
+    the references less theirs.
+
+    Parameters
+    ----------
+    xp : module
+        The array module.
+    g : array, shape (T, M)
+        ``G[t] * x``, each target's products with its references.
+    x : array, shape (T, M)
+        Each target's references, 1 or 0.
+    a : array, shape (T, M)
+        ``A x`` of each target's problem (:func:`center_problems`).
+    s : array, shape (T,)
+        ``x^T A x`` of each target's problem.
+
+    Returns
+    -------
+    g : array, shape (T, M)
+        The centered products.
+    """
+    mi = 1.0 / xp.maximum(x.sum(axis=1), 1.0)
+    return g - a * mi[:, None] - x * ((g.sum(axis=1) - s * mi) * mi)[:, None]
+
+
+def center_weights(xp, W, x):
+    """Turn the weights of the centered references into those of the frames, the KLIP's ``temp_mean``.
+
+    With the references less their mean frame, a target's residual is ``D[t] - (x / m + H W) @ D``: the
+    mean frame is ``(x / m) @ D``, and the modes' share of the references less it is ``W @ H D``.
+
+    Parameters
+    ----------
+    xp : module
+        The array module.
+    W : array, shape (T, M)
+        Each target's weights of the centered references, zero outside them.
+    x : array, shape (T, M)
+        Each target's references, 1 or 0.
+
+    Returns
+    -------
+    W : array, shape (T, M)
+        The weights of the frames.
+    """
+    mi = 1.0 / xp.maximum(x.sum(axis=1), 1.0)
+    return x * mi[:, None] + W - x * ((x * W).sum(axis=1) * mi)[:, None]
+
+
 # ----------------------------------------------------------------------------- backend
 class Backend:
     """NumPy and SciPy, or CuPy and cupyx, behind one name.
@@ -940,12 +1027,14 @@ class Problems:
 
 
 def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact: int, rr: bool = False,
-                 eig_tol: Optional[float] = None):
+                 eig_tol: Optional[float] = None, temp_mean: bool = False):
     """Return the KLIP weights of every target.
 
     For target t with references r and the top-k eigenpairs (lam, V) of ``G[r, r]``, the weights are
     ``w_t[r] = V diag(1/lam) V^T G[t, r]``, the modes at or below the cut dropped (:func:`kept_modes`),
     which is ``klip_annular``'s zone-Gram projection.  The target's residual is ``D[t] - W[i] @ D``.
+    Under ``temp_mean`` the target and its references are taken less the references' mean frame
+    (:func:`center_problems`, :func:`center_rows`, :func:`center_weights`), and the residual keeps that form.
 
     Parameters
     ----------
@@ -968,6 +1057,8 @@ def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact
     eig_tol : float or None, default None
         The eigenvalue cut, None for the round-off floor and a number for an absolute cut
         (:func:`kept_modes`).
+    temp_mean : bool, default False
+        Whether the references' mean frame is taken out of the target and the references.
 
     Returns
     -------
@@ -1002,6 +1093,8 @@ def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact
     if compact <= 0:
         masks = xp.asarray(prob.rows.astype(np.float64))
         A = G[None] * (masks[:, :, None] * masks[:, None, :])
+        if temp_mean:
+            A, a, s = center_problems(xp, A, masks)
         A64 = A if rr else None
         w, V = be.eigh(A, eigh_mode)
         lam, Vk = topk(w, V)
@@ -1010,8 +1103,12 @@ def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact
         kept = kept_modes(xp, lam, prob.nref, eig_tol)
         inv = xp.where(kept, 1.0 / xp.where(kept, lam, 1.0), 0.0)
         g = G[tx] * masks[probx]                                        # (T, M): G[t, refs]
+        if temp_mean:
+            g = center_rows(xp, g, masks[probx], a[probx], s[probx])
         c = xp.einsum("tm,tmk->tk", g, Vk[probx]) * inv[probx]
         W = xp.einsum("tk,tmk->tm", c, Vk[probx])
+        if temp_mean:
+            W = center_weights(xp, W, masks[probx])
         return W, int(kept.sum())
 
     for size, probs in prob.classes(compact):
@@ -1024,6 +1121,9 @@ def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact
             valid[j, :len(ii)] = True
         idx_x, vx = xp.asarray(idx), xp.asarray(valid)
         A = G[idx_x[:, :, None], idx_x[:, None, :]] * (vx[:, :, None] & vx[:, None, :])
+        if temp_mean:
+            xv = vx.astype(xp.float64)
+            A, a, s = center_problems(xp, A, xv)
         A64 = A if rr else None
         w, V = be.eigh(A, eigh_mode)
         lam, Vk = topk(w, V)
@@ -1041,16 +1141,24 @@ def klip_weights(be: Backend, G, prob: Problems, k: int, eigh_mode: str, compact
         lp = xp.asarray(local[prob.prob_of[prob.targets[tsel]]])            # (Ts,) local problem index
         ii = idx_x[lp]                                                        # (Ts, size)
         g = G[tx[xp.asarray(tsel)][:, None], ii] * vx[lp]                     # (Ts, size): G[t, refs]
+        if temp_mean:
+            g = center_rows(xp, g, xv[lp], a[lp], s[lp])
         c = xp.einsum("ts,tsk->tk", g, Vk[lp]) * inv[lp]
         Wc = xp.einsum("tk,tsk->ts", c, Vk[lp]) * vx[lp]                      # (Ts, size)
+        if temp_mean:
+            Wc = center_weights(xp, Wc, xv[lp])
         rows = xp.repeat(xp.asarray(tsel), size)
         vflat = vx[lp].reshape(-1)
         W[rows[vflat], ii.reshape(-1)[vflat]] = Wc.reshape(-1)[vflat]
     return W, n_modes
 
 
-def padded_weights(be: Backend, G, prob: "Problems", masks_x, lam, Vk, eig_tol: Optional[float] = None):
+def padded_weights(be: Backend, G, prob: "Problems", masks_x, lam, Vk, eig_tol: Optional[float] = None,
+                   temp_mean: bool = False):
     """Return the KLIP weights from the top-k eigenpairs of the padded problems.
+
+    Under ``temp_mean`` the eigenpairs are those of the centered problems (:func:`center_problems`), and
+    the weights take the targets and their references less the references' mean frame.
 
     Parameters
     ----------
@@ -1069,6 +1177,8 @@ def padded_weights(be: Backend, G, prob: "Problems", masks_x, lam, Vk, eig_tol: 
     eig_tol : float or None, default None
         The eigenvalue cut, None for the round-off floor and a number for an absolute cut
         (:func:`kept_modes`).
+    temp_mean : bool, default False
+        Whether the references' mean frame is taken out of the target and the references.
 
     Returns
     -------
@@ -1083,8 +1193,13 @@ def padded_weights(be: Backend, G, prob: "Problems", masks_x, lam, Vk, eig_tol: 
     kept = kept_modes(xp, lam, prob.nref, eig_tol)
     inv = xp.where(kept, 1.0 / xp.where(kept, lam, 1.0), 0.0)
     g = G[tx] * masks_x[probx]                                          # (T, M): G[t, refs]
+    if temp_mean:
+        a = masks_x * (masks_x @ G)                                     # A x of each problem, G symmetric
+        g = center_rows(xp, g, masks_x[probx], a[probx], a.sum(axis=1)[probx])
     c = xp.einsum("tm,tmk->tk", g, Vk[probx]) * inv[probx]
     W = xp.einsum("tk,tmk->tm", c, Vk[probx])
+    if temp_mean:
+        W = center_weights(xp, W, masks_x[probx])
     return W, int(kept.sum())
 
 
@@ -1097,14 +1212,16 @@ MASKED_BYTES = 512 * 1024 ** 2
 
 
 def masked_residuals(be: Backend, D, fin, prob: "Problems", k: int, eigh_mode: str, eig_tol: Optional[float],
-                     min_px: int) -> Optional[Tuple[np.ndarray, Any, Dict[str, int]]]:
+                     min_px: int, spat_mean: bool = False,
+                     temp_mean: bool = False) -> Optional[Tuple[np.ndarray, Any, Dict[str, int]]]:
     """Return the masked fit's residuals of the targets whose references or own frame lack data in a sector.
 
     Target t is fit on P, the sector's pixels where it and every one of its references hold data, as
     ``klip.klip_annular``'s masked fit does (``KLIPParams.nan_fit``): its Gram matrix is the frames'
     products over P alone, its eigenproblem that matrix at its references, and its residual is its frame
     minus the weighted references on P, NaN elsewhere in the sector.  A target with fewer than ``min_px``
-    pixels in P is NaN throughout the sector.
+    pixels in P is NaN throughout the sector.  ``spat_mean`` takes each frame on its own mean over P, and
+    ``temp_mean`` the target and its references less the references' mean frame on P, as the CPU does.
 
     Parameters
     ----------
@@ -1124,6 +1241,10 @@ def masked_residuals(be: Backend, D, fin, prob: "Problems", k: int, eigh_mode: s
         The eigenvalue cut (:func:`kept_modes`).
     min_px : int
         Fewest pixels of P a fit takes.
+    spat_mean : bool, default False
+        Whether each frame is taken less its mean over P.
+    temp_mean : bool, default False
+        Whether the target and its references are taken less the references' mean frame.
 
     Returns
     -------
@@ -1153,24 +1274,41 @@ def masked_residuals(be: Backend, D, fin, prob: "Problems", k: int, eigh_mode: s
     for c0 in range(0, ok.size, step):
         ii = ok[c0:c0 + step]
         ix = xp.asarray(ii)
+        tt = xp.asarray(ta[ii])
         Pf = Pa[ix].astype(xp.float64)                                          # (c, m)
-        if k > 0:
+        r = xp.asarray(refs[aff[ii]].astype(np.float64))                        # (c, M)
+        DP = None
+        if k > 0 or spat_mean:
             DP = D[None] * Pf[:, None, :]                                       # (c, M, m)
+            if spat_mean:
+                # each frame less its mean over P, and 0 off P as before
+                npx_c = xp.maximum(Pf.sum(axis=1), 1.0)
+                DP -= (DP.sum(axis=2) / npx_c[:, None])[:, :, None] * Pf[:, None, :]
+        W = xp.zeros((ii.size, M), xp.float64)
+        if k > 0:
             G = DP @ xp.swapaxes(DP, 1, 2)                                      # (c, M, M) over P alone
-            del DP
-            r = xp.asarray(refs[aff[ii]].astype(np.float64))                    # (c, M)
+            if not spat_mean:
+                DP = None
             A = G * (r[:, :, None] * r[:, None, :])
+            if temp_mean:
+                A, a, s = center_problems(xp, A, r)
             w, V = be.eigh(A, eigh_mode)
             order = xp.argsort(-w, axis=1)[:, :k]
             lam = xp.take_along_axis(w, order, axis=1).astype(xp.float64)
             Vk = xp.take_along_axis(V, order[:, None, :], axis=2).astype(xp.float64)
             kept = kept_modes(xp, lam, refs[aff[ii]].sum(axis=1), eig_tol)
             inv = xp.where(kept, 1.0 / xp.where(kept, lam, 1.0), 0.0)
-            g = G[xp.arange(ii.size), xp.asarray(ta[ii]), :] * r               # (c, M): G_t[t, refs]
+            g = G[xp.arange(ii.size), tt, :] * r                               # (c, M): G_t[t, refs]
+            if temp_mean:
+                g = center_rows(xp, g, r, a, s)
             W = xp.einsum("ck,cmk->cm", xp.einsum("cm,cmk->ck", g, Vk) * inv, Vk)
-            fit = D[xp.asarray(ta[ii])] - W @ D
+            del G, A
+        if temp_mean:
+            W = center_weights(xp, W, r)
+        if spat_mean:
+            fit = DP[xp.arange(ii.size), tt, :] - xp.einsum("cm,cmp->cp", W, DP)
         else:
-            fit = D[xp.asarray(ta[ii])].copy()
+            fit = D[tt] - W @ D
         res[ix] = xp.where(Pa[ix], fit, xp.nan)
     counts = {"masked_fits": int(ok.size), "masked_short": int(ta.size - ok.size), "masked_px": lost}
     return ta, res, counts
@@ -1182,7 +1320,8 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
                  fast: bool = False, eigh_mode: str = "xbatched64", compact: int = 0, rr: bool = False,
                  batch_sectors: bool = True, zone_cache: Optional[Dict[Any, Any]] = None,
                  keep_nan: bool = True, eig_tol: Optional[float] = None, nan_fit: str = "masked",
-                 nan_min_px: int = 50) -> Tuple[Any, Dict[str, Any]]:
+                 nan_min_px: int = 50, spat_mean: bool = False,
+                 temp_mean: bool = False) -> Tuple[Any, Dict[str, Any]]:
     """Run annular KLIP on one binned, high-passed cube on the device, in the Gram-matrix formulation.
 
     The reference sets are per target, as ``klip_annular``'s slow path makes them.  Pixels outside the
@@ -1244,6 +1383,13 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         (:func:`masked_residuals`), and "zero" takes NaN as 0.
     nan_min_px : int, default 50
         Fewest pixels a masked fit takes, as ``KLIPParams.nan_min_px``.
+    spat_mean : bool, default False
+        Whether each frame is taken less its mean over the sector, as ``KLIPParams.spat_mean``.
+    temp_mean : bool, default False
+        Whether each target and its references are taken less the references' mean frame, as
+        ``KLIPParams.temp_mean``.  The Gram matrix holds it: the centered references' matrix is
+        ``H G[r, r] H`` (:func:`center_problems`).  The card takes both since 2026-12-17 (a user's note of
+        2026-12-16).
 
     Returns
     -------
@@ -1289,18 +1435,23 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         if zone_cache is not None:
             zone_cache[zkey] = zones
     for idx_d in zones:
-        D = flat[:, idx_d].astype(xp.float64)
-        D = xp.where(xp.isfinite(D), D, 0.0)
-        sectors.append((idx_d, D, D @ D.T))                       # the Gram matrix (M, M) float64
+        D0 = flat[:, idx_d].astype(xp.float64)
+        D0 = xp.where(xp.isfinite(D0), D0, 0.0)
+        # spat_mean: each frame less its mean over the sector, the NaN taken as 0, as the CPU's plain path
+        D = D0 - D0.mean(axis=1, keepdims=True) if spat_mean else D0
+        sectors.append((idx_d, D0, D, D @ D.T))                   # the Gram matrix (M, M) float64
+    # each target's references, for the temporal mean's weights
+    tmask = xp.asarray(prob.rows[prob.prob_of[prob.targets]].astype(np.float64)) if temp_mean else None
 
-    def put(idx_d, D, res, nm):
+    def put(idx_d, D0, res, nm):
         n_modes.append(nm)
         tmp = xp.full((M, idx_d.size), xp.nan, xp.float64)
         tmp[keep_t] = res
         fin = xp.isfinite(flat[:, idx_d])
         if nan_fit == "masked":
             # the targets the sector's NaN reach, fit on the pixels where they and their references hold data
-            got = masked_residuals(be, D, fin, prob, k_eff, eigh_mode, eig_tol, int(nan_min_px))
+            got = masked_residuals(be, D0, fin, prob, k_eff, eigh_mode, eig_tol, int(nan_min_px),
+                                   spat_mean=spat_mean, temp_mean=temp_mean)
             if got is not None:
                 ta, rr, cnt = got
                 tmp[xp.asarray(ta)] = rr
@@ -1311,21 +1462,25 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
         out[:, idx_d] = tmp.astype(xp.float32)
 
     if k_eff == 0:
-        for idx_d, D, G in sectors:
-            put(idx_d, D, D[keep_t], 0)
+        for idx_d, D0, D, G in sectors:
+            put(idx_d, D0, D[keep_t] - center_weights(xp, xp.zeros_like(tmask), tmask) @ D if temp_mean
+                else D[keep_t], 0)
     elif compact > 0 or not batch_sectors:
-        for idx_d, D, G in sectors:
-            W, nm = klip_weights(be, G, prob, k_eff, eigh_mode, compact, rr, eig_tol)
-            put(idx_d, D, D[keep_t] - W @ D, nm)
+        for idx_d, D0, D, G in sectors:
+            W, nm = klip_weights(be, G, prob, k_eff, eigh_mode, compact, rr, eig_tol, temp_mean=temp_mean)
+            put(idx_d, D0, D[keep_t] - W @ D, nm)
     else:
         P = prob.P
         masks_x = xp.asarray(prob.rows.astype(np.float64))             # (P, M)
         pair = masks_x[:, :, None] * masks_x[:, None, :]              # (P, M, M)
-        per_sector = P * M * M * 8
+        # the temporal mean's centering takes a stack as large again for a moment
+        per_sector = P * M * M * 8 * (2 if temp_mean else 1)
         step = max(1, int(BATCH_BYTES // max(per_sector, 1)))
         for s0 in range(0, len(sectors), step):
             chunk = sectors[s0:s0 + step]
-            A = xp.concatenate([G[None] * pair for _, _, G in chunk], axis=0)     # (S*P, M, M)
+            A = xp.concatenate([G[None] * pair for _, _, _, G in chunk], axis=0)     # (S*P, M, M)
+            if temp_mean:
+                A = center_problems(xp, A, xp.concatenate([masks_x] * len(chunk), axis=0))[0]
             A64 = A if rr else None
             w, V = be.eigh(A, eigh_mode)
             order = xp.argsort(-w, axis=1)[:, :k_eff]
@@ -1338,10 +1493,10 @@ def klip_annular(be: Backend, bc_dev, bang: np.ndarray, *, k: int, inrad: float,
                 th, Q = be.eigh(xp.ascontiguousarray(Bm), "xbatched64")
                 lam, Vk = th[:, ::-1], Vk @ Q[:, :, ::-1]
             del A, w, V
-            for si, (idx_d, D, G) in enumerate(chunk):
+            for si, (idx_d, D0, D, G) in enumerate(chunk):
                 W, nm = padded_weights(be, G, prob, masks_x, lam[si * P:(si + 1) * P], Vk[si * P:(si + 1) * P],
-                                       eig_tol)
-                put(idx_d, D, D[keep_t] - W @ D, nm)
+                                       eig_tol, temp_mean=temp_mean)
+                put(idx_d, D0, D[keep_t] - W @ D, nm)
             del lam, Vk
     info["n_modes"] = n_modes
     if nan_fit == "masked":

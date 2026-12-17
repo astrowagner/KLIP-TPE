@@ -104,6 +104,18 @@ def test_a_broken_registry_file_degrades_quietly(reg):
     assert len(registry.known_runs()) == 1        # the good line survives, no exception
 
 
+def test_the_suite_keeps_its_runs_out_of_the_machines_registry(monkeypatch, tmp_path):
+    """tests/conftest.py: a test that does not set KLIP_TPE_DATA registers in a directory of the
+    session's own, never in ~/.klip_tpe/runs.jsonl beside the machine's real runs."""
+    monkeypatch.delenv("KLIP_TPE_DATA", raising=False)
+    p = registry.registry_path()
+    assert not os.path.abspath(p).startswith(os.path.join(os.path.expanduser("~"), ".klip_tpe")), p
+    registry.register(str(tmp_path / "run"), argv=["klip-tpe", "near"])
+    assert os.path.abspath(str(tmp_path / "run")) in [r["run_dir"] for r in registry._read()]
+    monkeypatch.setenv("KLIP_TPE_DATA", str(tmp_path / "home"))
+    assert registry.registry_path() == str(tmp_path / "home" / "runs.jsonl"), "a test's own still wins"
+
+
 def test_registry_is_never_load_bearing(monkeypatch, tmp_path):
     """Registration failing (read-only home, no disk) must not affect anything."""
     monkeypatch.setenv("KLIP_TPE_DATA", "/proc/nonexistent-and-unwritable")

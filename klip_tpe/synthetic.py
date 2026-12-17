@@ -23,9 +23,10 @@ __all__ = ["SyntheticReducer", "make_synthetic_partitions", "synthetic_klip_data
 #: :meth:`SyntheticReducer._rng`'s seed, so a synthetic run draws what it drew before requests
 #: carried them (the eigenvalue cut and the stamps' normalization aperture since 2026-11-25, the fit's
 #: NaN rule and the combination's variance rule since 2026-11-28, the frames' crop to the zone since
-#: 2026-12-01, the binning's rule for a short last bin since 2026-12-15).  Its Gaussian model sums to 1
-#: over its stamp and takes no aperture.
-_UNSEEDED = ("klip_eig_cut", "ee_aperture", "klip_nan_fit", "nw_var", "frame_crop", "bin_tail")
+#: 2026-12-01, the binning's rule for a short last bin since 2026-12-15, the KLIP's mean setting since
+#: 2026-12-17, which a new run records as "none" when it does not search it).  Its Gaussian model sums
+#: to 1 over its stamp and takes no aperture.
+_UNSEEDED = ("klip_eig_cut", "ee_aperture", "klip_nan_fit", "nw_var", "frame_crop", "bin_tail", "mean_sub")
 
 
 def _outside_zone(rr: np.ndarray, p: Dict[str, Any]) -> np.ndarray:

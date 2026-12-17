@@ -161,7 +161,10 @@ def _resolve_workers(a, log=print) -> int:
 
 
 def _set_threads_per_job(red, a) -> None:
-    """Set ``--threads-per-job`` on a reducer, before its worker pool starts, which it sizes.
+    """Set ``--threads-per-job`` and ``--job-thread-scale`` on a reducer, before its worker pool starts.
+
+    The pool's size follows ``--threads-per-job``.  ``--job-thread-scale`` caps the threads of a job
+    expected to take long, as a multiple of it (:meth:`klip_tpe.reducer.PartitionedReducer._plan`).
 
     Parameters
     ----------
@@ -173,10 +176,23 @@ def _set_threads_per_job(red, a) -> None:
     Returns
     -------
     red : Reducer
-        Its ``threads_per_job`` set, at least 1.
+        Its ``threads_per_job`` and ``job_thread_scale`` set, each at least 1.
+
+    Raises
+    ------
+    SystemExit
+        If ``--job-thread-scale`` is below 1.
     """
     if hasattr(red, "threads_per_job"):
         red.threads_per_job = max(int(getattr(a, "threads_per_job", 2) or 2), 1)
+    scale = getattr(a, "job_thread_scale", None)
+    if scale is None:
+        return
+    if int(scale) < 1:
+        raise SystemExit(f"--job-thread-scale {scale}: it is at least 1, the most threads a job gets as a "
+                         f"multiple of --threads-per-job")
+    if hasattr(red, "job_thread_scale"):
+        red.job_thread_scale = int(scale)
 
 
 def _set_inject_interp(red, a) -> None:
@@ -1000,8 +1016,16 @@ def _nan_rules_for_run(a, r) -> None:
         The command's arguments.
     r : Runner
         The resumed run, whose ``cfg`` changes in memory only.
+
+    Returns
+    -------
+    r : Runner
+        Its ``rules_given``, the rules given other than the run's own by their ``RunConfig`` field, which the
+        final grid's fingerprint takes (:meth:`klip_tpe.final_grid.FinalGrid.fingerprint`, a review of
+        2026-12-15).
     """
     changed = False
+    given = dict(getattr(r, "rules_given", None) or {})
     for opt, key, conv in (("partition_combine", "partition_combine", str), ("klip_nan_fit", "klip_nan_fit", str),
                            ("nw_var", "nw_var", str), ("snr_noise", "snr_noise", lambda v: str(v) == "on"),
                            ("snr_min_coverage", "snr_min_coverage", float), ("bin_tail", "bin_tail", str)):
@@ -1012,8 +1036,10 @@ def _nan_rules_for_run(a, r) -> None:
         if new != old:
             print(f"  --{opt.replace('_', '-')} {v}, the run's own is {old}")
             setattr(r.cfg, key, new)
+            given[key] = new
             changed = True
     if changed:
+        r.rules_given = given
         r._install_partition_combine()
         r._install_nan_fit()
         r._install_bin_tail()
@@ -2060,7 +2086,12 @@ def _add_near_args(p):
     p.add_argument("--threads-per-job", type=int, default=2,
                    help="threads per partition job on average (default 2, 4 before 2026-10-27). The pool gets "
                         "workers / threads-per-job processes, never fewer than min(workers, 2 x partitions). A job "
-                        "expected to take long gets up to 4x as many and a light one 1")
+                        "expected to take long gets up to --job-thread-scale times as many and a light one 1")
+    p.add_argument("--job-thread-scale", type=int, default=None,
+                   help="most threads a job expected to take long gets, as a multiple of --threads-per-job "
+                        "(default 4). The jobs running together can then hold well over --workers threads. On a "
+                        "machine other users share, 2 or 1 holds the load nearer --workers. The images do not "
+                        "depend on it")
     p.add_argument("--gpu-share", default=None,
                    help="whether each card (an NVIDIA GPU, through klip_tpe.gpu_reducer) takes part, under "
                         "--gpu-place side, where any number above 0 turns it on. Under whole, the percentage of "
@@ -2640,7 +2671,8 @@ def build_near_space(red, a):
     """Build the search space of the instrument selected, with the protocol's adjustments.
 
     ``--opt-width`` adds a searched ``width`` dimension, and the scan modes drop the ``k_klip``
-    dimensions, k coming from the k-scan.  An ALES space has one block shared by every group, whatever
+    dimensions, k coming from the k-scan.  ``--mean-sub`` pins the KLIP's mean setting or, with
+    "search", searches it.  An ALES space has one block shared by every group, whatever
     ``--global-block`` says.
 
     Parameters
@@ -2654,8 +2686,18 @@ def build_near_space(red, a):
     -------
     space : SearchSpace
         The search space.
+
+    Raises
+    ------
+    SystemExit
+        If ``--mean-sub`` asks for a mean setting with ``--backend`` other than the built-in KLIP, whose
+        setting it is.
     """
     from .instruments import near
+    ms = getattr(a, "mean_sub", None)
+    if ms not in (None, "none") and getattr(a, "backend", "klip") != "klip":
+        raise SystemExit(f"--mean-sub {ms}: a setting of the built-in KLIP, which --backend {a.backend} does not "
+                         f"take (it subtracts the means its own way)")
     if getattr(a, "instrument", "near") == "generic":
         from .instruments import generic
         has_tags = all(r.frame_tags() for r in red.reducers.values())
@@ -2665,6 +2707,7 @@ def build_near_space(red, a):
                                   selection=None if a.no_selection else "two_slot", max_drop=getattr(a, "max_drop", 2),
                                   width_range=tuple(a.width_range) if a.opt_width else None,
                                   search_k=a.k_mode not in ("scan", "scan_rescore"),
+                                  mean_sub=getattr(a, "mean_sub", None),
                                   **({"bin_range": (1, int(bmax))} if bmax else {}))
     if getattr(a, "instrument", "near") == "ales":
         from .instruments import ales
@@ -2676,12 +2719,14 @@ def build_near_space(red, a):
                                max_drop=a.ales_max_excluded if a.ales_selection == "two_slot" and a.ales_max_excluded > 0
                                else getattr(a, "max_drop", 2),
                                width_range=tuple(a.width_range) if a.opt_width else None,
-                               search_k=a.k_mode not in ("scan", "scan_rescore"))
+                               search_k=a.k_mode not in ("scan", "scan_rescore"),
+                               mean_sub=getattr(a, "mean_sub", None))
     return near.make_space(red, per_night=not a.global_block, k_klip_max=a.k_max,
                            opt_framesel=not a.no_framesel, search_angles=not a.fast,
                            selection=None if a.no_selection else "two_slot", max_drop=getattr(a, "max_drop", 2),
                            width_range=tuple(a.width_range) if a.opt_width else None,
-                           search_k=a.k_mode not in ("scan", "scan_rescore"))
+                           search_k=a.k_mode not in ("scan", "scan_rescore"),
+                           mean_sub=getattr(a, "mean_sub", None))
 
 
 def _default_run_dir(a) -> str:
@@ -4229,6 +4274,11 @@ def _add_run_args(p):
                         "inside 0.93\" and one source a draw. The contrast grid has its own ring (--cg-sidelobe)")
     p.add_argument("--global-block", action="store_true", help="one parameter block for all nights")
     p.add_argument("--no-framesel", action="store_true")
+    p.add_argument("--mean-sub", default=None, choices=["none", "spatial", "temporal", "both", "search"],
+                   help="the KLIP's mean subtraction before the projection: none (the default, as every run before "
+                        "2026-12-17 and the IDL predecessor), spatial (each frame's mean over the zone), temporal (the "
+                        "references' mean frame) or both. search makes it a parameter of each block, one of the four, "
+                        "searched with the rest. A resume keeps the run's own")
     p.add_argument("--no-selection", action="store_true", help="no drop1/drop2 night-selection dims")
     p.add_argument("--max-drop", type=int, default=2,
                    help="drop slots of the partition selection (2 = IDL drop1/drop2; more for nights x groups)")

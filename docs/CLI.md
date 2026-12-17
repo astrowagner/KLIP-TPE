@@ -43,6 +43,7 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
+                        [--job-thread-scale JOB_THREAD_SCALE]
                         [--gpu-share GPU_SHARE]
                         [--gpu-place {side,whole,split}]
                         [--gpu-queue GPU_QUEUE]
@@ -85,9 +86,11 @@ usage: klip-tpe generic [-h] [--instrument {near,nomic,generic,ales}]
                         [--fg-curve {grid,path_a,off}] [--min-coverage F]
                         [--inject-interp {linear,cubic,quintic}]
                         [--sidelobes {farthest,clean,off}] [--global-block]
-                        [--no-framesel] [--no-selection] [--max-drop MAX_DROP]
-                        [--tag TAG] [--from-idl-setup RUN_SETUP_TXT]
-                        [--opt-width] [--width-range W0 W1] [--r-cap R_CAP]
+                        [--no-framesel]
+                        [--mean-sub {none,spatial,temporal,both,search}]
+                        [--no-selection] [--max-drop MAX_DROP] [--tag TAG]
+                        [--from-idl-setup RUN_SETUP_TXT] [--opt-width]
+                        [--width-range W0 W1] [--r-cap R_CAP]
                         [--k-mode {search,scan_rescore,scan}]
                         [--k-scan-max K_SCAN_MAX]
                         [--stitch-every STITCH_EVERY] [--verify] [--no-verify]
@@ -156,8 +159,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -502,6 +512,14 @@ options:
                         sidelobe)
   --global-block        one parameter block for all nights
   --no-framesel
+  --mean-sub {none,spatial,temporal,both,search}
+                        the KLIP's mean subtraction before the projection:
+                        none (the default, as every run before 2026-12-17 and
+                        the IDL predecessor), spatial (each frame's mean over
+                        the zone), temporal (the references' mean frame) or
+                        both. search makes it a parameter of each block, one
+                        of the four, searched with the rest. A resume keeps
+                        the run's own
   --no-selection        no drop1/drop2 night-selection dims
   --max-drop MAX_DROP   drop slots of the partition selection (2 = IDL
                         drop1/drop2; more for nights x groups)
@@ -923,6 +941,7 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                      [--workers WORKERS] [--pool {auto,processes,threads}]
                      [--threads-per-job THREADS_PER_JOB]
+                     [--job-thread-scale JOB_THREAD_SCALE]
                      [--gpu-share GPU_SHARE] [--gpu-place {side,whole,split}]
                      [--gpu-queue GPU_QUEUE]
                      [--gpu-adapt-every GPU_ADAPT_EVERY]
@@ -962,9 +981,11 @@ usage: klip-tpe near [-h] [--instrument {near,nomic,generic,ales}]
                      [--fg-curve {grid,path_a,off}] [--min-coverage F]
                      [--inject-interp {linear,cubic,quintic}]
                      [--sidelobes {farthest,clean,off}] [--global-block]
-                     [--no-framesel] [--no-selection] [--max-drop MAX_DROP]
-                     [--tag TAG] [--from-idl-setup RUN_SETUP_TXT]
-                     [--opt-width] [--width-range W0 W1] [--r-cap R_CAP]
+                     [--no-framesel]
+                     [--mean-sub {none,spatial,temporal,both,search}]
+                     [--no-selection] [--max-drop MAX_DROP] [--tag TAG]
+                     [--from-idl-setup RUN_SETUP_TXT] [--opt-width]
+                     [--width-range W0 W1] [--r-cap R_CAP]
                      [--k-mode {search,scan_rescore,scan}]
                      [--k-scan-max K_SCAN_MAX] [--stitch-every STITCH_EVERY]
                      [--verify] [--no-verify] [--verify-n-boot VERIFY_N_BOOT]
@@ -1030,8 +1051,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -1376,6 +1404,14 @@ options:
                         sidelobe)
   --global-block        one parameter block for all nights
   --no-framesel
+  --mean-sub {none,spatial,temporal,both,search}
+                        the KLIP's mean subtraction before the projection:
+                        none (the default, as every run before 2026-12-17 and
+                        the IDL predecessor), spatial (each frame's mean over
+                        the zone), temporal (the references' mean frame) or
+                        both. search makes it a parameter of each block, one
+                        of the four, searched with the rest. A resume keeps
+                        the run's own
   --no-selection        no drop1/drop2 night-selection dims
   --max-drop MAX_DROP   drop slots of the partition selection (2 = IDL
                         drop1/drop2; more for nights x groups)
@@ -1797,6 +1833,7 @@ usage: klip-tpe resume [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
+                       [--job-thread-scale JOB_THREAD_SCALE]
                        [--gpu-share GPU_SHARE]
                        [--gpu-place {side,whole,split}]
                        [--gpu-queue GPU_QUEUE]
@@ -1861,8 +1898,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -2249,6 +2293,7 @@ usage: klip-tpe extend [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
+                       [--job-thread-scale JOB_THREAD_SCALE]
                        [--gpu-share GPU_SHARE]
                        [--gpu-place {side,whole,split}]
                        [--gpu-queue GPU_QUEUE]
@@ -2306,8 +2351,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -2672,6 +2724,7 @@ usage: klip-tpe reproduce [-h] [--instrument {near,nomic,generic,ales}]
                           [--max-frames MAX_FRAMES] [--workers WORKERS]
                           [--pool {auto,processes,threads}]
                           [--threads-per-job THREADS_PER_JOB]
+                          [--job-thread-scale JOB_THREAD_SCALE]
                           [--gpu-share GPU_SHARE]
                           [--gpu-place {side,whole,split}]
                           [--gpu-queue GPU_QUEUE]
@@ -2737,8 +2790,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -3118,6 +3178,7 @@ usage: klip-tpe fit-chain [-h] [--instrument {near,nomic,generic,ales}]
                           [--max-frames MAX_FRAMES] [--workers WORKERS]
                           [--pool {auto,processes,threads}]
                           [--threads-per-job THREADS_PER_JOB]
+                          [--job-thread-scale JOB_THREAD_SCALE]
                           [--gpu-share GPU_SHARE]
                           [--gpu-place {side,whole,split}]
                           [--gpu-queue GPU_QUEUE]
@@ -3180,8 +3241,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -3571,6 +3639,7 @@ usage: klip-tpe rereduce [-h] [--instrument {near,nomic,generic,ales}]
                          [--max-frames MAX_FRAMES] [--workers WORKERS]
                          [--pool {auto,processes,threads}]
                          [--threads-per-job THREADS_PER_JOB]
+                         [--job-thread-scale JOB_THREAD_SCALE]
                          [--gpu-share GPU_SHARE]
                          [--gpu-place {side,whole,split}]
                          [--gpu-queue GPU_QUEUE]
@@ -3637,8 +3706,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -4074,6 +4150,7 @@ usage: klip-tpe rescore [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
+                        [--job-thread-scale JOB_THREAD_SCALE]
                         [--gpu-share GPU_SHARE]
                         [--gpu-place {side,whole,split}]
                         [--gpu-queue GPU_QUEUE]
@@ -4144,8 +4221,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -4596,6 +4680,7 @@ usage: klip-tpe elect [-h] [--instrument {near,nomic,generic,ales}]
                       [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                       [--workers WORKERS] [--pool {auto,processes,threads}]
                       [--threads-per-job THREADS_PER_JOB]
+                      [--job-thread-scale JOB_THREAD_SCALE]
                       [--gpu-share GPU_SHARE] [--gpu-place {side,whole,split}]
                       [--gpu-queue GPU_QUEUE]
                       [--gpu-adapt-every GPU_ADAPT_EVERY]
@@ -4664,8 +4749,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -5110,6 +5202,7 @@ usage: klip-tpe extract [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
+                        [--job-thread-scale JOB_THREAD_SCALE]
                         [--gpu-share GPU_SHARE]
                         [--gpu-place {side,whole,split}]
                         [--gpu-queue GPU_QUEUE]
@@ -5179,8 +5272,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -5617,6 +5717,7 @@ usage: klip-tpe render [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
+                       [--job-thread-scale JOB_THREAD_SCALE]
                        [--gpu-share GPU_SHARE]
                        [--gpu-place {side,whole,split}]
                        [--gpu-queue GPU_QUEUE]
@@ -5677,8 +5778,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -6059,6 +6167,7 @@ usage: klip-tpe replay [-h] [--instrument {near,nomic,generic,ales}]
                        [--group-smooth GROUP_SMOOTH] [--max-frames MAX_FRAMES]
                        [--workers WORKERS] [--pool {auto,processes,threads}]
                        [--threads-per-job THREADS_PER_JOB]
+                       [--job-thread-scale JOB_THREAD_SCALE]
                        [--gpu-share GPU_SHARE]
                        [--gpu-place {side,whole,split}]
                        [--gpu-queue GPU_QUEUE]
@@ -6119,8 +6228,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place
@@ -6489,6 +6605,7 @@ usage: klip-tpe compare [-h] [--instrument {near,nomic,generic,ales}]
                         [--max-frames MAX_FRAMES] [--workers WORKERS]
                         [--pool {auto,processes,threads}]
                         [--threads-per-job THREADS_PER_JOB]
+                        [--job-thread-scale JOB_THREAD_SCALE]
                         [--gpu-share GPU_SHARE]
                         [--gpu-place {side,whole,split}]
                         [--gpu-queue GPU_QUEUE]
@@ -6554,8 +6671,15 @@ options:
                         threads per partition job on average (default 2, 4
                         before 2026-10-27). The pool gets workers / threads-
                         per-job processes, never fewer than min(workers, 2 x
-                        partitions). A job expected to take long gets up to 4x
-                        as many and a light one 1
+                        partitions). A job expected to take long gets up to
+                        --job-thread-scale times as many and a light one 1
+  --job-thread-scale JOB_THREAD_SCALE
+                        most threads a job expected to take long gets, as a
+                        multiple of --threads-per-job (default 4). The jobs
+                        running together can then hold well over --workers
+                        threads. On a machine other users share, 2 or 1 holds
+                        the load nearer --workers. The images do not depend on
+                        it
   --gpu-share GPU_SHARE
                         whether each card (an NVIDIA GPU, through
                         klip_tpe.gpu_reducer) takes part, under --gpu-place

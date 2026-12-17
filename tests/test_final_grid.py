@@ -226,6 +226,50 @@ def test_the_command_line_takes_the_options():
     assert ap.parse_args(["elect", "--overlap-pads"]).overlap_pads is True
 
 
+def test_a_command_records_the_rules_it_gives_other_than_the_runs_own():
+    """A review of 2026-12-15: an elect under another NaN rule read under it, while the readings kept in
+    its directory were made under the run's own."""
+    import argparse
+    from types import SimpleNamespace
+
+    from klip_tpe import cli
+    r = SimpleNamespace(cfg=RunConfig(), _install_partition_combine=lambda: None, _install_nan_fit=lambda: None,
+                        _install_bin_tail=lambda: None)
+    cli._nan_rules_for_run(argparse.Namespace(klip_nan_fit="masked", snr_noise="on", bin_tail="fold"), r)
+    assert not getattr(r, "rules_given", None), "the run's own rules are not given ones"
+    cli._nan_rules_for_run(argparse.Namespace(klip_nan_fit="zero", snr_noise="off"), r)
+    assert r.rules_given == {"klip_nan_fit": "zero", "snr_noise": False}
+    cli._nan_rules_for_run(argparse.Namespace(nw_var="all"), r)
+    assert r.rules_given == {"klip_nan_fit": "zero", "snr_noise": False, "nw_var": "all"}
+
+
+@pytest.mark.slow
+def test_a_rule_given_other_than_the_runs_own_is_in_the_fingerprint(runs, tmp_path, monkeypatch):
+    """The stage's fingerprint names the rules an elect gives other than the run's own, so a directory
+    of readings made under the run's own starts afresh for them, and the run's own keeps its fingerprint."""
+    import argparse
+
+    from klip_tpe import cli
+    a, _, _ = runs
+
+    class Stop(Exception):
+        pass
+    got = []
+
+    def plan(self):
+        got.append(self.fingerprint())
+        raise Stop
+    monkeypatch.setattr(FinalGrid, "plan", plan)
+    for given in ({}, {"klip_nan_fit": "masked"}, {"klip_nan_fit": "zero"}):
+        r = _resume(a, same_frames=False)
+        cli._nan_rules_for_run(argparse.Namespace(**given), r)
+        with pytest.raises(Stop):
+            run_final_grid(r, str(tmp_path / "x"), plan=True, log=QUIET)
+    assert "rules_given" not in got[0] and got[1] == got[0]
+    assert got[2]["rules_given"] == {"klip_nan_fit": "zero"}
+    assert {k: v for k, v in got[2].items() if k != "rules_given"} == got[0]
+
+
 def test_the_contrast_curve_takes_the_final_curve(tmp_path):
     from klip_tpe.stitch import write_contrast_curve
     fin = {"r_as": [0.1, 0.2, 0.3], "curve": [3e-4, None, 1e-4], "annulus": [1, 1, 1], "target_snr": 5.0,

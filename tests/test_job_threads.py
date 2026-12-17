@@ -9,7 +9,7 @@ What must hold:
   reduction;
 * a rotation of a finite frame skips the validity pass and changes nothing;
 * the cost estimate grows with the work, and a job's threads with its cost, from 1 to
-  ``4 x --threads-per-job``, a power of two;
+  ``--job-thread-scale x --threads-per-job`` (4 by default), a power of two;
 * a free worker takes the waiting job with the smallest key;
 * asked to, the pool holds the jobs running together to the budget (``--workers``), and by
   default it does not: on patrick that cut ran 1.65x slower (the GPU session, 2026-10-27).
@@ -149,6 +149,32 @@ def test_a_jobs_threads_follow_its_cost():
         def reduce(self, req):                     # pragma: no cover
             raise AssertionError
     assert pr._plan([(_Plain(), ReductionRequest(p, None))], 2) is None
+
+
+def test_job_thread_scale_caps_a_jobs_threads():
+    """A user's note of 2026-12-16: on a machine others share, a cap of 2x the base, say."""
+    from klip_tpe.cli import _set_threads_per_job
+    import argparse
+    import pytest
+    reds = {"light": _reducer(nframes=30, seed=1), "heavy": _reducer(nframes=120, seed=2)}
+    p = {"k_klip": 6, "inrad": 6, "outrad": 18, "filter": 7, "n_ang": 2, "angsep": 0.5, "anglemax": 30.0}
+    jobs = [(reds[k], ReductionRequest(dict(p, bin=b), None)) for k in ("light", "heavy") for b in (1, 6)]
+    heavy = int(np.argmax([r.cost_estimate(q.params) for r, q in jobs]))
+    got = {}
+    for scale in (None, 2, 1):
+        pr = PartitionedReducer(reds, max_workers=16, threads_per_job=2)
+        _set_threads_per_job(pr, argparse.Namespace(threads_per_job=2, job_thread_scale=scale))
+        for _ in range(4):
+            threads, _walls = pr._plan(jobs, 2)
+        got[scale] = threads
+        assert pr.describe()["job_thread_scale"] == (scale or 4)
+        assert max(threads) <= 2 * (scale or 4) and min(threads) == 1
+    assert got[None][heavy] == 8 and got[2][heavy] == 4 and got[1][heavy] == 2
+    assert [t for i, t in enumerate(got[2]) if i != heavy] == [t for i, t in enumerate(got[None]) if i != heavy]
+    pr = PartitionedReducer(reds, max_workers=16, threads_per_job=2)
+    with pytest.raises(SystemExit, match="at least 1"):
+        _set_threads_per_job(pr, argparse.Namespace(threads_per_job=2, job_thread_scale=0))
+    assert pr.job_thread_scale == 4
 
 
 class _Clock:

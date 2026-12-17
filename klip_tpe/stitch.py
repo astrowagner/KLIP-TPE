@@ -838,13 +838,65 @@ def _kept_median(r: Dict[str, Any]) -> Dict[str, Any]:
     return p
 
 
+def _mean_of(d: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return the KLIP's mean setting a block of parameters names.
+
+    Parameters
+    ----------
+    d : dict or None
+        The parameters, which name ``mean_sub``, or ``spat_mean`` and ``temp_mean`` as runs saved before
+        2026-12-17 do.
+
+    Returns
+    -------
+    mean_sub : str or None
+        The setting (:data:`klip_tpe.klip.MEAN_SUBS`), None when the block names neither.
+    """
+    from .klip import check_mean_sub, mean_sub_of
+    from .reducer import _flag
+    d = d or {}
+    if d.get("mean_sub") is not None:
+        try:
+            return check_mean_sub(d["mean_sub"])
+        except ValueError:
+            return str(d["mean_sub"])
+    if "spat_mean" in d or "temp_mean" in d:
+        return mean_sub_of(_flag(d.get("spat_mean", False)), _flag(d.get("temp_mean", False)))
+    return None
+
+
+def _kept_mean(r: Dict[str, Any]) -> str:
+    """Return a table row's mean setting, as its kept blocks name it.
+
+    Parameters
+    ----------
+    r : dict
+        The row, with ``params``, ``per_partition`` and ``partitions``.
+
+    Returns
+    -------
+    mean_sub : str
+        The blocks' setting where they agree, "mixed" where they do not, else the row's own, "none" where
+        nothing names one.
+    """
+    per = r.get("per_partition") or {}
+    keep = [str(v) for v in (r.get("partitions") or [])]
+    vals = {m for pid, pp in per.items() if not keep or str(pid) in keep for m in [_mean_of(pp)] if m is not None}
+    if len(vals) > 1:
+        return "mixed"
+    if vals:
+        return vals.pop()
+    return _mean_of(r.get("params")) or "none"
+
+
 def write_params_table(path: str, rows: Sequence[Dict[str, Any]]) -> str:
     """Write ``klip_stitched_params.txt``, each annulus' representative parameters and its per-partition blocks.
 
     The representative value of each parameter is the median over the partitions the winner keeps of
     their per-partition blocks (:func:`_kept_median`), or the row's ``params`` where there are none.
     Values carry 6 significant digits, so they can be rounded again without the error of a second
-    rounding.
+    rounding.  The ``mean`` column, before the partitions since 2026-12-17, gives the KLIP's mean setting
+    (:func:`_kept_mean`), and the per-partition blocks end with each block's ``mean_sub``.
 
     Parameters
     ----------
@@ -877,7 +929,7 @@ def write_params_table(path: str, rows: Sequence[Dict[str, Any]]) -> str:
              + (f"{'tile_in':>8}  {'tile_out':>8}  " if tiles else "")
              + f"{'k':>6}  {'bin':>7}  {'n_ang':>7}  {'filter':>7}  "
              f"{'angsep':>9}  {'anglemax':>9}  {'corr':>9}  {'noise':>9}  {'coro':>9}  {'best_SNR':>9}  "
-             f"{'valid':>5}  {'contrast':>10}  partitions")
+             f"{'valid':>5}  {'contrast':>10}  {'mean':>8}  partitions")
     for r in rows:
         p = _kept_median(r)
         parts = r.get("partitions") or []
@@ -888,16 +940,17 @@ def write_params_table(path: str, rows: Sequence[Dict[str, Any]]) -> str:
                  f"{g(p.get('angsep'), 9)}  {g(p.get('anglemax'), 9)}  {g(p.get('corr_thresh'), 9)}  "
                  f"{g(p.get('noise_max'), 9)}  {g(p.get('coronoise_max'), 9)}  {_fmt(r.get('best_SNR'), '{:9.3f}'):>9}  "
                  f"{int(bool(r.get('validated', True))):5d}  {_fmt(r.get('contrast'), '{:10.3E}'):>10}  "
-                 + (",".join(str(v) for v in parts) if parts else "all"))
+                 f"{_kept_mean(r):>8}  " + (",".join(str(v) for v in parts) if parts else "all"))
     if any(r.get("per_partition") for r in rows):
         L += ["", "# per-partition blocks (one row per annulus x selected partition)",
-              f"{'ann':>4}  {'partition':>10}  " + "  ".join(f"{c:>13}" for c in PARAM_COLUMNS)]
+              f"{'ann':>4}  {'partition':>10}  " + "  ".join(f"{c:>13}" for c in PARAM_COLUMNS) + f"  {'mean_sub':>13}"]
         for r in rows:
             for pid, pp in (r.get("per_partition") or {}).items():
                 if r.get("partitions") and str(pid) not in [str(v) for v in r["partitions"]]:
                     continue
                 L.append(f"{int(r['ann']):4d}  {str(pid):>10}  " + "  ".join(
-                    f"{_fmt(pp.get(c), '{:13.6g}'):>13}" for c in PARAM_COLUMNS))
+                    f"{_fmt(pp.get(c), '{:13.6g}'):>13}" for c in PARAM_COLUMNS)
+                    + f"  {_mean_of(pp) or _kept_mean(r):>13}")
     text = "\n".join(L) + "\n"
     with open(path, "w") as f:
         f.write(text)
@@ -1195,10 +1248,12 @@ def write_setup_file(path: str, phase: str, annulus: int, step: int, params: Dic
         if per_partition:
             pids = [pp for pp in per_partition if not partitions or str(pp) in [str(v) for v in partitions]]
             cols = [c for c in PARAM_COLUMNS if any(c in per_partition[pp] for pp in pids)]
+            means = any(_mean_of(per_partition[pp]) is not None for pp in pids)
             L.append("# PER-PARTITION block")
-            L.append(f"  {'partition':>10}  " + "  ".join(f"{c:>13}" for c in cols))
+            L.append(f"  {'partition':>10}  " + "  ".join(f"{c:>13}" for c in cols) + (f"  {'mean_sub':>13}" if means else ""))
             for pp in pids:
-                L.append(f"  {str(pp):>10}  " + "  ".join(f"{_fmt(per_partition[pp].get(c), '{:13.4g}'):>13}" for c in cols))
+                L.append(f"  {str(pp):>10}  " + "  ".join(f"{_fmt(per_partition[pp].get(c), '{:13.4g}'):>13}" for c in cols)
+                         + (f"  {_mean_of(per_partition[pp]) or '-':>13}" if means else ""))
             if weights is not None:
                 L.append("  per-partition combine weights: " + " ".join(f"{float(w):.4f}" for w in weights))
         text = "\n".join(L) + "\n"

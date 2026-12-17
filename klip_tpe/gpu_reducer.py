@@ -5,7 +5,7 @@
     res = g.reduce(req)                           # ReductionResult, as KLIPReducer.reduce returns it
 
 For a request :meth:`supports` accepts (a plain reduction: no KLIP-FM pass, no k-scan, no extras,
-no reference library or SDI pool, no destriping, no centering, no explicit fast path) the chain of
+no reference library or SDI pool, no destriping, no explicit fast path) the chain of
 :mod:`klip_gpu` runs on the device and returns the night's image, with the meta keys
 ``KLIPReducer._reduce_prepared`` writes.  Any other request goes to ``KLIPReducer.reduce`` on the
 CPU, so the reducer is complete either way; the pool should route such jobs to CPU workers.
@@ -37,7 +37,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from klip_tpe.reducer import (KLIPReducer, ReductionRequest, ReductionResult, _crop_center, _eig_tol, _flag,
-                              _nan_fit, _nw_var, _uncrop, _zone_center, _zone_ext)
+                              _mean_flags, _nan_fit, _nw_var, _uncrop, _zone_center, _zone_ext)
 
 try:
     from . import klip_gpu as kg          # as klip_tpe.gpu_reducer, next to klip_tpe/klip_gpu.py
@@ -171,9 +171,10 @@ class GPUKLIPReducer(KLIPReducer):
                 return what
         p = dict(self.defaults)
         p.update({k: v for k, v in req.params.items() if v is not None})
-        for key in ("fast", "spat_mean", "temp_mean", "use_rdi", "do_destripe"):
+        for key in ("fast", "use_rdi", "do_destripe"):
             if _flag(p.get(key, False)):
                 return key
+        _mean_flags(p)                    # a mean setting the card takes since 2026-12-17, if it names one
         if str(p.get("comb_type", "nwadi")) not in ("nwadi", "median", "mean"):
             return f"comb_type {p.get('comb_type')}"
         if self._reflib_spec is not None:
@@ -329,6 +330,7 @@ class GPUKLIPReducer(KLIPReducer):
             raise ValueError(f"every frame was dropped as empty after filtering and binning (filter={filt}, bin={bin_})")
         lap("bin")
         # ---- KLIP
+        spat_mean, temp_mean = _mean_flags(p)
         res, info = kg.klip_annular(be, bc, bang, k=k, inrad=inrad, outrad=outrad, n_ang=int(max(round(p["n_ang"]), 1)),
                                     angsep=float(p["angsep"]), anglemax=float(p["anglemax"]),
                                     n_min_ref=int(p["n_min_ref"]), lam_over_d_px=self.lam_over_d_px,
@@ -336,7 +338,7 @@ class GPUKLIPReducer(KLIPReducer):
                                     zone_angles=str(p.get("zone_angles") or "ccw"), eigh_mode=self.eigh_mode,
                                     compact=self.compact, rr=self.rr, batch_sectors=self.batch_sectors,
                                     zone_cache=self._zones, keep_nan=_flag(p.get("keep_target_nan", True)),
-                                    eig_tol=_eig_tol(p), nan_fit=_nan_fit(p))
+                                    eig_tol=_eig_tol(p), nan_fit=_nan_fit(p), spat_mean=spat_mean, temp_mean=temp_mean)
         del bc
         lap("klip")
         # ---- the residuals' high-pass, the derotation, the combination

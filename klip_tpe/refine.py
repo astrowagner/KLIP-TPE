@@ -1310,6 +1310,32 @@ def _tag(a: int, t: int, j: Optional[int], cand: bool = False) -> str:
     return f"rescore_a{a + 1}{'_c' if cand else ''}_d{t}" + ("" if j is None else f"_t{j + 1}")
 
 
+#: the reduction rules a re-score directory records when it starts, beside the binning's rule for a short
+#: last bin, and refuses to go on under others: the ``RunConfig`` field and its option (a review of 2026-12-15)
+RESCORE_RULES = (("klip_nan_fit", "--klip-nan-fit"), ("nw_var", "--nw-var"), ("partition_combine", "--partition-combine"),
+                 ("snr_noise", "--snr-noise"), ("snr_min_coverage", "--snr-min-coverage"))
+
+
+def _reduction_rule_text(key: str, value: Any) -> str:
+    """Return a reduction rule's value as its option takes it.
+
+    Parameters
+    ----------
+    key : str
+        The ``RunConfig`` field (:data:`RESCORE_RULES`).
+    value : object
+        Its value.
+
+    Returns
+    -------
+    text : str
+        "on" or "off" for ``snr_noise``, the value otherwise.
+    """
+    if key == "snr_noise":
+        return "on" if bool(value) else "off"
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
 def _options_record(sd: str) -> Optional[Dict[str, Any]]:
     """Return what a re-score directory's ``state`` was started with, its ``options.json``.
 
@@ -1896,8 +1922,8 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
     ValueError
         If an option is out of range or clashes with another, ``out_dir`` lies inside a run, the
         reducer's frames or a run's setup are not the base run's, an annulus has two base winners, or
-        ``out_dir`` was started with other options or another rule for a short last bin
-        (``RunConfig.bin_tail``).
+        ``out_dir`` was started with other options, another rule for a short last bin
+        (``RunConfig.bin_tail``) or another of :data:`RESCORE_RULES`.
     """
     if sources_per_tile is not None and int(sources_per_tile) < 1:
         raise ValueError("sources_per_tile must be at least 1")
@@ -1981,6 +2007,11 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
         tail_was, tail_now = str(rec.get("bin_tail") or "keep"), str(getattr(runner.cfg, "bin_tail", "keep"))
         if tail_was != tail_now:
             raise ValueError(f"{out_dir} was started with --bin-tail {tail_was}: give the same, or another --out")
+        # the other reduction rules, which a directory started before 2026-12-17 did not record
+        for key, opt in RESCORE_RULES:
+            if key in rec and json.loads(json.dumps(rec[key])) != json.loads(json.dumps(getattr(runner.cfg, key, None))):
+                raise ValueError(f"{out_dir} was started with {opt} {_reduction_rule_text(key, rec[key])}: give the same, or "
+                                 f"another --out")
         mode = was
     elif tiles is not None:
         mode = tiles
@@ -2051,6 +2082,7 @@ def rescore(runner, entrant_runs: Sequence[str], out_dir: str, *, annuli: Sequen
         _atomic_json(os.path.join(sd, "options.json"), {
             "tiles": mode, "base_winners": bw_rec, "draws_from": draws_from,
             "bin_tail": str(getattr(runner.cfg, "bin_tail", "keep")),
+            **{key: getattr(runner.cfg, key, None) for key, _ in RESCORE_RULES},
             "started": _dt.datetime.now().isoformat(timespec="seconds")})
     runner._start_workers()
     w = int(window or runner._reduction_window())

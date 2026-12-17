@@ -26,7 +26,8 @@ __all__ = ["frame_selection_mask", "bin_frames", "bin_groups", "bin_by_groups", 
            "coverage_map", "group_mean", "group_bounds", "bins_with_data", "rotation_backend", "set_rotation_backend",
            "rotation_info",
            "nw_ang_comb", "nw_ang_comb_ref", "klip_basis", "zone_indices", "klip_annular", "klip_fm_zone",
-           "arcdist_deg", "reference_mask", "unwrap_angles", "eig_floor", "EIG_TOL_IDL", "KLIPParams"]
+           "arcdist_deg", "reference_mask", "unwrap_angles", "eig_floor", "EIG_TOL_IDL", "KLIPParams",
+           "MEAN_SUBS", "check_mean_sub", "mean_flags", "mean_sub_of"]
 
 
 # ----------------------------------------------------------------------------
@@ -1659,6 +1660,138 @@ def _basis_scale(lam: np.ndarray, tol: Optional[float] = None) -> np.ndarray:
         return np.where(keep, 1.0 / np.sqrt(np.where(keep, lam, 1.0)), 0.0)
 
 
+#: the KLIP's mean subtraction (``mean_sub``, a user's note of 2026-12-16): nothing, each frame's mean
+#: over the zone (``spat_mean``), the references' mean frame (``temp_mean``), or both.  The two orders of
+#: "both" give the same frames, since the target and its references are centered on the same pixels.
+MEAN_SUBS = ("none", "spatial", "temporal", "both")
+#: other names a mean setting is given by, as the notes of 2026-12-16 wrote them
+MEAN_SUB_ALIASES = {"spat": "spatial", "temp": "temporal", "spat_temp": "both", "temp_spat": "both",
+                    "off": "none", "no": "none", "false": "none"}
+
+
+def check_mean_sub(mean_sub: Any) -> str:
+    """Return a mean setting by its name in :data:`MEAN_SUBS`, checked.
+
+    Parameters
+    ----------
+    mean_sub : str or None
+        "none", "spatial", "temporal" or "both", any case, or a name of :data:`MEAN_SUB_ALIASES` such as
+        "spat_temp".  None or empty is "none".
+
+    Returns
+    -------
+    mean_sub : str
+        The setting's name.
+
+    Raises
+    ------
+    ValueError
+        If the name is none of these.
+    """
+    t = str(mean_sub or "none").strip().lower()
+    t = MEAN_SUB_ALIASES.get(t, t)
+    if t not in MEAN_SUBS:
+        raise ValueError(f"mean_sub is one of {MEAN_SUBS}, not {mean_sub!r}")
+    return t
+
+
+def mean_flags(mean_sub: Any) -> Tuple[bool, bool]:
+    """Return the ``spat_mean`` and ``temp_mean`` flags of a mean setting.
+
+    Parameters
+    ----------
+    mean_sub : str or None
+        The setting (:func:`check_mean_sub`).
+
+    Returns
+    -------
+    spat_mean : bool
+        Whether each frame's mean over the zone is subtracted.
+    temp_mean : bool
+        Whether the references' mean frame is subtracted.
+    """
+    t = check_mean_sub(mean_sub)
+    return t in ("spatial", "both"), t in ("temporal", "both")
+
+
+def mean_sub_of(spat_mean: Any, temp_mean: Any) -> str:
+    """Return the mean setting two flags make.
+
+    Parameters
+    ----------
+    spat_mean : bool
+        Whether each frame's mean over the zone is subtracted.
+    temp_mean : bool
+        Whether the references' mean frame is subtracted.
+
+    Returns
+    -------
+    mean_sub : str
+        Its name in :data:`MEAN_SUBS`.
+    """
+    return MEAN_SUBS[int(bool(spat_mean)) + 2 * int(bool(temp_mean))]
+
+
+def _center_target(T: np.ndarray, R: np.ndarray, spat_mean: bool, temp_mean: bool) -> np.ndarray:
+    """Center target frames as :func:`_klip_basis_eig` centers the references they are fitted on.
+
+    ``spat_mean`` takes each target frame's mean over its pixels, and ``temp_mean`` the mean frame of the
+    references as they are decomposed.  With both, those are the references each on its own mean, whose
+    mean frame is the raw references' mean frame less their grand mean.  Until 2026-12-17 the target took
+    the raw references' mean frame then, and each residual kept minus the references' grand mean over the
+    zone, which no mode can take out (a user's note of 2026-12-16).
+
+    Parameters
+    ----------
+    T : ndarray, shape (t, p)
+        The target frames, p pixels each.
+    R : ndarray, shape (m, p)
+        The raw references on the same pixels.
+    spat_mean : bool
+        Whether the references are each taken on their own mean.
+    temp_mean : bool
+        Whether their mean frame is taken out.
+
+    Returns
+    -------
+    T : ndarray, shape (t, p)
+        The target frames, centered, a new array.
+    """
+    T = T.copy()
+    if spat_mean:
+        T -= T.mean(axis=1, keepdims=True)
+    if temp_mean:
+        mu = R.mean(axis=0, keepdims=True)
+        if spat_mean:
+            mu = mu - R.mean()
+        T -= mu
+    return T
+
+
+def _center_refs(R: np.ndarray, spat_mean: bool, temp_mean: bool) -> np.ndarray:
+    """Center reference frames as :func:`_klip_basis_eig` decomposes them.
+
+    Parameters
+    ----------
+    R : ndarray, shape (m, p)
+        The reference frames, p pixels each, in float64.
+    spat_mean : bool
+        Whether to subtract each frame's mean over its pixels.
+    temp_mean : bool
+        Whether to subtract the frames' mean frame, after that.
+
+    Returns
+    -------
+    R : ndarray, shape (m, p)
+        The frames, centered, a new array when either flag is set.
+    """
+    if spat_mean:
+        R = R - R.mean(axis=1, keepdims=True)
+    if temp_mean:
+        R = R - R.mean(axis=0, keepdims=True)
+    return R
+
+
 def _klip_basis_eig(R: np.ndarray, k: int, spat_mean: bool = False, temp_mean: bool = False,
                     tol: Optional[float] = None, only_k: bool = False):
     """Compute the KL modes of a set of reference frames, with the eigen-decomposition behind them.
@@ -1694,10 +1827,7 @@ def _klip_basis_eig(R: np.ndarray, k: int, spat_mean: bool = False, temp_mean: b
     R = np.asarray(R, np.float64)
     if R.ndim == 1:
         R = R[None, :]
-    if spat_mean:
-        R = R - R.mean(axis=1, keepdims=True)
-    if temp_mean:
-        R = R - R.mean(axis=0, keepdims=True)
+    R = _center_refs(R, spat_mean, temp_mean)
     M = R.shape[0]
     k = int(min(max(k, 1), M))
     lam, V = _eig_desc(R @ R.T)
@@ -1887,7 +2017,9 @@ class KLIPParams:
         Whether to subtract each frame's mean over the sector before the projection.
     temp_mean : bool, default False
         Whether to subtract the references' mean frame from the target and the references before
-        the projection.
+        the projection.  With ``spat_mean`` too, the target takes the mean frame of the references
+        each on its own mean, as they are decomposed (:func:`_center_target`), since 2026-12-17.
+        :func:`mean_flags` gives the two flags of a setting of :data:`MEAN_SUBS`.
     k_scan : bool, default False
         Whether to return the residuals for every number of KL modes from 1 to ``k_klip``, as a
         first axis of length ``k_klip``.
@@ -2005,7 +2137,7 @@ def _fm_valid(lam: np.ndarray, tol: Optional[float] = None) -> np.ndarray:
 
 def klip_fm_zone(R: np.ndarray, Mref: Optional[np.ndarray], T: np.ndarray, Mtar: np.ndarray, k: int,
                  fm_selfsub: bool = True, eig: Optional[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]] = None,
-                 tol: Optional[float] = None) -> np.ndarray:
+                 tol: Optional[float] = None, spat_mean: bool = False, temp_mean: bool = False) -> np.ndarray:
     """Forward-model a planet through KLIP in one zone (KLIP-FM, Pueyo 2016, to first order).
 
     The forward model includes the planet's over-subtraction and its self-subtraction, the change of
@@ -2024,20 +2156,24 @@ def klip_fm_zone(R: np.ndarray, Mref: Optional[np.ndarray], T: np.ndarray, Mtar:
         Planet model in the reference frames, shape (nref, npx).  None, for a planet-free RDI
         library, leaves the KL modes unperturbed.
     T : ndarray, shape (ntar, npx)
-        Pixels of the ntar target frames in the zone, as KLIP projects them.
+        Pixels of the ntar target frames in the zone, before any mean is subtracted.
     Mtar : ndarray, shape (ntar, npx)
         Planet model in the target frames.
     k : int
-        Number of KL modes.  0 returns ``Mtar`` unchanged.
+        Number of KL modes.  0 returns ``Mtar``, less the means asked for.
     fm_selfsub : bool, default True
         Whether to include the self-subtraction terms, the two with ``dZ_k``.  False keeps only the
         over-subtraction, as a diagnostic.
     eig : tuple or None, default None
-        Decomposition of ``R R^T`` already made for this ``R``, as its eigenvalues (the largest
-        first), its eigenvectors, and its first ``k`` modes or None.  None decomposes again.
+        Decomposition of ``R R^T`` already made for this ``R``, centered as asked, as its eigenvalues
+        (the largest first), its eigenvectors, and its first ``k`` modes or None.  None decomposes again.
     tol : float or None, default None
         The eigenvalue cut, None for the round-off floor (:func:`eig_floor`) and a number for an
         absolute cut such as :data:`EIG_TOL_IDL`.
+    spat_mean : bool, default False
+        Whether KLIP subtracts each frame's mean over the zone (:attr:`KLIPParams.spat_mean`).
+    temp_mean : bool, default False
+        Whether KLIP subtracts the references' mean frame (:attr:`KLIPParams.temp_mean`).
 
     Returns
     -------
@@ -2054,10 +2190,26 @@ def klip_fm_zone(R: np.ndarray, Mref: Optional[np.ndarray], T: np.ndarray, Mtar:
     does the same in ``multiklip.pro`` L365-403 (one basis) and L494-527 (per target), with 1e-6
     of ``max(|l_k|, 1)``, which an absolute ``tol`` keeps.  With the round-off floor every cut
     scales with the data, so a cube times ``s`` gives the forward model times ``s``.
+
+    With ``spat_mean`` or ``temp_mean``, the references, the targets and the model in each are first
+    centered as KLIP centers them (:func:`_klip_basis_eig`, :func:`_center_target`).  Each centering is
+    linear, so the model in the centered frames is the model centered the same way, and the expansion
+    above holds for them.  Until 2026-12-17 the forward model decomposed the raw frames under either
+    flag, and so modeled KLIP without the means subtracted.
     """
     R = np.asarray(R, np.float64)
     T = np.asarray(T, np.float64)
     Mtar = np.asarray(Mtar, np.float64)
+    if spat_mean or temp_mean:
+        T = _center_target(T, R, spat_mean, temp_mean)
+        R = _center_refs(R, spat_mean, temp_mean)
+        if Mref is not None:
+            Mref = np.asarray(Mref, np.float64)
+            Mtar = _center_target(Mtar, Mref, spat_mean, temp_mean)
+            Mref = _center_refs(Mref, spat_mean, temp_mean)
+        elif spat_mean:
+            # no model in the references, so their mean frame holds none
+            Mtar = Mtar - Mtar.mean(axis=1, keepdims=True)
     nref = R.shape[0]
     nmod = int(min(max(k, 0), nref))
     if nmod == 0:
@@ -2297,10 +2449,10 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
         return Z, lam, V
 
     def _fm_eig(R, Z, lam, V):
-        # The basis' decomposition, handed to klip_fm_zone so it is not made twice.  The FM
-        # decomposes the raw frames, so only without centering, and it takes the basis' modes
-        # only where its eigenvalue cut keeps the same ones (an absolute cut's differ at lambda == tol).
-        if lam is None or p.spat_mean or p.temp_mean:
+        # The basis' decomposition, handed to klip_fm_zone so it is not made twice.  Both decompose
+        # the references centered as asked, and the FM takes the basis' modes only where its
+        # eigenvalue cut keeps the same ones (an absolute cut's differ at lambda == tol).
+        if lam is None:
             return None
         nmod = min(k, R.shape[0])
         valid = _fm_valid(lam, p.eig_tol)[:nmod]
@@ -2355,11 +2507,7 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
             cols = idx[P]
             R = Rraw[:, P]
             Z, lam, V = _basis(R)
-            T = Draw[ts][:, P]
-            if p.spat_mean:
-                T -= T.mean(axis=1, keepdims=True)
-            if p.temp_mean:
-                T -= R.mean(axis=0, keepdims=True)
+            T = _center_target(Draw[ts][:, P], R, p.spat_mean, p.temp_mean)
             kk_max = min(Z.shape[0], k)
             if p.k_scan:
                 S = T @ Z.T
@@ -2377,7 +2525,8 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
                 else:
                     Mref = None
                 fm_out.reshape(n, ny * nx)[np.ix_(ts, cols)] = klip_fm_zone(
-                    R, Mref, T, fm_all[ts][:, P], k, fm_selfsub, eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol)
+                    R, Mref, Draw[ts][:, P], fm_all[ts][:, P], k, fm_selfsub, eig=_fm_eig(R, Z, lam, V),
+                    tol=p.eig_tol, spat_mean=p.spat_mean, temp_mean=p.temp_mean)
 
     if fast:
         nbasis = ref_flat.shape[0] if rdi else n
@@ -2391,11 +2540,7 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
             D = _zero_nan(flat[:, idx].astype(np.float64))          # science frames in the zone
             R = _zero_nan(ref_flat[:, idx].astype(np.float64)) if rdi else D
             Z, lam, V = _basis(R)
-            T = D.copy()
-            if p.spat_mean:
-                T -= T.mean(axis=1, keepdims=True)
-            if p.temp_mean:
-                T -= R.mean(axis=0, keepdims=True)
+            T = _center_target(D, R, p.spat_mean, p.temp_mean)
             kk_max = min(Z.shape[0], k)
             if p.k_scan:
                 S = T @ Z.T
@@ -2417,8 +2562,8 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
                 else:
                     Mref = None                                   # RDI without a ref model: no self-sub
                 fo = fm_out.reshape(n, ny * nx)
-                fo[:, idx] = klip_fm_zone(R, Mref, T, Mtar, k, fm_selfsub, eig=_fm_eig(R, Z, lam, V),
-                                          tol=p.eig_tol)
+                fo[:, idx] = klip_fm_zone(R, Mref, D, Mtar, k, fm_selfsub, eig=_fm_eig(R, Z, lam, V),
+                                          tol=p.eig_tol, spat_mean=p.spat_mean, temp_mean=p.temp_mean)
         _nan_back()
         _masked_info()
         return (out, info, fm_out) if do_fm else (out, info)
@@ -2514,9 +2659,10 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
         if do_fm:
             Mref, Mtar = _fm_models(t, refs, idx)
             if p.spat_mean or lam is None:
-                # the FM decomposes the raw frames, which the centered Gram does not hold
+                # the FM takes the raw frames and centers them, which the centered Gram does not hold
                 R = _zero_nan(BD[refs])
-                fm = klip_fm_zone(R, Mref, _zero_nan(D[t:t + 1]), Mtar, k, fm_selfsub, tol=p.eig_tol)
+                fm = klip_fm_zone(R, Mref, _zero_nan(D[t:t + 1]), Mtar, k, fm_selfsub, tol=p.eig_tol,
+                                  spat_mean=p.spat_mean, temp_mean=p.temp_mean)
             else:
                 R = bzd[r]
                 valid = _fm_valid(lam, p.eig_tol)
@@ -2538,10 +2684,7 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
         Z, lam, V = _basis(R)
         T = D[t:t + 1][:, P]
         Star = T.copy()                   # the raw target, as the FM takes it below
-        if p.spat_mean:
-            T = T - T.mean()
-        if p.temp_mean:
-            T = T - R.mean(axis=0, keepdims=True)
+        T = _center_target(T, R, p.spat_mean, p.temp_mean)
         kk_max = min(Z.shape[0], k)
         if p.k_scan:
             S = T @ Z.T
@@ -2553,7 +2696,8 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
         if do_fm:
             Mref, Mtar = _fm_models(t, refs, idx)
             fm_out[t].reshape(-1)[cols] = klip_fm_zone(R, None if Mref is None else Mref[:, P], Star, Mtar[:, P], k,
-                                                       fm_selfsub, eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol)[0]
+                                                       fm_selfsub, eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol,
+                                                       spat_mean=p.spat_mean, temp_mean=p.temp_mean)[0]
 
     def _target(t):
         if do_drop and nref[t] < p.n_min_ref:
@@ -2587,10 +2731,7 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
             Z, lam, V = _basis(R)
             T = _zero_nan(D[t:t + 1].copy())
             Star = T.copy()               # raw target (the FM uses the un-adjusted stellar frame, L493)
-            if p.spat_mean:
-                T -= T.mean()
-            if p.temp_mean:
-                T -= R.mean(axis=0, keepdims=True)
+            T = _center_target(T, R, p.spat_mean, p.temp_mean)
             kk_max = min(Z.shape[0], k)
             if p.k_scan:
                 S = T @ Z.T
@@ -2602,7 +2743,8 @@ def klip_annular(cube: np.ndarray, angles: np.ndarray, p: KLIPParams, lam_over_d
             if do_fm:
                 Mref, Mtar = _fm_models(t, refs, idx)
                 fm_out[t].reshape(-1)[idx] = klip_fm_zone(R, Mref, Star, Mtar, k, fm_selfsub,
-                                                          eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol)[0]
+                                                          eig=_fm_eig(R, Z, lam, V), tol=p.eig_tol,
+                                                          spat_mean=p.spat_mean, temp_mean=p.temp_mean)[0]
 
     nthr = int(max(getattr(p, "threads", 1), 1))
     if nthr > 1 and n > 1:

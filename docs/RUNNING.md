@@ -104,7 +104,10 @@ more threads, up to four times as many, and a light one gets one.  The long jobs
 so the jobs running at a moment hold more threads than the budget, a load average of 133 on
 patrick's budget of 96.  Its 192 logical CPUs absorb that, and it is the fastest layout
 measured there.  Holding the jobs to the budget (`PartitionedReducer.cap_threads`) ran 1.65x slower,
-since the heavy nights then ran on one thread each.  A free worker takes the waiting job
+since the heavy nights then ran on one thread each.  On a machine other users share, the extra
+load slows their jobs, and `--job-thread-scale 2` or `1` holds it nearer the budget, a job getting
+at most twice or once the average where it got up to four times (a user's note of 2026-12-16).
+A free worker takes the waiting job
 expected to take longest.  The images do not depend on the thread count or the order.  BLAS
 is pinned to one thread per worker thread.  `--pool threads` keeps everything in one process.
 It is slower, since Python's GIL limits the thread version to roughly one to two cores' worth
@@ -590,6 +593,50 @@ klip-tpe rereduce --run-dir RUN --bin-tail fold
 A script sets the rule on the reducer before the workers start, `klip_tpe.reducer.set_bin_tail(reducer,
 "fold")`, or with `defaults={"bin_tail": "fold"}` in `generic.make_reducer`.  The library's own default
 keeps the short bin, so a reducer used alone bins as before.
+
+### The KLIP's mean subtraction (`--mean-sub`)
+
+KLIP forms its modes from the reference frames as they are, unless it subtracts a mean first: each
+frame's mean over the zone (`spatial`, `spat_mean`), the references' mean frame (`temporal`,
+`temp_mean`), or both, each frame's own and then the mean frame of those.  The target is centered as
+its references are, on the same pixels.  Every run before 2026-12-17 subtracted none, as the IDL
+predecessor and VIP's default do, and a new run still does unless asked.
+
+Without the temporal mean, the references reproduce a static pattern only as well as their noise
+allows, and about `noise² / (N S²)` of a pattern of rms `S` stays in every residual frame, for `N`
+references.  Its azimuthal part survives the derotation and adds up to rings.  On NOMIC's Procyon_4
+frames as pyNOMIC preprocesses them, the temporal mean took the rms of annuli 3 and 4's rings down 7 to
+13 times, and doubled the S/N of another run's winners in annulus 3 (a user's note of 2026-12-16).  On
+the other frames and annuli, with winners tuned without it, the settings moved the median S/N of the
+injected sources by −17 % to +11 %, a median ratio of 0.99 to 1.00 over 16 annuli for each setting, and
+the spatial mean alone never helped.  A search lets each annulus choose, with its own k, bin and
+filter:
+
+```
+klip-tpe near ... --mean-sub search
+```
+
+`--mean-sub search` adds `mean_sub` to each partition's block, a categorical of `none`, `spatial`,
+`temporal` and `both`.  `--mean-sub temporal`, or another of the four, fixes it for the run, and the
+default reduces with none.  The two orders of both give the same frames, since a target and its
+references are centered on the same pixels, so one value stands for them.  The setting is in
+`run_setup.json` (the space), in each evaluation's and each winner's parameters (`results.jsonl`,
+`final_results.json`), in the `mean` column of `klip_stitched_params.txt`, after each partition's block
+there, and in the FITS history where it is not none.  `rereduce`, `reproduce`, `elect` and `rescore`
+reduce each winner under its own, and a run saved before reduces with none.  A resume keeps the run's
+setting.  It is a setting of the built-in KLIP, and a run with `--backend pyklip` or `vip` refuses it.
+
+With both means the target took the raw references' mean frame until 2026-12-17, where its references
+were each centered on their own mean first.  Each residual kept minus the references' grand mean over
+the zone, which no mode can take out, and with pyNOMIC's winners in annuli 1 to 3 the S/N of the
+injected sources fell to between −0.2 and 0.6.  The forward model (KLIP-FM) now centers the references,
+the target and the planet model in each as KLIP does, where it decomposed the raw frames under either
+mean, and the card reduces under every setting as the CPU does, where it sent such trials to the CPU
+workers.
+
+A script passes `mean_sub` in a request's parameters, `defaults={"mean_sub": "temporal"}` in
+`generic.make_reducer`, or `mean_sub="search"` to `klip_tpe.instruments.search_space.make_space`.
+`spat_mean` and `temp_mean` still work where `mean_sub` is not given.
 
 ### The plate scale and the PSF library (`--pxscale`, `--psflib`)
 

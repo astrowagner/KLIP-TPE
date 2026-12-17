@@ -10922,8 +10922,8 @@ class Runner:
             ``weights``, ``zones``, ``tiles``, ``annuli`` (each as the stitch took it) and ``files``.  None
             without any annulus' clean image.
         """
-        from .stitch import (put_tile_in, seam_pixels, stitch_by_tiles, stitch_noise, stitch_stacks, stitch_tiles,
-                             tile_index, tile_of, write_params_table)
+        from .stitch import (_kept_mean, put_tile_in, seam_pixels, stitch_by_tiles, stitch_noise, stitch_stacks,
+                             stitch_tiles, tile_index, tile_of, write_params_table)
         images = images or {}
         items = [(r, images.get(r.annulus) or self._annulus_images(r.annulus)) for r in results]
         items = [(r, d) for r, d in items if d is not None and d.get("clean") is not None]
@@ -10993,6 +10993,10 @@ class Runner:
             p = r.final_config.get("params", {})
             ptxt = " ".join(f"{ab}{p[k]}" for k, ab in (("k_klip", "k"), ("bin", "b"), ("n_ang", "na"), ("filter", "f"),
                                                        ("angsep", "as"), ("anglemax", "am")) if p.get(k) is not None)
+            # the KLIP's mean setting where it is not "none" (a user's note of 2026-12-16)
+            mtxt = _kept_mean({"params": p, "per_partition": r.final_config.get("per_partition", {}),
+                               "partitions": r.final_partitions})
+            ptxt += "" if mtxt == "none" else f" mean {mtxt}"
             t = tiles[[rr.annulus for rr, _ in items].index(r.annulus)]
             ttxt = "" if tuple(t) == (float(r.inrad), float(r.outrad)) else f" tile [{t[0]:5.2f}-{t[1]:5.2f}]"
             hist.append(f"  a{r.annulus+1} [{r.inrad:5.1f}-{r.outrad:5.1f}]{ttxt} {ptxt} "

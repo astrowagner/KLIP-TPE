@@ -29,7 +29,7 @@ import numpy as np
 from .injection import (InjectionModel, _check_float32_headroom, add_crop, cube_peak, inject_frames,
                         interp_order, place_source, prepare_sources)
 from .klip import (BLOCK_BYTES, EIG_TOL_IDL, KLIPParams, _highpass_frames, arcdist_deg, bin_angles, bin_by_groups,
-                   bin_frames, check_bin_tail,
+                   bin_frames, check_bin_tail, mean_flags,
                    bin_groups, bin_values, bins_with_data, coverage_map, derotate, destripe, frame_blocks,
                    frame_selection_mask, group_bounds, group_mean, highpass_stack, klip_annular, nw_ang_comb,
                    residual_masks, residual_noise, run_blocks, zone_indices)
@@ -867,6 +867,34 @@ def _eig_tol(p: Dict[str, Any]) -> Optional[float]:
     return EIG_TOL_IDL if mode == "absolute" else None
 
 
+def _mean_flags(p: Dict[str, Any]) -> Tuple[bool, bool]:
+    """Return the KLIP's ``spat_mean`` and ``temp_mean`` under a request.
+
+    ``mean_sub``, the searched mean setting (:data:`klip_tpe.klip.MEAN_SUBS`), names them both where the
+    request carries one, and otherwise the two flags do, as in runs saved before 2026-12-17.
+
+    Parameters
+    ----------
+    p : dict
+        The request's parameters, the reducer's defaults filling the rest.
+
+    Returns
+    -------
+    spat_mean : bool
+        Whether each frame's mean over the zone is subtracted.
+    temp_mean : bool
+        Whether the references' mean frame is subtracted.
+
+    Raises
+    ------
+    ValueError
+        If ``mean_sub`` names no setting.
+    """
+    if p.get("mean_sub") is not None:
+        return mean_flags(p["mean_sub"])
+    return _flag(p.get("spat_mean", False)), _flag(p.get("temp_mean", False))
+
+
 def _nan_fit(p: Dict[str, Any]) -> str:
     """Return the NaN rule of the fit a request's ``klip_nan_fit`` asks for (:attr:`klip_tpe.klip.KLIPParams.nan_fit`).
 
@@ -1056,6 +1084,9 @@ class KLIPReducer(Reducer):
 
     ``k_klip``, ``n_ang``, ``inrad``, ``outrad``, ``angsep``, ``anglemax``, ``fast``, ``spat_mean``, ``temp_mean``, ``n_min_ref``
         The KLIP settings (:class:`~klip_tpe.klip.KLIPParams`).
+    ``mean_sub``
+        The mean setting, "none", "spatial", "temporal" or "both" (:data:`~klip_tpe.klip.MEAN_SUBS`), in place
+        of ``spat_mean`` and ``temp_mean`` where given, as a search gives it.
     ``bin``, ``filter``
         Temporal binning factor and width of the high-pass box in pixels.
     ``corr_thresh``, ``noise_max``, ``coronoise_max``
@@ -1157,7 +1188,7 @@ class KLIPReducer(Reducer):
         self.defaults = {"k_klip": 10, "bin": 1, "filter": 0, "n_ang": 1, "inrad": 0.0,
                          "outrad": outrad_cap, "angsep": 0.0, "anglemax": 360.0,
                          "corr_thresh": 0.95, "noise_max": 2.0, "coronoise_max": 2.0,   # reduce_near_2 defaults; 2.0 = historical no-op
-                         "fast": False, "spat_mean": False, "temp_mean": False,
+                         "fast": False, "spat_mean": False, "temp_mean": False, "mean_sub": None,
                          "n_min_ref": 10, "comb_type": "nwadi",
                          "use_rdi": False, "rdi_mode": "ardi", "do_destripe": False, "destripe_clip": 0.0,
                          "fm_selfsub": True, "hp_nan_aware": False, "prep_fused": True,
@@ -2960,10 +2991,11 @@ class KLIPReducer(Reducer):
                     fm_ref = np.concatenate([np.zeros_like(ref), mcube], axis=0) if mcube is not None else None
                 meta.update(rdi_mode=rdi_mode, n_ref_frames=int(ref.shape[0]))
 
+        spat_mean, temp_mean = _mean_flags(p)
         kp = KLIPParams(k_klip=k, inrad=inrad, outrad=outrad, n_ang=int(max(round(p["n_ang"]), 1)),
                         fast=bool(p["fast"]), angsep=float(p["angsep"]), anglemax=float(p["anglemax"]),
-                        n_min_ref=int(p["n_min_ref"]), spat_mean=bool(p["spat_mean"]),
-                        temp_mean=bool(p["temp_mean"]), k_scan=bool(req.k_scan),
+                        n_min_ref=int(p["n_min_ref"]), spat_mean=spat_mean,
+                        temp_mean=temp_mean, k_scan=bool(req.k_scan),
                         threads=int(max(getattr(req, "threads", 1), 1)),
                         ref_lib=ref_lib, ref_keep=ref_keep, gram=str(p.get("klip_gram", "target") or "target"),
                         arc_radii=ann if widened else None, zone_center=_crop_center(_zone_center(p), crop),
@@ -3518,7 +3550,7 @@ class PartitionedReducer(Reducer):
     threads_per_job : int, default 2
         Average threads of a partition job.  The process pool gets ``max_workers // threads_per_job``
         processes, never fewer than ``min(max_workers, 2 x partitions)``, and a job expected to take
-        long gets up to four times as many threads (:meth:`_plan`).
+        long gets up to ``job_thread_scale`` times as many threads (:meth:`_plan`).
     representative : object or None, default None
         The partition whose plate scale, FWHM, lambda/D and matched filter stand for the combined
         image.  None takes the first, which does not suit the wavelength groups of an IFS cube, where
@@ -3576,6 +3608,10 @@ class PartitionedReducer(Reducer):
         Record of what the partitions are, written to the run's setup file by :meth:`describe`.
     cap_threads : bool
         Whether to hold the threads of the jobs running together to ``max_workers``, off by default.
+    job_thread_scale : int
+        Most threads a job expected to take long gets, as a multiple of ``threads_per_job``, 4 by default.
+        On a machine other users share, 2 or 1 holds the load nearer ``max_workers`` (a user's note of
+        2026-12-16).
 
     Raises
     ------
@@ -3608,6 +3644,10 @@ class PartitionedReducer(Reducer):
     #: of 133 on 96 cores) is absorbed by the 192 logical CPUs and is the fastest layout
     #: measured.  True turns the cut on, for measuring a bound.
     cap_threads = False
+    #: most threads a job expected to take long gets, as a multiple of ``threads_per_job`` (:meth:`_plan`).
+    #: At 4 the jobs running together can hold well over ``max_workers`` threads, which slows other users
+    #: of a shared machine.  2 or 1 holds the load nearer ``max_workers``.
+    job_thread_scale: int = 4
     _threads_fallback = False
     _start_lock = threading.Lock()
     _recent_costs = None
@@ -4076,7 +4116,7 @@ class PartitionedReducer(Reducer):
             per = self.job_threads()
             costed = bool(procs) and all(getattr(type(r), "cost_estimate", Reducer.cost_estimate)
                                          is not Reducer.cost_estimate for r in self.reducers.values())
-            cap = min(4 * per, int(self.max_workers)) if costed else None
+            cap = min(int(self.job_thread_scale) * per, int(self.max_workers)) if costed else None
             held = getattr(self._procs, "budget", None) if kind == "processes" else None
             self._log(f"  parallel: {describe(self.max_workers, len(self.reducers), procs, per, cap, held)}"
                       f"; pool = {kind}")
@@ -4590,9 +4630,10 @@ class PartitionedReducer(Reducer):
         """Plan each partition job's threads and expected wall time from the partitions' cost estimates.
 
         Threads scale with a job's expected cost against the mean of the latest jobs, rounded to a power
-        of two from 1 to ``4 x base``, so a big night at a small bin gets many, a light job one, and the
-        mean stays near ``base``.  The jobs running at a moment can hold more than ``max_workers``, since
-        the long ones run longest.  The images do not depend on the thread count.
+        of two from 1 to ``job_thread_scale x base`` (4 by default), so a big night at a small bin gets many,
+        a light job one, and the mean stays near ``base``.  The jobs running at a moment can hold more than
+        ``max_workers``, since the long ones run longest.  A smaller ``job_thread_scale`` holds them nearer
+        it.  The images do not depend on the thread count.
 
         Parameters
         ----------
@@ -4625,7 +4666,7 @@ class PartitionedReducer(Reducer):
                 self._recent_costs = collections.deque(maxlen=max(64, 4 * self.n_procs()))
             self._recent_costs.extend(costs)
             mean = float(np.mean(self._recent_costs))
-        cap = max(1, min(4 * int(base), int(self.max_workers)))
+        cap = max(1, min(int(self.job_thread_scale) * int(base), int(self.max_workers)))
         threads = []
         for c in costs:
             t = base * c / max(mean, 1e-12)
@@ -4646,6 +4687,7 @@ class PartitionedReducer(Reducer):
         d = super().describe()
         d.update(weighting=self.weighting, combine=str(getattr(self, "combine", "scalar")),
                  max_workers=self.max_workers, threads_per_job=self.threads_per_job,
+                 job_thread_scale=int(self.job_thread_scale),
                  representative=str(getattr(self, "representative", next(iter(self.reducers)))),
                  partition_label=getattr(self, "partition_label", "night"),
                  provenance=getattr(self, "provenance", None),

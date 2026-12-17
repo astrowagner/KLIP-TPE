@@ -1114,8 +1114,9 @@ class FinalGrid:
         -------
         fingerprint : dict
             The zones, tiles, pads, FWHM, plate scale, frames, flattening, known companions, keep-out,
-            ring rules, the grid's layout, the contrast grid's settings, the fixed weights, and the
-            binning's rule where it folds a short last bin.
+            ring rules, the grid's layout, the contrast grid's settings, the fixed weights, the
+            binning's rule where it folds a short last bin, and the reduction rules a command on the
+            finished run gave other than the run's own (``Runner.rules_given``).
         """
         from .runner import _core_edits, _describe_edits
         gc = asdict(self.r.cfg.contrast_grid)
@@ -1129,6 +1130,7 @@ class FinalGrid:
         # its kept readings were made, and keeps the fingerprint it had before the key existed
         rk = {k: v for k, v in (self._rules or {}).items() if not (k == "position" and str(v) == "peak")}
         rules = hashlib.sha1(json.dumps(rk, sort_keys=True, default=str).encode()).hexdigest()
+        given = dict(getattr(self.r, "rules_given", None) or {})
         return {"version": 1, "zones": [list(z) for z in self.sc.zones], "tiles": [list(t) for t in self.sc.tiles],
                 "itiles": [list(t) for t in self.sc.itiles], "pads": [list(p) for p in self.sc.pads],
                 "fwhm": self.fwhm, "pxscale": self.px, "frames": _describe_edits(_core_edits(edits)),
@@ -1142,7 +1144,11 @@ class FinalGrid:
                 **({"blend": "mosaic"} if self.sc.mosaic_on else {}),
                 # reductions that fold a short last bin (RunConfig.bin_tail), so readings made under the other
                 # rule are not taken for them, while a run saved before 2026-12-15 keeps its fingerprint
-                **({"bin_tail": "fold"} if str(getattr(self.r.cfg, "bin_tail", "keep")) == "fold" else {})}
+                **({"bin_tail": "fold"} if str(getattr(self.r.cfg, "bin_tail", "keep")) == "fold" else {}),
+                # the NaN rules, the partitions' combination and the bin rule an elect gave other than the run's
+                # own (klip_tpe.cli._nan_rules_for_run), so readings kept under the run's own are not taken for
+                # them, while the run's own stage keeps its fingerprint (a review of 2026-12-15)
+                **({"rules_given": {k: given[k] for k in sorted(given)}} if given else {})}
 
     def open_state(self) -> None:
         """Read the readings kept in the state directory, or start it afresh.

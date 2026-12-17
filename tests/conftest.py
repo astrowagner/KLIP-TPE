@@ -73,6 +73,31 @@ def partition_space():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _own_run_registry(tmp_path_factory):
+    """Keep the suite's runs out of the machine's run registry.
+
+    A run registers itself in ``~/.klip_tpe/runs.jsonl`` (:func:`klip_tpe.registry.registry_path`),
+    which ``klip-tpe runs`` and ``klip-tpe resume`` read.  A test that sets ``KLIP_TPE_DATA`` keeps its
+    runs there, as before.  The others register in a directory of the session's own, no longer beside
+    the machine's real runs, where a review of 2026-12-15 found thousands of the suite's.
+
+    Session-scoped, so that the runs module-scoped fixtures build are kept out too.  A process the
+    suite starts with ``subprocess`` does not see it, so a test that starts one sets ``KLIP_TPE_DATA``.
+    """
+    from klip_tpe import registry
+    real = registry.registry_path
+    home = tmp_path_factory.mktemp("klip_tpe_home")
+
+    def registry_path() -> str:
+        return real() if os.environ.get("KLIP_TPE_DATA") else str(home / "runs.jsonl")
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(registry, "registry_path", registry_path)
+    yield
+    mp.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _never_skip_panels():
     """Give the render thread all the time it needs, for every test but the gate's own.
 

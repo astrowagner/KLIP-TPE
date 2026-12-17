@@ -15,7 +15,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
-from ..reducer import PartitionedReducer
+from ..klip import MEAN_SUBS, check_mean_sub, mean_sub_of
+from ..reducer import PartitionedReducer, _flag
 from ..space import Param, SearchSpace, kgrid
 
 __all__ = ["make_space", "pa_span_max", "production_defaults"]
@@ -51,7 +52,8 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
                zone_range: Optional[Tuple[float, float]] = None, search_post_hp: bool = False,
                pin: Optional[Dict[str, Any]] = None,
                angsep_range: Optional[Tuple[float, float]] = None,
-               corr_range: Optional[Tuple[float, float]] = None) -> SearchSpace:
+               corr_range: Optional[Tuple[float, float]] = None,
+               mean_sub: Optional[str] = None) -> SearchSpace:
     """Build the production search space, a KLIP parameter block per night and the night selection.
 
     The block holds ``bin``, ``n_ang``, ``filter``, ``angsep``, ``anglemax``, the frame selection
@@ -104,6 +106,11 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
     corr_range : tuple of 2 floats or None, default None
         Range of ``corr_thresh``.  None takes 0 to 1, and a floor just below the data's lowest
         correlation spends the draws where the cut acts.
+    mean_sub : str or None, default None
+        The KLIP's mean subtraction (:data:`klip_tpe.klip.MEAN_SUBS`).  "search" adds ``mean_sub`` to the
+        block, a categorical of the four settings, its default from ``defaults`` else "none".  A setting's
+        name pins it in ``SearchSpace.fixed``, and None pins the one ``pin``'s ``spat_mean`` and
+        ``temp_mean`` make, "none" without them, as every run before 2026-12-17 reduced.
 
     Returns
     -------
@@ -128,6 +135,10 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
     no frame, and the frame-selection guard records every such proposal at the no-cut floor.  Keep
     ``corr_range``'s floor at or below every partition's lowest correlation, since it is then the
     no-cut value.  The defaults of ``angsep`` and ``corr_thresh`` are clipped into their ranges.
+
+    The mean setting was fixed at "none", ``spat_mean`` and ``temp_mean`` both False, as in the IDL
+    predecessor, until a user's note of 2026-12-16 asked for it searched.  On pyNOMIC's Procyon_4 frames the
+    temporal mean took the rings of annuli 3 and 4 down 7 to 13 times.
     """
     d = dict(production_defaults)
     d.update(defaults or {})
@@ -182,6 +193,11 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
     if search_post_hp:
         block += [Param("post_hp", 0, 1, "int", default=int(bool(d.get("post_hp", 1))),
                         doc="high-pass the residuals again before derotating (0/1)")]
+    ms = None if mean_sub is None else str(mean_sub).strip().lower()
+    if ms == "search":
+        block += [Param("mean_sub", 0, len(MEAN_SUBS) - 1, "categorical", choices=list(MEAN_SUBS),
+                        default=check_mean_sub(d.get("mean_sub")),
+                        doc="KLIP mean subtraction: none, each frame's (spatial), the references' (temporal), both")]
     parts = reducer.partitions()
     # A parameter whose range has collapsed to a point is not a search dimension, it is a
     # constant wearing one.  It still costs the sampler a coordinate, the TPE a density to
@@ -191,6 +207,11 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
     # reaches the reducer through `decode`, so the value is unchanged and only the dimension
     # goes away.
     fixed: Dict[str, Any] = {"spat_mean": False, "temp_mean": False, **extra_fixed}
+    if ms != "search":
+        # the mean setting the run reduces under, recorded: as named, else as the pinned flags make it
+        pins = dict(pin or {})
+        fixed["mean_sub"] = check_mean_sub(ms) if ms else mean_sub_of(_flag(pins.get("spat_mean", False)),
+                                                                        _flag(pins.get("temp_mean", False)))
     pin_ids = set()
     for b in block:
         if float(b.hi) <= float(b.lo):
@@ -200,7 +221,7 @@ def make_space(reducer: PartitionedReducer, per_night: bool = True, k_klip_max: 
         for b in block:
             if b.name == name:
                 pin_ids.add(id(b))
-        fixed[name] = v
+        fixed[name] = check_mean_sub(v) if name == "mean_sub" else v
     block = [b for b in block if id(b) not in pin_ids]
     sp = SearchSpace(fixed=fixed)
     if per_night and len(parts) > 1:

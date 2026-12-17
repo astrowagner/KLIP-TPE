@@ -34,6 +34,10 @@ A_IN, A_OUT = 8.77, 26.32                                       # the annulus (p
 SOURCES = [Source(0.72, 33.0, 6e-5), Source(0.80, 150.0, 6e-5), Source(0.88, 260.0, 6e-5)]
 TOL = 1e-3                                                      # max |difference| / annulus noise
 
+#: the first case's parameters, which the mean settings' cases take (a user's note of 2026-12-16)
+_B20 = dict(bin=20, n_ang=4, filter=7, angsep=0.2, anglemax=101.0, corr_thresh=0.3, noise_max=2.8,
+            coronoise_max=3.0, k_klip=10)
+
 # (name, night, params, sources, compact, batch_sectors)
 CASES: List[Tuple[str, str, Dict[str, Any], Optional[list], int, bool]] = [
     ("bin20 4 sectors", "n1", dict(bin=20, n_ang=4, filter=7, angsep=0.2, anglemax=101.0, corr_thresh=0.3,
@@ -61,6 +65,15 @@ CASES: List[Tuple[str, str, Dict[str, Any], Optional[list], int, bool]] = [
     ("cubic placement", "n1", dict(bin=20, n_ang=4, filter=7, angsep=0.2, anglemax=101.0, corr_thresh=0.3,
                                    noise_max=2.8, coronoise_max=3.0, k_klip=10, inject_interp="cubic"),
      SOURCES, 0, True),
+    ("mean spatial", "n1", dict(_B20, mean_sub="spatial"), SOURCES, 0, True),
+    ("mean temporal", "n1", dict(_B20, mean_sub="temporal"), SOURCES, 0, True),
+    ("mean both", "n1", dict(_B20, mean_sub="both"), SOURCES, 0, True),
+    ("mean both compact 16", "n1", dict(_B20, mean_sub="both"), SOURCES, 16, True),
+    ("mean temporal one by one", "n1", dict(_B20, mean_sub="temporal"), SOURCES, 0, False),
+    ("mean both few refs", "n2", dict(bin=4, n_ang=2, filter=9, angsep=0.1, anglemax=5.0, corr_thresh=0.0,
+                                      noise_max=3.0, coronoise_max=3.0, k_klip=3, mean_sub="both"), SOURCES, 0, True),
+    ("mean temporal k 0", "n2", dict(bin=5, n_ang=2, filter=9, angsep=0.5, anglemax=60.0, corr_thresh=0.0,
+                                     noise_max=3.0, coronoise_max=3.0, k_klip=0, mean_sub="temporal"), None, 0, True),
 ]
 META_KEYS = ("n_kept", "n_binned", "k_effective", "n_dropped", "fast", "inrad", "outrad", "n_starved", "drop_enabled")
 
